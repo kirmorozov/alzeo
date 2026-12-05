@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: the Flash FP4-Local lane's second target, DFlash2 beside the card's MTP head, opens the image's own gate, loads its drafter through vLLM's own loader, and names itself when its files are missing
+## v1.63.0 (2026-12-05): the Flash FP4-Local lane's second target, DFlash2 beside the card's MTP head, opens the image's own gate, loads its drafter through vLLM's own loader, names itself when its files are missing, and the cockpit gained an Experts view
 
 The Flash FP4-Local lane (`docs/flash-local-lane.md`) now serves its checkpoint under a second target,
 `flash-local-dflash2`: the same `nvidia/Qwen3.8-Flash-Next-FP4-Local`, the same unit (`qwen38-flash-local.service`),
@@ -97,7 +97,7 @@ the GPU under it: left at the card's 0.8 with the share at 0.85 or 0.87, the eng
 collected inside a CUDA graph capture, which CUDA refuses, and the boot died after its memory check had passed
 (2026-11-11, both shares; at 0.85 the check had given 24.18 GiB, 1,286,592 tokens).
 
-## Unreleased: the cockpit's Experts view, the routing of Qwen Next's experts as it happens
+**And the cockpit gained the Experts view: the routing of Qwen Next's experts as it happens.**
 
 **A heatmap over the model's stack.** The flash-local lane's engine now carries a small vLLM plugin of this repo,
 `flash-local-experts/`, mounted read-only at `/opt/experts-plugin` by its unit. It counts, per MoE layer, how many of
@@ -130,28 +130,6 @@ switch after keeps it, and `QWEN38_EXPERTS=1` takes it out.
 at an install and at a switch, and lists its files among what the engine reads at its start, so a copy changed under
 a serving lane is a restart owed like the unit's own changes. A lane installed before this release serves on without
 the mount until its next Load from this checkout and a restart.
-## v1.46.3 (2026-11-10): the cockpit's notes can be hidden, the Traffic view shows the speed of the engine, and its list of connections comes last on a phone
-
-**Hide on a note.** An informational or orange note in the strip at the top of the cockpit ("The clone moved on since the
-last install: ...") has a Hide button. What it hides is kept as a hash of the note's words, title and sentence, in this
-browser's localStorage (every read and write guarded: with the storage blocked, the note stays hidden for the page view
-and comes back at the next load). A note whose words change, a new commit or a new version, has another hash and shows
-again; a countdown in a sentence ("answers again in 2 min") is no part of the hash. "N hidden" at the end of the strip
-brings them back and clears what was kept. Errors, warnings, and the banner of the installer running have no Hide: they
-are about now.
-
-**Speed tiles.** The Traffic view has three tiles beside the running-connections counter, each with its own sparkline:
-prefill (prompt tokens per second), decode (generated tokens per second) and the prompt tokens served from the cache (their share of the prompt tokens first, then the count per second). The server computes
-them at the 1 s tier from the engine's own token counters (`vllm:prompt_tokens_total`, `vllm:generation_tokens_total`,
-the SGLang names beside them) as a difference over a sliding window of 10 s (`engine_metrics.Rate`), so a 100K prompt
-that lands in chunks of 4096 tokens shows its mean and not each chunk. Idle reads 0; with no text engine, or no read of
-its counters, a dash. Counters that went back, or another engine, start the window again.
-
-**Two lines on each chart.** Prefill and decode draw the current speed and, in another color, the highest seen since the page opened (the current one is scaled to it); the cache chart draws its count and its share in plain percent.
-
-**The list of connections last on a narrow screen.** Under 980 px the Traffic view reads: the counters, the speed
-tiles, the last 5 minutes, the abandoned requests, and the list of relayed requests at the end. The wide layout is as it
-was (the order is CSS, not markup).
 ## v1.62.1 (2026-12-04): the cockpit says the Qwen4 lane's whole window, 1,048,576 tokens, where it said 262,144
 
 - **The window of a lane whose unit sets none.** On the reference box updated to v1.62.0, the Now view said "One prompt,
@@ -2567,6 +2545,28 @@ installed. On the 27B the production checks passed, and so did the eight real cl
 pi, the OpenAI and Anthropic SDKs, fetch under Node and under Bun, and LiteLLM. The cockpit showed no banner on any of
 its views, and no JavaScript error. Nothing that serves changed, so the client matrix was not run again.
 
+## v1.46.3 (2026-11-10): the cockpit's notes can be hidden, the Traffic view shows the speed of the engine, and its list of connections comes last on a phone
+
+**Hide on a note.** An informational or orange note in the strip at the top of the cockpit ("The clone moved on since the
+last install: ...") has a Hide button. What it hides is kept as a hash of the note's words, title and sentence, in this
+browser's localStorage (every read and write guarded: with the storage blocked, the note stays hidden for the page view
+and comes back at the next load). A note whose words change, a new commit or a new version, has another hash and shows
+again; a countdown in a sentence ("answers again in 2 min") is no part of the hash. "N hidden" at the end of the strip
+brings them back and clears what was kept. Errors, warnings, and the banner of the installer running have no Hide: they
+are about now.
+
+**Speed tiles.** The Traffic view has three tiles beside the running-connections counter, each with its own sparkline:
+prefill (prompt tokens per second), decode (generated tokens per second) and the prompt tokens served from the cache (their share of the prompt tokens first, then the count per second). The server computes
+them at the 1 s tier from the engine's own token counters (`vllm:prompt_tokens_total`, `vllm:generation_tokens_total`,
+the SGLang names beside them) as a difference over a sliding window of 10 s (`engine_metrics.Rate`), so a 100K prompt
+that lands in chunks of 4096 tokens shows its mean and not each chunk. Idle reads 0; with no text engine, or no read of
+its counters, a dash. Counters that went back, or another engine, start the window again.
+
+**Two lines on each chart.** Prefill and decode draw the current speed and, in another color, the highest seen since the page opened (the current one is scaled to it); the cache chart draws its count and its share in plain percent.
+
+**The list of connections last on a narrow screen.** Under 980 px the Traffic view reads: the counters, the speed
+tiles, the last 5 minutes, the abandoned requests, and the list of relayed requests at the end. The wide layout is as it
+was (the order is CSS, not markup).
 ## v1.46.1 (2026-11-10): the cockpit and the lane installers name each lane by its official name, a size is one figure in its unit, and a 64 GB box with no cockpit keeps opencode's limits fitted
 
 **Each lane by its official name, in the cockpit too.** The cockpit said `the Nemotron lane` for Nemotron 3.5 Bolt and
