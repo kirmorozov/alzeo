@@ -5,7 +5,21 @@ so that "on the roadmap" means a checkbox with a definition of done, not a
 mood. Statuses: shipped, in progress, planned, considered (considered items
 have a reason they are not yet planned, stated here or in an issue).
 
-## Shipped, current: v1.40 to v1.45
+## Shipped, current: v1.46 to v1.59
+
+- **Lanes**: Qwen3.8 Flash-Next in Unsloth's GGUF, the first on llama.cpp, with n-grams and a DFlash2 draft
+  (v1.48.0); MiniMax-H3-Image, a second image lane (v1.50.0); NVIDIA Nemotron Transcribe, Liquid AI's LFM2.5
+  24B-A2B and LFM3 1.7B (v1.53.0); Inkling 2 Mini, its KV cache holding its whole 1M window (v1.59.0). The 27B
+  lane gained Arete 27B (v1.49.0) and DaisyRose 27B (v1.54.0).
+- **An update downloads nothing large** (v1.52.0): what a lane's new release lacks waits for its next Load.
+- **Library deletes what takes room**, one checkpoint, image or runtime at a time, and says each disk (v1.51.0).
+- **The stable channel** (v1.55.0): the one command installs the latest published release, `--edge` follows main.
+- **OpenCode 2 by default** (v1.56.0), its guard covering webfetch as well as the shell (v1.57.0).
+- **The speech lane in the one command**, and in the cockpit (v1.58.0).
+- **The cockpit**: a GPU clock cap (v1.47.0), three themes by x42en (v1.48.1), a Transcription tab, a sign out and
+  a Traffic view that says what the proxy never saw (v1.54.0).
+
+## Shipped, v1.40 to v1.45
 
 - **The 64 GB DGX Spark** (v1.40.0): the lanes that fit it, Bolt served by default; a `--no-<lane>`
   counts for its run only.
@@ -245,14 +259,13 @@ the cockpit drift panel says so, per lane, until it is.
   the honest next step is per-label ceilings and a journal-derived quota,
   designed as an issue with measured motivation, not bolted on.
 - **The speech lane, next steps** (asked for in
-  [discussion #38](https://github.com/hasso5703/alzeo/discussions/38)). It is
-  built, opt-in: `./install-speech.sh` serves Qwen3-ASR and Kokoro-82M on the CPU, beside
-  any lane, behind OpenAI's audio routes ([docs/speech-lane.md](docs/speech-lane.md)), from
-  a script of its own. Possible next steps, none of them planned: a cockpit view (record and
-  play in the browser, Load and proof like the other lanes'), the lane in the one command,
-  and Qwen3-TTS as a second voice once llama.cpp's server endpoint lands and runs faster
-  than real time.
-- **Mirrors of every pin** (not started): the checkpoints, the draft and
+  [discussion #38](https://github.com/hasso5703/alzeo/discussions/38)). It
+  serves Qwen3-ASR and Kokoro-82M on the CPU, beside any lane, behind OpenAI's audio routes
+  ([docs/speech-lane.md](docs/speech-lane.md)), and every install brings it, stopped, since
+  v1.58.0. Possible next steps, none of them planned: record and play in the browser, and
+  Qwen3-TTS as a second voice once llama.cpp's server endpoint lands and runs faster than
+  real time.
+- **Mirrors of every pin** (`mirror-pins.sh` is written, nothing is mirrored yet): the checkpoints, the draft and
   the base images mirrored into an org this project controls, and
   `MIRROR.md` as the runbook, so a deleted upstream revision is an
   inconvenience instead of the end of an installation path. The pin-watch
@@ -263,10 +276,10 @@ the cockpit drift panel says so, per lane, until it is.
 
 ## Considered (and why not yet)
 
-- **vLLM for the Qwen lanes**: vLLM serves five lanes: since v1.29 Kolibri,
+- **vLLM for the Qwen lanes**: vLLM serves six lanes: since v1.29 Kolibri,
   then Bolt and Super VL, the models SGLang did not serve on this box, NVIDIA's
-  FP4-Local build of the flash model as its card serves it (v1.37), and Ornith
-  (v1.38), whose window SGLang held half of here; for
+  FP4-Local build of the flash model as its card serves it (v1.37), Ornith
+  (v1.38), whose window SGLang held half of here, and LFM3 1.7B (v1.53); for
   the two Qwen lanes, third-party vLLM numbers on this hardware tie or lose
   to the SGLang config here (issue #2, BENCHMARKS.md), and moving a lane
   that serves well needs a measured win, not a second flavor of parity.
@@ -279,8 +292,8 @@ the cockpit drift panel says so, per lane, until it is.
   question is answered by the Prometheus endpoint, which the box serves and
   never sends anywhere.
 - **GGUF fine-tune serving**: `extras/gguf/README.md` carries the
-  measured llama.cpp numbers and the sharp edges; a full lane would compete
-  with SGLang on the battery before earning a lane, per issue #12.
+  measured llama.cpp numbers and the sharp edges; one GGUF has earned a lane, Unsloth's of
+  Flash-Next (v1.48), and a fine-tune of yours would compete on the battery first, per issue #12.
 
 ## Maintenance promises, in the open
 

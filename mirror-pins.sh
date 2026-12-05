@@ -43,7 +43,7 @@ RC=0
 
 # Same extraction as check-pins.sh (keep the two in sync on purpose: one
 # asks upstream, this one asks the mirror; both read the one pin block).
-pins="$(grep -E '^(STOCK|UNC|FP8|UNCFP8|FLASH|FLASH_NVDA|FLASH_UNC|DRAFT|DRAFT2)_(REPO|REV)=' "$REPO_DIR/install.sh")"
+pins="$(grep -E '^(STOCK|UNC|FP8|UNCFP8|ARETE|DAISYROSE|FLASH|FLASH_NVDA|FLASH_UNC|DRAFT|DRAFT2)_(REPO|REV)=' "$REPO_DIR/install.sh")"
 eval "$pins"
 img="$(grep -E '^(IMAGE|FLASH_IMAGE)=' "$REPO_DIR/install.sh")"
 eval "$img"
@@ -54,6 +54,9 @@ eval "$lane"
 # the video lane's checkpoint, pinned in install-video.sh like the rest
 vline="$(grep -E '^(VIDEO_MODEL_PIN|VIDEO_MODEL_PIN_REV|VIDEO_TURBO_REPO|VIDEO_TURBO_REV|VIDEO_TURBO_FILE)=' "$REPO_DIR/install-video.sh")"
 eval "$vline"
+# the MiniMax-H3-Image lane's checkpoint, pinned in install-image-h3.sh (its text encoder is MiniMax-H3's, above)
+h3line="$(grep -E '^(IMAGE_H3_MODEL_PIN|IMAGE_H3_MODEL_PIN_REV)=' "$REPO_DIR/install-image-h3.sh")"
+eval "$h3line"
 
 # The conclusion MIRROR.md records for a pin, or nothing when its table has no row.
 license_of() {  # $1 label
@@ -170,6 +173,8 @@ if [ "$MODE" != "--images" ]; then
   mirror_model "unc"        "$UNC_REPO"        "$UNC_REV"
   mirror_model "fp8"        "$FP8_REPO"        "$FP8_REV"
   mirror_model "uncfp8"     "$UNCFP8_REPO"     "$UNCFP8_REV"
+  mirror_model "arete"      "$ARETE_REPO"      "$ARETE_REV"
+  mirror_model "daisyrose"  "$DAISYROSE_REPO"  "$DAISYROSE_REV"
   mirror_model "flash"      "$FLASH_REPO"      "$FLASH_REV"
   mirror_model "flash-nvda" "$FLASH_NVDA_REPO" "$FLASH_NVDA_REV"
   mirror_model "flash-unc"  "$FLASH_UNC_REPO"  "$FLASH_UNC_REV"
@@ -179,6 +184,7 @@ if [ "$MODE" != "--images" ]; then
   mirror_model "qwen-image-turbo" "$IMAGE_TURBO_PIN" "$IMAGE_TURBO_PIN_REV"
   mirror_model "minimax-h3" "$VIDEO_MODEL_PIN" "$VIDEO_MODEL_PIN_REV"
   mirror_model "video-turbo" "$VIDEO_TURBO_REPO" "$VIDEO_TURBO_REV" "$VIDEO_TURBO_FILE"
+  mirror_model "minimax-h3-image" "$IMAGE_H3_MODEL_PIN" "$IMAGE_H3_MODEL_PIN_REV"
 fi
 if [ "$MODE" != "--models" ]; then
   echo "Images"

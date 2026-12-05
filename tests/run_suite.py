@@ -33,6 +33,9 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from declared import declared as declared_tests  # noqa: E402 (its own folder, which python -I leaves out)
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
 # The longest files start first, so that they do not end alone at the tail of the run.
@@ -119,7 +122,7 @@ def run_one(f, probe, repo=REPO, timeout=1800):
         return verdict
     text = path.read_text()
     if TEST_DEF in text:
-        declared = text.count(TEST_DEF)
+        declared = declared_tests(path)
         ran = max([int(w.split()[1]) for w in out.splitlines() if w.startswith("Ran ") and w.split()[1].isdigit()],
                   default=0)
         if ran != declared:

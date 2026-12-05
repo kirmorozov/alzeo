@@ -101,6 +101,31 @@ class TheSpaceWhereItLands(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("already cached", out)
 
+    def test_a_runtime_already_built_asks_no_room_to_build_it(self):
+        # runtime_room_gb (lanes.sh), which the three diffusion lanes' installers ask: 11 to 14 GiB were asked at every
+        # update of a lane whose venv was whole (2026-11-30)
+        d = pathlib.Path(tempfile.mkdtemp(prefix="img-space-"))
+        (d / "venv/bin").mkdir(parents=True)
+        (d / "venv/bin/python").write_text("#!/bin/sh\n")
+        (d / "venv/bin/python").chmod(0o755)
+        (d / "git").mkdir()
+        (d / "git/git").write_text("#!/bin/sh\necho commit1\n")
+        (d / "git/git").chmod(0o755)
+
+        def ask(wheel, pin):
+            rc, out = bash(f'set -euo pipefail\n. "{REPO}/lanes.sh"\nruntime_room_gb "{d}" {wheel} {pin} 11', {"HOME": str(d)}, [d / "git"])
+            self.assertEqual(rc, 0, out)
+            return int(out)
+        self.assertEqual(ask("0.5.21", "commit1"), 11, "no note: a build cut short")
+        (d / "sglang-wheel").write_text("0.5.21\n")
+        self.assertEqual(ask("0.5.21", "commit1"), 1)
+        self.assertEqual(ask("0.5.22", "commit1"), 11, "its wheel moved")
+        self.assertEqual(ask("0.5.21", "commit2"), 11, "its source moved")
+        for lane in ("image", "video", "image-h3"):
+            text = (REPO / f"install-{lane}.sh").read_text()
+            at = text.index('RUNTIME_GB="$(runtime_room_gb "$LANE_DIR" "$WHEEL" "$PIN" "$RUNTIME_GB")"')
+            self.assertLess(at, text.index("free_gb(){"), f"install-{lane}.sh measures after it")
+
     def test_a_prepare_needs_room_for_the_runtime_only(self):
         # the checkpoint is the Load's switch's to fetch, and to measure (on demand, 2026-10-14)
         rc, out = self.run_space(have_gib=0.0, free_w=20, mode="prepare")

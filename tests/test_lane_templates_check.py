@@ -21,10 +21,25 @@ spec.loader.exec_module(ltc)
 class TheLanesItKnows(unittest.TestCase):
     def test_every_text_lane_with_how_its_installer_serves_its_template(self):
         specs = {name: env for name, _, _, env in ltc.lane_specs()}
-        self.assertEqual(sorted(specs), sorted(["stock", "uncensored", "fp8", "uncensored-fp8", "flash", "flash-nvda",
-                                                "flash-uncensored", "flash-local", "flash-local-dflash2",
-                                                "ornith-122b", "kolibri", "kolibri-nvfp4", "nemotron",
-                                                "nemotron-super"]))
+        self.assertEqual(sorted(specs), sorted(["stock", "uncensored", "fp8", "uncensored-fp8", "arete", "daisyrose", "flash", "flash-nvda",
+                                                "flash-uncensored", "flash-local", "flash-local-dflash2", "ornith-122b", "kolibri",
+                                                "kolibri-nvfp4", "nemotron", "nemotron-super", "flash-unsloth",
+                                                "flash-unsloth-iq3", "lfm25", "lfm3", "inkling", "qwen4-35b"]))
+        # the Liquid AI LFM3 lane's, on vLLM's nightly: its checkpoint's own, as published
+        self.assertIsNone(specs["lfm3"])
+        # the Liquid AI LFM2.5 24B-A2B lane's, on SGLang under an installer of its own: its checkpoint's own, as published
+        self.assertIsNone(specs["lfm25"])
+        # the Inkling 2 Mini lane's, on SGLang under an installer of its own: its checkpoint's own, as published
+        self.assertIsNone(specs["inkling"])
+        # the Qwen4 35B-A3B lane's, on SGLang under an installer of its own: Qwen's tokenizer code, its encoding_qwen4.py,
+        # which renders the conversation with no Jinja template
+        self.assertEqual(specs["qwen4-35b"]["native"], "encoding_qwen4.py")
+        self.assertRegex(specs["qwen4-35b"]["sha256"], r"^[0-9a-f]{64}$")
+        # the Unsloth GGUF lane's: the template its GGUF's first part carries, patched with the Qwen fixes at lean, the
+        # first part of each of its two targets (v1.49)
+        self.assertEqual(specs["flash-unsloth"], {"LEAN_DEFAULT": "1", "gguf": "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"})
+        self.assertEqual(specs["flash-unsloth-iq3"],
+                         {"LEAN_DEFAULT": "1", "gguf": "UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf"})
         self.assertEqual(specs["ornith-122b"], {"patches": "system-reminder,tool-reference"})
         # the Flash FP4-Local lane's two targets serve one checkpoint, one template, patched the same
         self.assertEqual(specs["flash-local-dflash2"], specs["flash-local"])
@@ -32,6 +47,30 @@ class TheLanesItKnows(unittest.TestCase):
         self.assertEqual(repos["flash-local-dflash2"], repos["flash-local"])
         self.assertEqual(specs["stock"], {})
         self.assertIsNone(specs["kolibri"])
+        # the Qwen3.8 Flash-Next FP4-Local lane at its default, lean (v1.46.4), given as such: left unset, the patcher
+        # keeps the default of the template installed, xhigh on every box this lane served until then. The line that
+        # moves it to xhigh is FLASH_LOCAL_EFFORT's, below the one this check reads.
+        self.assertEqual(specs["flash-local"], {"LEAN_DEFAULT": "1"})
+
+    def test_a_native_encoder_runs_only_as_the_bytes_read_whole(self):
+        """The check fetched encoding_qwen4.py from the Hub and ran it in its own process, on the GitHub runner and on
+        the box, as the Hub served it (code review of v1.62.0): it runs only the bytes read whole, by their sha256."""
+        import hashlib
+        import sys
+        source = "import sys\nsys.modules[__name__].RAN = True\nVALUE = 42\n"
+        right = hashlib.sha256(source.encode()).hexdigest()
+        saved = ltc.get_text
+        ran = [name for name in sys.modules if name.startswith("native_enc_")]
+        try:
+            ltc.get_text = lambda url, tries=5, sleep=None: source
+            with self.assertRaises(SystemExit) as refused:
+                ltc.native_encoder("owner/repo", "a" * 40, "enc_x.py", "0" * 64)
+            self.assertIn("not run", str(refused.exception))
+            self.assertEqual([name for name in sys.modules if name.startswith("native_enc_")], ran, "it ran")
+            mod = ltc.native_encoder("owner/repo", "a" * 40, "enc_x.py", right)
+            self.assertEqual(mod.VALUE, 42)
+        finally:
+            ltc.get_text = saved
 
     def test_each_kolibri_checkpoint_at_its_own_pin(self):
         # the check read only the NVFP4's pin, while the FP8 is the lane's default (2026-10-24)
@@ -42,7 +81,7 @@ class TheLanesItKnows(unittest.TestCase):
     def copy(self):
         d = pathlib.Path(tempfile.mkdtemp(prefix="ltc-"))
         self.addCleanup(shutil.rmtree, d, True)
-        for f in [REPO / "install.sh", REPO / "switch-model.sh", *REPO.glob("install-*.sh")]:
+        for f in [REPO / "install.sh", REPO / "switch-model.sh", REPO / "lanes.sh", *REPO.glob("install-*.sh")]:
             shutil.copy(f, d / f.name)
         return d
 
@@ -59,12 +98,37 @@ class TheLanesItKnows(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "add the new lane to VLLM_LANES"):
             ltc.lane_specs(d)
 
+    def test_an_installer_that_names_vlane_put_unit_in_a_comment_only_is_no_text_lane(self):
+        # the NVIDIA Nemotron Transcribe lane's installer does (v1.51): a lane of no chat template, which the check
+        # took for a llama.cpp text lane it did not know; one that calls it is still one
+        d = self.copy()
+        (d / "install-newlane.sh").write_text("# its unit goes in with unit_put, not vlane_put_unit\n")
+        self.assertEqual(sorted(n for n, _, _, _ in ltc.lane_specs(d)), sorted(n for n, _, _, _ in ltc.lane_specs()))
+        (d / "install-newlane.sh").write_text('# its unit\n  vlane_put_unit "$RENDER"   # vlane_put_unit\n')
+        with self.assertRaisesRegex(SystemExit, "add the new lane to VLLM_LANES"):
+            ltc.lane_specs(d)
+
     def test_an_installer_that_serves_its_template_otherwise_stops_it(self):
         d = self.copy()
         f = d / "install-ornith-122b.sh"
         f.write_text(f.read_text().replace("TEMPLATE_FIXES=(--patches=system-reminder,tool-reference)", "TEMPLATE_FIXES=()"))
         with self.assertRaisesRegex(SystemExit, "install-ornith-122b.sh serves its template otherwise"):
             ltc.lane_specs(d)
+
+    def test_a_gguf_lane_that_serves_its_template_otherwise_or_pins_its_header_otherwise_stops_it(self):
+        # the Unsloth GGUF lane (v1.48): its fixes as GGUF_LANES says them, its template read from the part it pins first
+        for old, new, said in (("TEMPLATE_FIXES=(LEAN_DEFAULT=1)", "TEMPLATE_FIXES=()", "serves its template otherwise"),
+                               ('FLASH_UNSLOTH_PART1="', 'FLASH_UNSLOTH_FIRST="', "no longer pins FLASH_UNSLOTH_PART1"),
+                               ('FLASH_UNSLOTH_IQ3_PART1="', 'FLASH_UNSLOTH_IQ3_FIRST="',
+                                "no longer pins FLASH_UNSLOTH_IQ3_PART1")):
+            with self.subTest(said=said):
+                d = self.copy()
+                f = d / "install-flash-unsloth.sh"
+                text = f.read_text()
+                self.assertIn(old, text)
+                f.write_text(text.replace(old, new, 1))
+                with self.assertRaisesRegex(SystemExit, "install-flash-unsloth.sh " + said):
+                    ltc.lane_specs(d)
 
     def edit(self, old, new):
         d = self.copy()
@@ -98,14 +162,14 @@ class TheLanesItKnows(unittest.TestCase):
     def test_the_27b_and_flash_patcher_calls_are_read_too(self):
         # the check gives their targets the five fixes: a call of install.sh or switch-model.sh with fixes
         # of its own would pass it unseen, as the first push of this release did (code review, 2026-10-24)
-        for script in ("install.sh", "switch-model.sh"):
+        for script, call in (("install.sh", 'python3 "$REPO_DIR/patch-template.py"'),
+                             ("lanes.sh", 'python3 "$(_lanes_dir)/patch-template.py"')):
             with self.subTest(script=script):
                 d = self.copy()
                 f = d / script
                 text = f.read_text()
-                self.assertIn('python3 "$REPO_DIR/patch-template.py"', text)
-                f.write_text(text.replace('python3 "$REPO_DIR/patch-template.py"',
-                                          'python3 "$REPO_DIR/patch-template.py" --patches=system-reminder', 1))
+                self.assertIn(call, text)
+                f.write_text(text.replace(call, call + " --patches=system-reminder", 1))
                 with self.assertRaisesRegex(SystemExit, f"{script} runs patch-template.py otherwise"):
                     ltc.lane_specs(d)
 

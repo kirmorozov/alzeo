@@ -403,6 +403,24 @@ def main() -> None:
     finally:
         keeper.doCleanups()
 
+    # 9. An empty opencode.major (written whole as nothing: a full disk, a truncated copy) is the default OpenCode, as
+    #    a missing one is: its first line was read as [0] of no lines, an IndexError at import that "except OSError"
+    #    let through, and the whole tool failed, the cockpit's fit after a boot with it (found on 2026-11-24).
+    import tempfile
+    from pathlib import Path as P
+    with tempfile.TemporaryDirectory(prefix="oc-fit-major-") as d:
+        before = os.environ.get("CONFIG_DIR")
+        os.environ["CONFIG_DIR"] = d
+        try:
+            for text, want in (("", "1"), ("\n", "1"), ("2\n# asked\n", "2")):
+                (P(d) / "opencode.major").write_text(text)
+                assert load()._oc_major() == want, (text, want)
+        finally:
+            if before is None:
+                del os.environ["CONFIG_DIR"]
+            else:
+                os.environ["CONFIG_DIR"] = before
+
     print("test_oc_fit_limits: OK")
 
 

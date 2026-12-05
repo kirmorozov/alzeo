@@ -4,6 +4,7 @@ that moves without the table fails here."""
 import importlib.util
 import pathlib
 import re
+import sys
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -17,6 +18,8 @@ def load(name):
     return m
 
 
+sys.path.insert(0, str(REPO))
+import lane_registry  # noqa: E402
 EN = load("engines")
 LC = load("lifecycle")
 
@@ -29,10 +32,13 @@ def assigned(script, var):
 
 class EachLaneHasItsEngine(unittest.TestCase):
     def test_every_engine_unit_and_none_other(self):
-        self.assertEqual(set(EN.ENGINES), set(LC.ENGINE_UNITS))
+        # the lanes beside every lane are no ENGINE_UNITs (the embed lanes on the CPU, the OvisOCR3 lane on the GPU with a share
+        # of its own), but the page names their engines like any lane's
+        self.assertEqual(set(EN.ENGINES), set(LC.ENGINE_UNITS) | {"qwen38-embed.service", "qwen38-clipstral.service",
+                                                                   "qwen38-ocr.service"})
 
     def test_a_label_is_the_engine_and_its_version(self):
-        self.assertEqual(EN.label("qwen38-sglang.service"), "SGLang 0.5.22")
+        self.assertEqual(EN.label("qwen38-sglang.service"), "SGLang 1.0.0")
         self.assertEqual(EN.label("qwen38-keepalive.service"), "")
         table = EN.page_table()
         self.assertEqual(table["qwen38-kolibri.service"]["label"], "vLLM 0.29.0 + Aleph Alpha plugin 1.0.0")
@@ -43,14 +49,21 @@ class WhatEachEngineReports(unittest.TestCase):
     def test_it_says_the_pinned_version(self):
         # the page tells the pin's version from an image of the operator's by this string (decision 1178): it says
         # the same version, or the serving lane would read as another image
+        # The Inkling 2 Mini lane's image says a version that names no commit, 0.0.0.dev1+inkling2 in /server_info (read
+        # from its unit on the reference box, 2026-11-24), where its pin is named by the image's build label (nightly
+        # 03fde9cc): reports holds what the engine says (code review of v1.59.0)
+        said_instead = {"qwen38-inkling.service": "+inkling2"}
         for unit, e in EN.ENGINES.items():
             with self.subTest(unit=unit):
                 if e["reports"] is None:
-                    self.assertEqual(e["engine"], "SGLang Diffusion")       # the cockpit reads no version there
+                    # the cockpit reads no version there: the engine is named outright (the
+                    # diffusion lanes, and the PyTorch of the 27B lane's image, which the two embeddings lanes run on)
+                    self.assertIn(e["engine"], ("SGLang Diffusion", "PyTorch"), e["engine"])
                     continue
-                said = e["version"].split(" + ")[0].split()[-1]             # 0.5.22, 53295c6, 8244d1c, 0.29.0, 77154ca6
+                said = said_instead.get(unit) or e["version"].split(" + ")[0].split()[-1]   # 1.0.0, 53295c6, 0.29.0
                 self.assertIn(said, e["reports"], (e["version"], e["reports"]))
         self.assertEqual(EN.page_table()["qwen38-flash.service"]["reports"], "0.0.0.dev1+g53295c697")
+        self.assertEqual(EN.page_table()["qwen38-inkling.service"]["reports"], "0.0.0.dev1+inkling2")
 
 
 class WhetherAUnitRunsThePin(unittest.TestCase):
@@ -61,7 +74,9 @@ class WhetherAUnitRunsThePin(unittest.TestCase):
         self.assertFalse(EN.runs_pin("qwen38-sglang.service", ["lmsysorg/sglang@sha256:" + "a" * 64]))
         self.assertFalse(EN.runs_pin("qwen38-sglang.service", ["lmsysorg/sglang:v0.5.23"]))
         # the moving tag of the pin, which install.sh offers when the digest cannot be pulled (third review of v1.45.0)
-        self.assertTrue(EN.runs_pin("qwen38-sglang.service", ["lmsysorg/sglang:v0.5.22"]))
+        self.assertTrue(EN.runs_pin("qwen38-sglang.service", ["lmsysorg/sglang:v1.0.0"]))
+        # the tag of the pin this repo moved on from is not the pin anymore
+        self.assertFalse(EN.runs_pin("qwen38-sglang.service", ["lmsysorg/sglang:v0.5.22"]))
         self.assertTrue(EN.runs_pin("qwen38-flash.service", ["lmsysorg/sglang:nightly-cu134-20261011-53295c6"]))
         self.assertTrue(EN.runs_pin("qwen38-kolibri.service", ["qwen38-kolibri:vllm0.29.0-aai1.0.0-18372a72249386434"]))
         self.assertTrue(EN.runs_pin("qwen38-nemotron.service", ["qwen38-nemotron:vllm77154ca6-b12x1.5.1-1ee85ca80e0fc"]))
@@ -100,6 +115,30 @@ class WhetherAUnitRunsThePin(unittest.TestCase):
             self.assertEqual(EN.ENGINES[unit]["unit_image"], nem)
 
 
+class EveryPinIsItsInstallers(unittest.TestCase):
+    """Every lane of the registry, with no list to keep: the tests below name theirs, and LFM2.5's and MiniMax-H3-Image's
+    pins were in none (found in an audit, 2026-11-30, the values right)."""
+
+    def test_each_pin_is_in_the_installer_of_its_lane(self):
+        for lane, f in lane_registry.LANES.items():
+            if f["unit"] not in EN.ENGINES:
+                self.assertEqual(f["engine"], "own", lane)
+                continue
+            text = (REPO / f["installer"]).read_text()
+            # an installer that takes another's image reads it there (Ornith's, Super VL's)
+            text += "".join((REPO / s).read_text() for s in re.findall(r'"\$HERE/(install-[a-z0-9-]+\.sh)"', text))
+            pin = EN.ENGINES[f["unit"]]["pin"]
+            with self.subTest(lane=lane):
+                if "@sha256:" in pin:
+                    self.assertIn(pin, text)
+                    continue
+                wheel, _, commit = re.fullmatch(r"sglang\[diffusion\]==(.+)", pin).group(1).partition(" at ")
+                self.assertEqual(assigned(f["installer"], "WHEEL"), wheel)
+                if commit:
+                    self.assertTrue(assigned(f["installer"], "PIN").startswith(commit), assigned(f["installer"], "PIN"))
+                    self.assertIn(EN.ENGINES[f["unit"]]["version"].split()[-1], commit)
+
+
 class EachVersionIsTheOneInstalled(unittest.TestCase):
     def pin(self, unit):
         return EN.ENGINES[unit]["pin"]
@@ -129,6 +168,21 @@ class EachVersionIsTheOneInstalled(unittest.TestCase):
                 v = EN.ENGINES[unit]["version"]
                 self.assertIn(assigned("install-nemotron.sh", "NEMOTRON_VLLM_LABEL").replace("-", " "), v)
                 self.assertIn("b12x " + assigned("install-nemotron.sh", "NEMOTRON_B12X_VERSION"), v)
+
+    def test_the_llamacpp_lane(self):
+        # llama.cpp's own server image, pulled by digest: its build number is its version, said beside the pin
+        unit = "qwen38-flash-unsloth.service"
+        self.assertEqual(self.pin(unit), assigned("install-flash-unsloth.sh", "FLASH_UNSLOTH_IMAGE"))
+        self.assertEqual(EN.ENGINES[unit]["engine"], "llama.cpp")
+        self.assertIn(f"server-cuda13: {EN.ENGINES[unit]['version']}, commit ", (REPO / "install-flash-unsloth.sh").read_text())
+        self.assertTrue(EN.runs_pin(unit, [self.pin(unit)]))
+        self.assertFalse(EN.runs_pin(unit, ["ghcr.io/ggml-org/llama.cpp:server-cuda13"]))
+        # the NVIDIA Nemotron Transcribe lane (v1.51) pins the same image, the same build
+        for other, script, var in (("qwen38-transcribe.service", "install-transcribe.sh", "TRANSCRIBE_IMAGE"),):
+            with self.subTest(unit=other):
+                self.assertEqual(self.pin(other), assigned(script, var))
+                self.assertEqual({k: EN.ENGINES[other][k] for k in ("engine", "version", "reports", "pin")},
+                                 {k: EN.ENGINES[unit][k] for k in ("engine", "version", "reports", "pin")})
 
     def test_the_diffusion_lanes(self):
         for unit, script in (("qwen38-image.service", "install-image.sh"), ("qwen38-video.service", "install-video.sh")):

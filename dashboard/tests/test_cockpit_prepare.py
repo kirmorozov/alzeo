@@ -35,7 +35,8 @@ class Prepare(unittest.TestCase):
         closed = "http://127.0.0.1:1"
         os.environ.update(HOME=str(cls.tmp), COCKPIT_DRY_RUN="1", COCKPIT_CONFIG_DIR=str(cls.tmp / "config"),
                           COCKPIT_REPO_DIR=str(REPO), COCKPIT_PORT="0", COCKPIT_AGENT_PORT="0",
-                          COCKPIT_AUTOHEAL="0", COCKPIT_ENGINE=closed, COCKPIT_PROXY=closed, COCKPIT_IMAGE=closed)
+                          COCKPIT_AUTOHEAL="0", COCKPIT_ENGINE=closed, COCKPIT_PROXY=closed,
+                          COCKPIT_IMAGE=closed, COCKPIT_IMAGE_H3=closed, COCKPIT_VIDEO=closed, COCKPIT_TRANSCRIBE=closed)
         spec = importlib.util.spec_from_file_location("cockpit_prepare_under_test", DASH / "cockpit.py")
         cls.cp = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.cp)
@@ -76,11 +77,22 @@ class Prepare(unittest.TestCase):
         self.lane("video", built=False)
         self.assertEqual(self.cp.collect_lanes_ready(), {"image": True, "video": False, "kolibri": None, "nemotron": None,
                                                           "nemotron-super": None, "flash-local": None, "ornith-122b": None,
+                                                          "flash-unsloth": None, "image-h3": None, "transcribe": None,
+                                                          "lfm25": None, "lfm3": None, "inkling": None, "qwen4-35b": None, "embeddings": None, "clipstral": None, "ocr": None,
                                                           "flash": None, "27b": None})
         (self.units / "qwen38-kolibri.service").write_text("ExecStart=/usr/bin/docker run qwen38-kolibri:1.0\n")
         self.assertIs(self.cp.collect_lanes_ready()["kolibri"], False)
         self.images.add("qwen38-kolibri:1.0")
         self.assertIs(self.cp.collect_lanes_ready()["kolibri"], True)
+
+    def test_the_nvidia_nemotron_transcribe_lane_is_prepared_by_its_image(self):
+        # llama.cpp's image, pulled by the digest its unit names, as the Unsloth GGUF lane's (v1.51)
+        img = "ghcr.io/ggml-org/llama.cpp@sha256:" + "a" * 64
+        (self.units / "qwen38-transcribe.service").write_text(f"ExecStart=/bin/bash -c 'exec /usr/bin/docker run {img} -m x'\n")
+        self.assertIs(self.cp.lane_prepared("transcribe"), False)
+        self.images.add(img)
+        self.assertIs(self.cp.lane_prepared("transcribe"), True)
+        self.assertEqual(self.cp.UNIT_OF_LANE["transcribe"], "qwen38-transcribe.service")
 
     @staticmethod
     def runs(image, *rest):

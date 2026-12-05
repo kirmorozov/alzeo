@@ -137,6 +137,23 @@ class PiGen(unittest.TestCase):
         # every request (400 "Unexpected message role.", pi 0.99.2, 2026-10-01)
         self.assertEqual(entry["compat"], {"supportsDeveloperRole": False})
 
+    def test_the_tokens_a_compaction_keeps_are_read_from_either_opencode_s_key(self):
+        """OpenCode 2, the default since v1.56.0, writes compaction.keep.tokens: pi's settings held none of it,
+        and pi kept its own 20,000 tokens (the reference box's 27B keeps 212,000, 2026-11-30)."""
+        with open(self.art) as f:
+            artifact = json.load(f)
+        for block, want in (({"keep": {"tokens": 212000}, "background": True}, 212000),
+                            ({"preserve_recent_tokens": 46000, "prune": False}, 46000),
+                            ({"keep": {"tokens": 212000}, "preserve_recent_tokens": 46000}, 212000),
+                            ({"keep": {"tokens": 0}}, None), ({"keep": None}, None), ({}, None), (None, None)):
+            with self.subTest(block=block):
+                artifact["compaction"] = block
+                with open(self.art, "w") as f:
+                    json.dump(artifact, f)
+                self.gen()
+                _, settings = self.read_pi()
+                self.assertEqual(settings["compaction"].get("keepRecentTokens"), want)
+
     def test_omp_parity_and_thinking(self):
         self.gen()
         models, _ = self.read_pi()
@@ -214,31 +231,62 @@ class PiGen(unittest.TestCase):
         self.assertEqual(level("lean"), "minimal")
         self.assertEqual(level(None), "minimal")          # no template there: the patched default
 
-    def test_the_flash_local_lane_starts_at_xhigh_in_omp(self):
-        # its template's default is Qwen's own, xhigh (Hasan's choice for this lane, 2026-10-19), which
-        # its provider lists first: omp took "lean" in its tiers for the patched template's default
-        # and started it at minimal, sent as lean (found in review, 2026-10-20)
+    def test_the_flash_local_lane_starts_in_omp_at_the_level_its_installer_chose(self):
+        # the lane's default is lean since v1.46.4, as on the other Qwen lanes, or Qwen's xhigh where its installer
+        # keeps FLASH_LOCAL_EFFORT=xhigh beside these configs. omp took "lean" in its tiers for the patched template's
+        # default and started an xhigh lane at minimal, sent as lean (found in review, 2026-10-20); and it read the
+        # lane's template, which an update writes after these configs, so it stayed at the xhigh of v1.46.3's (found
+        # in review of v1.46.4): the installer's kept choice decides
         import importlib.util
         spec = importlib.util.spec_from_file_location("oc_flash_local", REPO / "oc-flash-local.py")
         ocf = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ocf)
-        art = json.loads(json.dumps(ARTIFACT))
-        art["provider"]["flash-local"] = ocf.provider("http://127.0.0.1:30001/v1", "/keys/api-key", 205000, 32000,
-                                                      "Qwen3.8-Flash-Next FP4-Local (local, 262K)")
-        art["model"] = "flash-local/qwen3.8-flash-next-fp4"
-        with open(self.art, "w") as f:
-            f.write(json.dumps(art))
-        self.gen()
-        _, settings = self.read_pi()
-        # pi sends no effort, so the template's own default, xhigh
-        self.assertEqual(settings["modelThinkingLevels"]["flash-local/qwen3.8-flash-next-fp4"], "off")
-        omp_models, _ = self.read_omp()
-        entry = omp_models["providers"]["flash-local"]["models"][0]
-        self.assertEqual(entry["thinking"], {"mode": "effort", "efforts": ["xhigh", "minimal", "low", "medium"],
-                                             "defaultLevel": "xhigh"})
-        self.assertEqual(entry["compat"]["reasoningEffortMap"], {"minimal": "lean"})
-        self.assertEqual(omp_models["providers"]["qwen38"]["models"][0]["thinking"]["defaultLevel"], "minimal",
-                         "the patched template's default, lean, for the lanes that keep it")
+        os.makedirs(self.out, exist_ok=True)
+        # the box's layout: the key, the lane's template and the choice its installer keeps, side by side
+        template = pathlib.Path(self.out, "chat-template-flash-local.jinja")
+        choice = pathlib.Path(self.out, "flash-local-effort")
+
+        def omp(default, kept, listed=None):
+            """omp's thinking block for the lane, with the template's default (None: no template there yet), the choice
+            its installer kept (None: none), and the artifact's levels in another order (listed)."""
+            for path, body in ((template, default and "{%- set e = reasoning_effort|default('" + default + "') %}\n"),
+                               (choice, kept and kept + "\n")):
+                if body:
+                    path.write_text(body)
+                elif path.exists():
+                    path.unlink()
+            art = json.loads(json.dumps(ARTIFACT))
+            art["provider"]["flash-local"] = ocf.provider("http://127.0.0.1:30001/v1", os.path.join(self.out, "api-key"),
+                                                          205000, 32000, "Qwen3.8-Flash-Next FP4-Local (local, 262K)")
+            model = art["provider"]["flash-local"]["models"]["qwen3.8-flash-next-fp4"]
+            if listed:
+                model["variants"] = {lvl: model["variants"][lvl] for lvl in listed}
+            art["model"] = "flash-local/qwen3.8-flash-next-fp4"
+            with open(self.art, "w") as f:
+                f.write(json.dumps(art))
+            self.gen()
+            _, settings = self.read_pi()
+            # pi sends no effort, so the template's own default, whichever it is
+            self.assertEqual(settings["modelThinkingLevels"]["flash-local/qwen3.8-flash-next-fp4"], "off")
+            omp_models, _ = self.read_omp()
+            entry = omp_models["providers"]["flash-local"]["models"][0]
+            self.assertEqual(entry["compat"]["reasoningEffortMap"], {"minimal": "lean"})
+            self.assertEqual(omp_models["providers"]["qwen38"]["models"][0]["thinking"]["defaultLevel"], "minimal",
+                             "the patched template's default, lean, for the lanes that keep it")
+            return entry["thinking"]
+        listed = ["xhigh", "minimal", "low", "medium"]         # the provider's order, xhigh first as since v1.37.0
+        self.assertEqual(omp("lean", None), {"mode": "effort", "efforts": listed, "defaultLevel": "minimal"})
+        self.assertEqual(omp("xhigh", "xhigh"), {"mode": "effort", "efforts": listed, "defaultLevel": "xhigh"})
+        # the installer's choice decides, not the template: an update runs this before the lane's installer writes the
+        # template again (still at the xhigh of v1.46.3), and a choice made is in the template at its next write only
+        self.assertEqual(omp("xhigh", None)["defaultLevel"], "minimal")
+        self.assertEqual(omp("lean", "xhigh")["defaultLevel"], "xhigh")
+        # nor the order of the artifact's levels
+        self.assertEqual(omp("lean", None, listed=["lean", "low", "medium", "xhigh"])["defaultLevel"], "minimal")
+        self.assertEqual(omp(None, "xhigh", listed=["lean", "low", "medium", "xhigh"])["defaultLevel"], "xhigh")
+        # installed and never loaded, no template yet
+        self.assertEqual(omp(None, None), {"mode": "effort", "efforts": listed, "defaultLevel": "minimal"})
+        self.assertEqual(omp(None, "xhigh"), {"mode": "effort", "efforts": listed, "defaultLevel": "xhigh"})
 
     def test_nemotron_is_sent_its_effort_starts_at_high_and_takes_images(self):
         # Bolt reasons at its full depth unasked, as Kolibri does at high; the proxy turns the effort
@@ -263,6 +311,36 @@ class PiGen(unittest.TestCase):
         self.assertEqual(settings["modelThinkingLevels"]["nemotron/nemotron-3.5-bolt"], "high")
         self.assertEqual(settings["modelThinkingLevels"]["qwen38/qwen3.8-27b"], "off", "the Qwen lanes as before")
 
+    def test_the_unsloth_lane_starts_in_omp_at_its_templates_default_and_takes_text(self):
+        # the Qwen3.8 Flash-Next Unsloth GGUF lane's template is its GGUF's, patched with the Qwen fixes (v1.48): its
+        # default read beside these configs, as the 27B's is; and it loads no vision projector, so text alone
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("oc_flash_unsloth", REPO / "oc-flash-unsloth.py")
+        ocu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ocu)
+        os.makedirs(self.out, exist_ok=True)
+        art = json.loads(json.dumps(ARTIFACT))
+        art["provider"]["flash-unsloth"] = ocu.provider("http://127.0.0.1:30001/v1", os.path.join(self.out, "api-key"),
+                                                        205000, 32000, "Qwen3.8-Flash-Next Unsloth (local, 262K)")
+        art["model"] = "flash-unsloth/qwen3.8-flash-next-unsloth"
+        with open(self.art, "w") as f:
+            f.write(json.dumps(art))
+        template = pathlib.Path(self.out, "chat-template-flash-unsloth.jinja")
+        for default, level in (("lean", "minimal"), ("xhigh", "xhigh")):
+            with self.subTest(default=default):
+                template.write_text("{%- set e = reasoning_effort|default('" + default + "') %}\n")
+                self.gen()
+                models, settings = self.read_pi()
+                self.assertEqual(settings["modelThinkingLevels"]["flash-unsloth/qwen3.8-flash-next-unsloth"], "off")
+                entry = models["providers"]["flash-unsloth"]["models"][0]
+                self.assertEqual(entry["input"], ["text"])
+                self.assertNotIn("inputLimits", entry)
+                omp_models, _ = self.read_omp()
+                omp_entry = omp_models["providers"]["flash-unsloth"]["models"][0]
+                self.assertEqual(omp_entry["thinking"], {"mode": "effort", "efforts": ["minimal", "low", "medium", "xhigh"],
+                                                         "defaultLevel": level})
+                self.assertEqual(omp_entry["compat"]["reasoningEffortMap"], {"minimal": "lean"})
+
     def test_ornith_is_sent_its_levels_as_they_are_starts_at_high_and_takes_images(self):
         # Ornith's template reads enable_thinking alone: the proxy turns none and minimal off and every
         # other level on (keepalive-proxy.py, ornith_effort), so pi sends its levels as they are, its off
@@ -286,6 +364,40 @@ class PiGen(unittest.TestCase):
         self.assertEqual(entry["thinkingLevelMap"], {"off": "none"})
         self.assertEqual(entry["input"], ["text", "image"])
         self.assertEqual(settings["modelThinkingLevels"]["ornith-122b/ornith-1.5-122b"], "high")
+
+    def test_lfm25_offers_the_one_level_its_template_holds_and_sends_none(self):
+        """The Liquid AI LFM2.5 24B-A2B lane's template reasons on every request and reads no level and no switch (its
+        chat_template.jinja at the pinned revision): pi offered all its levels on it, off first, and started there."""
+        prov = json.loads(subprocess.run([sys.executable, str(REPO / "oc-lfm25.py"), "http://127.0.0.1:30001/v1",
+                                          "/keys/api-key", "74000", "32000", "LFM2.5 (local, 131K)"],
+                                         capture_output=True, text=True, check=True).stdout)
+        art = json.loads(json.dumps(ARTIFACT))
+        art["provider"].update(prov["provider"])
+        art["model"] = "lfm25/lfm2.5-24b-a2b"
+        with open(self.art, "w") as f:
+            f.write(json.dumps(art))
+        self.gen()
+        models, settings = self.read_pi()
+        entry = models["providers"]["lfm25"]["models"][0]
+        self.assertTrue(entry["reasoning"])
+        # pi 1.2.0's getSupportedThinkingLevels, ported: a level mapped to null is hidden, xhigh and max need a mapping
+        levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        tlm = entry.get("thinkingLevelMap") or {}
+        shown = [lvl for lvl in levels if not (lvl in tlm and tlm[lvl] is None)
+                 and (lvl not in ("xhigh", "max") or lvl in tlm)]
+        self.assertEqual(shown, ["high"])
+        self.assertEqual(settings["modelThinkingLevels"]["lfm25/lfm2.5-24b-a2b"], "high")
+        # no field sent: pi's OpenAI dialect sends reasoning_effort only with supportsReasoningEffort, which it
+        # otherwise detects as true for a provider it does not know
+        self.assertIs(entry["compat"]["supportsReasoningEffort"], False)
+        # the other lanes as before
+        self.assertEqual(settings["modelThinkingLevels"]["qwen38/qwen3.8-27b"], "off")
+        self.assertNotIn("thinkingLevelMap", models["providers"]["qwen38"]["models"][0])
+        omp_models, _ = self.read_omp()
+        omp_entry = omp_models["providers"]["lfm25"]["models"][0]
+        self.assertEqual(omp_entry["thinking"], {"mode": "effort", "efforts": ["high"], "defaultLevel": "high"})
+        self.assertNotIn("qwenTemplateReasoningEffort", omp_entry["compat"])
+        self.assertNotIn("thinkingLevelMap", omp_entry)
 
     def test_idempotent(self):
         self.gen()

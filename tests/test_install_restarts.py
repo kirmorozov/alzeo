@@ -84,7 +84,7 @@ class EachRestartHasAReason(unittest.TestCase):
             guard = INSTALL[INSTALL.rfind("if ", 0, m.start()):m.start()]
             self.assertIn("stale_since \"$KEEPALIVE_UNIT\"", guard, INSTALL[m.start() - 200:m.start()])
             self.assertIn('"$KA_CHANGED" -eq 1', guard)
-        for write in ('install -m 755 "$REPO_DIR/keepalive-proxy.py" "$CONFIG_DIR/keepalive-proxy.py"; KA_CHANGED=1',
+        for write in ('put_whole "$REPO_DIR/keepalive-proxy.py" "$CONFIG_DIR/keepalive-proxy.py"; KA_CHANGED=1',
                       'sudo install -m 644 "$TMP_KA" "/etc/systemd/system/$KEEPALIVE_UNIT"; KA_CHANGED=1'):
             self.assertIn(write, INSTALL)
 
@@ -105,7 +105,10 @@ class ABoxBootingAnotherLaneGetsTheAgentTab(unittest.TestCase):
     its next boot (the reference box on the FP4-Local lane, 2026-10-22, where a new pin's reason
     was the Bun under opencode). That branch runs it now, after the cockpit, as step 10 does."""
     GUARD = '[ "$OPENCODE" -eq 1 ] && command -v opencode >/dev/null 2>&1; then\n'
-    AGENT = '"$REPO_DIR/dashboard/install-agent.sh" \\\n'
+    # the call carries the major that stands after step 7 as an environment prefix (the v2
+    # migration passes it; since a failed major crossing it is OC_SERVE_MAJOR, so the unit is
+    # never rendered for the major that did not come down), at both sites alike
+    AGENT = 'OPENCODE_MAJOR="${OC_SERVE_MAJOR:-1}" OPENCODE_BIN="${OC_FOUND:-}" "$REPO_DIR/dashboard/install-agent.sh" \\\n'
     TEXT = SCRIPTS["dashboard/install-agent.sh"]
 
     def test_its_branch_runs_the_agent_installer_after_the_cockpit_as_step_10_does(self):
@@ -383,7 +386,7 @@ class TheCockpitFollowsTheReleaseItNames(unittest.TestCase):
         for f in ("systemctl", "sudo"):
             (bin_ / f).chmod(0o755)
         script = (f'set -euo pipefail\nUNIT=qwen38-dashboard.service; DASH_CHANGED=0\n'
-                  f'HERE="{here}"; REPO_DIR="{repo}"\n' + self.FUNC + "\n" + self.GUARD)
+                  f'HERE="{here}"; REPO_DIR="{repo}"; DASH_ENV_FILE="{t}/dashboard.env"\n' + self.FUNC + "\n" + self.GUARD)
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
                            env={"PATH": f"{bin_}:/usr/bin:/bin"})
         self.assertEqual(r.returncode, 0, r.stderr)

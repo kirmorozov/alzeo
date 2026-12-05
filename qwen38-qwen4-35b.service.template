@@ -1,0 +1,119 @@
+[Unit]
+Description=Qwen4 35B-A3B NVFP4 + DFlash2 (SGLang, capped docker), OpenAI+Anthropic API :__PORT__
+Wants=network-online.target
+Requires=docker.service
+# One engine at a time on this box, said to systemd: starting this lane stops the others
+# and starting another stops this one, the stop finishing before the start in both
+# directions (Conflicts= alone orders nothing, hence After= on the same units).
+Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service
+After=network-online.target docker.service qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+ExecStartPre=-/usr/bin/docker rm -f qwen38-qwen4-35b
+# The memory the last engine held has to be back before this one starts (see engine-preflight.sh).
+ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-preflight.sh qwen38-qwen4-35b.service
+# The key goes to the server in a file SGLang merges in memory (see engine-secrets.sh),
+# written again before every start, so it is on no command line.
+ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-secrets.sh
+# Qwen's Qwen4-35B-A3B (a mixture of experts, 35B with 3B active per token, a window of 1,048,576 tokens; text, images
+# and video in, text out), in RadixArk's NVFP4 of it (the routed experts in NVFP4, everything else as Qwen published it,
+# Qwen's tokenizer beside them) with RadixArk's DFlash2 draft for it, served by the image SGLang's cookbook gives Qwen4
+# (lmsysorg/sglang:qwen4, by its arm64 digest) with the DFlash2 arm of the cookbook's DGX Spark recipe for the NVFP4
+# checkpoint (docs/src/snippets/configs/Qwen/qwen4.jsx in SGLang's repository, read on 2026-12-04), the target's KV
+# cache in FP8 beside it:
+#   --tp 1 --qsa-indexer-dtype fp8_e4m3 --linear-attn-prefill-backend flashinfer --linear-attn-decode-backend flashinfer
+#     --mamba-ssm-dtype bfloat16 --no-ple-offload-embedding: the recipe's, word for word, for the NVFP4 checkpoint on a
+#     DGX Spark (its n-gram table, 19 GiB in FP8, kept in GPU memory).
+#   --mem-fraction-static 0.72: ours, the recipe's 0.65 raised as far as the 27B lane's margin (it runs at 0.76). At 0.72
+#     the KV cache held 1,278,336 tokens and 41 requests at a time, against 1,062,464 and 34 at 0.65, one stream and 16 at
+#     once as fast, the box keeping 18.3 GiB available at its lowest under 48 agents (2026-12-04). SGLang gives the Gated
+#     DeltaNet layers' states 0.9 of the KV cache's memory and each request 5 of their slots: a ratio of 1.4 held 51
+#     requests, and 1,011,072 tokens, less than the window.
+#   --speculative-algorithm DFLASH --speculative-draft-model-path __DRAFT__ --speculative-dflash-block-size 8
+#     --speculative-draft-kv-cache-dtype bf16 --speculative-use-block-verification: the recipe's DFlash2 arm, the draft
+#     named by its repository and revision as the 27B lane's (offline, refs/main pinned by the fetch). The cookbook says
+#     that arm needs a change of SGLang not in this image; the image served it on the reference box (2026-12-04, its
+#     acceptance and its answers measured: docs/qwen4-35b-lane.md). Its card: the draft's KV cache stays BF16, an FP4
+#     one fails at CUDA graph capture.
+#   --kv-cache-dtype fp8_e4m3: ours. With the draft's KV in BF16, SGLang keeps the target's in BF16 too when nothing sets
+#     it (arg_groups/model_overrides/qwen4_exp.py: its FP4 default goes only with an FP4 draft), and at the recipe's share
+#     that held 612,672 tokens, less than the model's window; in FP8, 1,062,464 at that share, the window whole, its
+#     probabilities as close to the BF16 reference as the recipe's FP4 KV kept them (all measured 2026-12-04).
+#   --reasoning-parser qwen4 --tool-call-parser qwen4: the recipe's, SGLang's names for Qwen4's own reasoning and tool
+#     calls.
+#   --tokenizer-path: that checkpoint's own tokenizer at the same revision, named by its folder in the cache this unit
+#     mounts. Named by its repository and a commit, it made the engine ask the Hub for the repository's file tree at
+#     its start, the lane offline: SGLang looks for a Jinja template beside a tokenizer that has none, as Qwen4's
+#     builds its prompts in code (hf_transformers/processor.py, download_from_hf), and huggingface_hub 1.33.0's
+#     snapshot_download, given a commit, lists the tree unless a listing of it is cached, which only a download made
+#     by that version writes. The unit failed to start on the reference box that way (2026-12-04, OfflineModeIsEnabled);
+#     a folder is read as it is, and the model's weights still load by name and revision, offline.
+#   --trust-remote-code: Qwen's tokenizer (Qwen4Tokenizer, its tokenization_qwen4.py and encoding_qwen4.py, in the
+#     checkpoint as RadixArk copied them from Qwen's repository), the path the cookbook and Qwen's card recommend: it
+#     builds the prompt in token space, so text a client sends that spells a control token stays text. Read whole before
+#     it ran on the reference box (2026-12-04): no network, no process, no file written while it serves. Transformers
+#     copies it into HF_MODULES_CACHE, the lane's own cache, not the shared Hugging Face cache.
+#   No --context-length: the model's window (its config's max_position_embeddings, 1,048,576), which SGLang takes.
+#   Its sampling defaults (temperature 1.0, top_p 0.95, top_k 20, the card's set when it reasons) are its
+#     generation_config.json, which SGLang applies to a request that sets none; a chat request that turns the
+#     reasoning off and sets none gets the card's set for that mode from the proxy (keepalive-proxy.py, qwen4_sampling).
+# What every SGLang lane of this box passes besides (qwen38-sglang.service.template says why each): the health
+# route that generates nothing, the rendezvous through a file, gloo and NCCL on lo, the request header overrides
+# the proxy's request ids need, the offline cache, the scheduler parked when idle (--sleep-on-idle), the metrics
+# and the cache report, the key by --config, and the bind of the other text lanes. The first two, as each unit
+# says them:
+# SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=0: GET /health answers from the server's state, 503
+# while it starts and 200 once it serves, instead of generating a token whenever the engine is
+# idle. /health takes no key, and the proxy relayed it from the network (D02 of the 2026-10-24
+# security review); /health_generate still generates, and the proxy asks the key for it.
+# SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE: the rendezvous of the engine's one process goes through a file
+# in the container, which --rm makes new at each start. torch's TCPStore, the default, listened on every
+# interface whatever address it was given (*:23906 on the reference box, 2026-10-30, no key, no firewall),
+# and with the file no port opens for it. GLOO_SOCKET_IFNAME and NCCL_SOCKET_IFNAME keep gloo's and NCCL's
+# bootstrap on lo: under the real clients, the lane listened on four ports of the box's LAN address without
+# them, though the box's name resolves to 127.0.0.1 (2026-10-30).
+# Of the config directory, the one file the engine reads, read-only: the key's yaml. --mount, not -v: a source that
+# is not there fails the start, where -v made a directory in its place, owned by root. Its own caches: the kernels
+# SGLang, FlashInfer and Triton compile and tune at the first start (/root/.cache/sglang), kept for the next ones, and
+# the tokenizer's code transformers copies (HF_MODULES_CACHE).
+# --memory 100g: the 27B lane's cap, on the same engine. The cgroup is not charged for the engine's GPU memory
+# (docs/gb10-memory.md): the static share bounds that.
+ExecStart=/bin/bash -c 'exec /usr/bin/docker run --rm --name qwen38-qwen4-35b --gpus all \
+  --memory 100g --memory-swap 100g --shm-size 16g --network host --ipc=host \
+  -e HF_MODULES_CACHE=/cache/hf_modules \
+  -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \
+  -e SGLANG_ENABLE_REQUEST_HEADER_OVERRIDES=1 \
+  -e SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=0 \
+  -e SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE=file:///tmp/sglang-rdv \
+  -e GLOO_SOCKET_IFNAME=lo -e NCCL_SOCKET_IFNAME=lo \
+  -e HF_HUB_OFFLINE=1 \
+  -v __HOME__/.config/qwen38/qwen4-35b-cache:/cache \
+  -v __HOME__/.config/qwen38/qwen4-35b-cache/sglang:/root/.cache/sglang \
+  -v __HF_CACHE__:/root/.cache/huggingface \
+  --mount type=bind,source=__HOME__/.config/qwen38/engine-secrets.yaml,target=/out/engine-secrets.yaml,readonly \
+  __IMAGE__ \
+  python3 -m sglang.launch_server \
+    --model-path __MODEL__ --revision __REV__ --tp 1 \
+    --tokenizer-path __TOKENIZER__ \
+    --trust-remote-code \
+    --served-model-name qwen4-35b-a3b \
+    --qsa-indexer-dtype fp8_e4m3 --linear-attn-prefill-backend flashinfer --linear-attn-decode-backend flashinfer \
+    --mamba-ssm-dtype bfloat16 --no-ple-offload-embedding --mem-fraction-static 0.72 \
+    --kv-cache-dtype fp8_e4m3 \
+    --speculative-algorithm DFLASH --speculative-draft-model-path __DRAFT__ --speculative-draft-model-revision __DRAFT_REV__ \
+    --speculative-dflash-block-size 8 --speculative-draft-kv-cache-dtype bf16 --speculative-use-block-verification \
+    --sleep-on-idle --enable-metrics --enable-cache-report \
+    --reasoning-parser qwen4 --tool-call-parser qwen4 \
+    --config /out/engine-secrets.yaml \
+    --host __ENGINE_BIND__ --port __PORT__'
+ExecStop=-/usr/bin/docker stop -t 20 qwen38-qwen4-35b
+Restart=always
+# docker stops SGLang with SIGTERM (143) or SIGKILL (137) on a plain stop: a clean stop, not a failure
+SuccessExitStatus=137 143
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

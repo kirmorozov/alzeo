@@ -319,14 +319,58 @@ def vllm_lane_disabled(case, lane, secondary, lane_boot):
     (d / "systemctl").write_text(f'#!/bin/bash\n[ "$1" = is-enabled ] && [ "${{@: -1}}" = qwen38-{lane}.service ]\n')
     for f in ("sudo", "systemctl"):
         (d / f).chmod(0o755)
-    boots = {"kolibri": 0, "nemotron": 0, "nemotron-super": 0, "flash-local": 0, "ornith-122b": 0, lane: lane_boot}
+    boots = {"kolibri": 0, "nemotron": 0, "nemotron-super": 0, "flash-local": 0, "ornith-122b": 0, "flash-unsloth": 0,
+             "image-h3": 0, "transcribe": 0, "lfm25": 0, "lfm3": 0, "inkling": 0, "qwen4-35b": 0, lane: lane_boot}
     r = subprocess.run(["bash", "-c", f'set -euo pipefail\nRECOMMENDED=0\nSECONDARY="{secondary}"; KOLIBRI_BOOT={boots["kolibri"]}; '
                         f'NEMOTRON_BOOT={boots["nemotron"]}; NEMOTRON_SUPER_BOOT={boots["nemotron-super"]}; '
-                        f'FLASH_LOCAL_BOOT={boots["flash-local"]}; ORNITH_122B_BOOT={boots["ornith-122b"]}\n' + block],
+                        f'FLASH_LOCAL_BOOT={boots["flash-local"]}; ORNITH_122B_BOOT={boots["ornith-122b"]}; '
+                        f'FLASH_UNSLOTH_BOOT={boots["flash-unsloth"]}; IMAGE_H3_BOOT={boots["image-h3"]}; '
+                        f'TRANSCRIBE_BOOT={boots["transcribe"]}; LFM25_BOOT={boots["lfm25"]}; LFM3_BOOT={boots["lfm3"]}; '
+                        f'INKLING_BOOT={boots["inkling"]}; QWEN4_35B_BOOT={boots["qwen4-35b"]}\n' + block],
                        capture_output=True, text=True, timeout=30,
                        env={"PATH": f"{d}:/usr/bin:/bin"})
     case.assertEqual(r.returncode, 0, r.stderr)
     return log.read_text().splitlines() if log.exists() else []
+
+
+class TheEmbeddingsLaneIsNoBootLane(unittest.TestCase):
+    """The embeddings lane runs on the CPU beside whichever lane serves, and its Load enables it at
+    boot beside that lane: it is never the box's boot lane, as the speech lane is not. It was
+    counted as one (EMBEDDINGS_BOOT, among the side lanes' *_BOOT): on a box booting the Kolibri
+    lane with the embeddings lane loaded, the run said the embeddings lane was the boot lane and
+    its summary named it the serving lane; on a box whose text lane was off at boot, the run kept
+    the text lane off, as for a GPU lane that had taken the boot (the review of v1.60.0)."""
+
+    def resolve(self, enabled):
+        units = {"qwen38-sglang.service": SGL_UNIT, "qwen38-kolibri.service": "[Service]\n",
+                 "qwen38-embed.service": "[Service]\n"}
+        unit_dir = tmp("lane-units-")
+        for name, text in units.items():
+            (unit_dir / name).write_text(text)
+        # converge's probe, with the count of the lanes that took the boot from the text lane
+        probe = 'echo "RESOLVED INSTALLED=$INSTALLED_CHOICE SIDE_BOOT=$SIDE_BOOT"; exit 97\n'
+        at = 'step "1/10 Preflight checks"\n'
+        copy = tmp("lane-walled-") / "install.sh"
+        copy.write_text(TEXT.replace(at, probe + at, 1).replace(wall.UNITS, f"{unit_dir}/"))
+        copy.chmod(0o755)
+        (copy.parent / "lanes.sh").write_text((REPO / "lanes.sh").read_text().replace("/etc/systemd/system", str(unit_dir)))
+        fenv, _record = wall.fenced_env(home=tmp("lane-home-"), enabled=enabled, **SHARED)
+        r = subprocess.run([str(copy)], capture_output=True, text=True, env=fenv, cwd=wall.cwd(), timeout=60)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 97, out)
+        return out
+
+    def test_beside_a_lane_that_took_the_boot_that_lane_stays_the_boot_lane(self):
+        out = self.resolve(("qwen38-kolibri.service", "qwen38-embed.service"))
+        self.assertIn("The Kolibri-1 lane is this box's boot lane", out)
+        self.assertNotIn("pplx-embed v1 0.6B lane is this box's boot lane", out)
+        self.assertIn("SIDE_BOOT=1", out)
+
+    def test_alone_at_boot_it_takes_the_boot_from_no_text_lane(self):
+        out = self.resolve(("qwen38-embed.service",))
+        self.assertNotIn("pplx-embed v1 0.6B lane is this box's boot lane", out)
+        self.assertIn("SIDE_BOOT=0", out)
+        self.assertIn("INSTALLED=27b", out)
 
 
 class ABoxBootingNemotron(unittest.TestCase):
@@ -473,6 +517,191 @@ class ABoxBootingOrnith(unittest.TestCase):
         self.assertEqual(vllm_lane_disabled(self, "ornith-122b", "", 1), [], "the run that keeps it at boot")
         self.assertEqual(vllm_lane_disabled(self, "ornith-122b", "flash", 0), [], "the run for the other text lane")
 
+
+class ABoxBootingFlashUnsloth(unittest.TestCase):
+    """The Qwen3.8 Flash-Next Unsloth GGUF lane (llama.cpp, v1.48) keeps the same promise, on its own unit."""
+
+    def resolve(self, text_lane, env=None):
+        home = tmp("lane-flash-unsloth-home-")
+        cfg = home / ".config" / "qwen38"
+        cfg.mkdir(parents=True)
+        (cfg / "text-lane").write_text(text_lane + "\n")      # the record a switch to it wrote
+        (cfg / "launch-flash.sh").write_text(ABoxBootingKolibri.LAUNCHER)
+        units = {"qwen38-sglang.service": SGL_UNIT, "qwen38-flash.service": ABoxBootingKolibri.FLASH_UNIT,
+                 "qwen38-flash-unsloth.service": "[Service]\n"}
+        rc, out, _ = converge(units, enabled=("qwen38-flash-unsloth.service",), env={**SHARED, **(env or {})}, home=home)
+        self.assertEqual(rc, 97, out)
+        return out
+
+    def test_it_stays_the_boot_lane_and_the_flash_before_it_is_brought_up_to_date(self):
+        out = self.resolve("qwen38-flash.service")
+        self.assertIn("The Qwen3.8 Flash-Next Unsloth GGUF lane is this box's boot lane", out)
+        self.assertNotIn("The Ornith 1.5 122B lane is this box's boot lane", out)
+        self.assertIn("INSTALLED=flash", out)
+
+    def test_a_27b_before_it_stays_the_27b(self):
+        self.assertIn("INSTALLED=27b", self.resolve("qwen38-sglang.service"))
+
+    def test_an_explicit_target_takes_the_boot_back(self):
+        out = self.resolve("qwen38-flash.service", env={"MODEL_CHOICE": "flash"})
+        self.assertIn("MODEL_CHOICE=flash given on a box booting the Qwen3.8 Flash-Next Unsloth GGUF lane", out)
+        self.assertNotIn("The Qwen3.8 Flash-Next Unsloth GGUF lane is this box's boot lane", out)
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "flash-unsloth", "", 0),
+                         ["sudo systemctl disable qwen38-flash-unsloth.service"])
+        self.assertEqual(vllm_lane_disabled(self, "flash-unsloth", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "flash-unsloth", "flash", 0), [], "the run for the other text lane")
+
+class ABoxBootingMiniMaxH3Image(unittest.TestCase):
+    """The MiniMax-H3-Image lane (v1.50), an engine of its own: a run that makes a text lane the boot lane takes it off
+    the boot as it does every other lane, and the run that keeps it at boot or installs the other text lane does not."""
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "image-h3", "", 0), ["sudo systemctl disable qwen38-image-h3.service"])
+        self.assertEqual(vllm_lane_disabled(self, "image-h3", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "image-h3", "flash", 0), [], "the run for the other text lane")
+
+
+class ABoxBootingNvidiaNemotronTranscribe(unittest.TestCase):
+    """The NVIDIA Nemotron Transcribe lane (v1.51), an engine of its own on its own port: a run that makes a text lane the
+    boot lane takes it off the boot as it does every other lane, and the run that keeps it at boot or installs the other
+    text lane does not."""
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "transcribe", "", 0), ["sudo systemctl disable qwen38-transcribe.service"])
+        self.assertEqual(vllm_lane_disabled(self, "transcribe", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "transcribe", "flash", 0), [], "the run for the other text lane")
+
+
+class ABoxBootingLfm25(unittest.TestCase):
+    """The Liquid AI LFM2.5 24B-A2B lane, SGLang on the 27B lane's image under an installer of its own, keeps the same
+    promise, on its own unit."""
+
+    def resolve(self, text_lane, env=None):
+        home = tmp("lane-lfm25-home-")
+        cfg = home / ".config" / "qwen38"
+        cfg.mkdir(parents=True)
+        (cfg / "text-lane").write_text(text_lane + "\n")      # the record a switch to it wrote
+        (cfg / "launch-flash.sh").write_text(ABoxBootingKolibri.LAUNCHER)
+        units = {"qwen38-sglang.service": SGL_UNIT, "qwen38-flash.service": ABoxBootingKolibri.FLASH_UNIT,
+                 "qwen38-lfm25.service": "[Service]\n"}
+        rc, out, _ = converge(units, enabled=("qwen38-lfm25.service",), env={**SHARED, **(env or {})}, home=home)
+        self.assertEqual(rc, 97, out)
+        return out
+
+    def test_it_stays_the_boot_lane_and_the_flash_before_it_is_brought_up_to_date(self):
+        out = self.resolve("qwen38-flash.service")
+        self.assertIn("The Liquid AI LFM2.5 24B-A2B lane is this box's boot lane", out)
+        self.assertIn("INSTALLED=flash", out)
+
+    def test_a_27b_before_it_stays_the_27b(self):
+        self.assertIn("INSTALLED=27b", self.resolve("qwen38-sglang.service"))
+
+    def test_an_explicit_target_takes_the_boot_back(self):
+        out = self.resolve("qwen38-flash.service", env={"MODEL_CHOICE": "flash"})
+        self.assertIn("MODEL_CHOICE=flash given on a box booting the Liquid AI LFM2.5 24B-A2B lane", out)
+        self.assertNotIn("The Liquid AI LFM2.5 24B-A2B lane is this box's boot lane", out)
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "lfm25", "", 0), ["sudo systemctl disable qwen38-lfm25.service"])
+        self.assertEqual(vllm_lane_disabled(self, "lfm25", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "lfm25", "flash", 0), [], "the run for the other text lane")
+
+
+class ABoxBootingLfm3(unittest.TestCase):
+    """The Liquid AI LFM3 lane, vLLM's nightly under an installer of its own, keeps the same promise, on its own unit."""
+
+    def resolve(self, text_lane, env=None):
+        home = tmp("lane-lfm3-home-")
+        cfg = home / ".config" / "qwen38"
+        cfg.mkdir(parents=True)
+        (cfg / "text-lane").write_text(text_lane + "\n")      # the record a switch to it wrote
+        (cfg / "launch-flash.sh").write_text(ABoxBootingKolibri.LAUNCHER)
+        units = {"qwen38-sglang.service": SGL_UNIT, "qwen38-flash.service": ABoxBootingKolibri.FLASH_UNIT,
+                 "qwen38-lfm3.service": "[Service]\n"}
+        rc, out, _ = converge(units, enabled=("qwen38-lfm3.service",), env={**SHARED, **(env or {})}, home=home)
+        self.assertEqual(rc, 97, out)
+        return out
+
+    def test_it_stays_the_boot_lane_and_the_flash_before_it_is_brought_up_to_date(self):
+        out = self.resolve("qwen38-flash.service")
+        self.assertIn("The Liquid AI LFM3 lane is this box's boot lane", out)
+        self.assertIn("INSTALLED=flash", out)
+
+    def test_an_explicit_target_takes_the_boot_back(self):
+        out = self.resolve("qwen38-flash.service", env={"MODEL_CHOICE": "flash"})
+        self.assertIn("MODEL_CHOICE=flash given on a box booting the Liquid AI LFM3 lane", out)
+        self.assertNotIn("The Liquid AI LFM3 lane is this box's boot lane", out)
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "lfm3", "", 0), ["sudo systemctl disable qwen38-lfm3.service"])
+        self.assertEqual(vllm_lane_disabled(self, "lfm3", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "lfm3", "flash", 0), [], "the run for the other text lane")
+
+
+class ABoxBootingQwen4(unittest.TestCase):
+    """The Qwen4 35B-A3B lane, SGLang under an installer of its own, keeps the same promise, on its own unit."""
+
+    def resolve(self, text_lane, env=None):
+        home = tmp("lane-qwen4-home-")
+        cfg = home / ".config" / "qwen38"
+        cfg.mkdir(parents=True)
+        (cfg / "text-lane").write_text(text_lane + "\n")      # the record a switch to it wrote
+        (cfg / "launch-flash.sh").write_text(ABoxBootingKolibri.LAUNCHER)
+        units = {"qwen38-sglang.service": SGL_UNIT, "qwen38-flash.service": ABoxBootingKolibri.FLASH_UNIT,
+                 "qwen38-qwen4-35b.service": "[Service]\n"}
+        rc, out, _ = converge(units, enabled=("qwen38-qwen4-35b.service",), env={**SHARED, **(env or {})}, home=home)
+        self.assertEqual(rc, 97, out)
+        return out
+
+    def test_it_stays_the_boot_lane_and_the_flash_before_it_is_brought_up_to_date(self):
+        out = self.resolve("qwen38-flash.service")
+        self.assertIn("The Qwen4 35B-A3B lane is this box's boot lane", out)
+        self.assertIn("INSTALLED=flash", out)
+
+    def test_an_explicit_target_takes_the_boot_back(self):
+        out = self.resolve("qwen38-flash.service", env={"MODEL_CHOICE": "flash"})
+        self.assertIn("MODEL_CHOICE=flash given on a box booting the Qwen4 35B-A3B lane", out)
+        self.assertNotIn("The Qwen4 35B-A3B lane is this box's boot lane", out)
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "qwen4-35b", "", 0), ["sudo systemctl disable qwen38-qwen4-35b.service"])
+        self.assertEqual(vllm_lane_disabled(self, "qwen4-35b", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "qwen4-35b", "flash", 0), [], "the run for the other text lane")
+
+
+class ABoxBootingInkling(unittest.TestCase):
+    """The Inkling 2 Mini lane, SGLang under an installer of its own, keeps the same promise, on its own unit."""
+
+    def resolve(self, text_lane, env=None):
+        home = tmp("lane-inkling-home-")
+        cfg = home / ".config" / "qwen38"
+        cfg.mkdir(parents=True)
+        (cfg / "text-lane").write_text(text_lane + "\n")      # the record a switch to it wrote
+        (cfg / "launch-flash.sh").write_text(ABoxBootingKolibri.LAUNCHER)
+        units = {"qwen38-sglang.service": SGL_UNIT, "qwen38-flash.service": ABoxBootingKolibri.FLASH_UNIT,
+                 "qwen38-inkling.service": "[Service]\n"}
+        rc, out, _ = converge(units, enabled=("qwen38-inkling.service",), env={**SHARED, **(env or {})}, home=home)
+        self.assertEqual(rc, 97, out)
+        return out
+
+    def test_it_stays_the_boot_lane_and_the_flash_before_it_is_brought_up_to_date(self):
+        out = self.resolve("qwen38-flash.service")
+        self.assertIn("The Inkling 2 Mini lane is this box's boot lane", out)
+        self.assertIn("INSTALLED=flash", out)
+
+    def test_an_explicit_target_takes_the_boot_back(self):
+        out = self.resolve("qwen38-flash.service", env={"MODEL_CHOICE": "flash"})
+        self.assertIn("MODEL_CHOICE=flash given on a box booting the Inkling 2 Mini lane", out)
+        self.assertNotIn("The Inkling 2 Mini lane is this box's boot lane", out)
+
+    def test_the_run_that_takes_the_boot_back_disables_it(self):
+        self.assertEqual(vllm_lane_disabled(self, "inkling", "", 0), ["sudo systemctl disable qwen38-inkling.service"])
+        self.assertEqual(vllm_lane_disabled(self, "inkling", "", 1), [], "the run that keeps it at boot")
+        self.assertEqual(vllm_lane_disabled(self, "inkling", "flash", 0), [], "the run for the other text lane")
+
+
 class ItLeavesWhatIsSharedToItsParent(unittest.TestCase):
     """What the run for the other lane must not touch, read where it would."""
 
@@ -487,7 +716,7 @@ class ItLeavesWhatIsSharedToItsParent(unittest.TestCase):
             self.assertIn(guarded, TEXT)
         ka = TEXT.index('KEEPALIVE_UNIT="qwen38-keepalive.service"\n')
         gate = TEXT.index('if [ -z "$SECONDARY" ]; then\n', ka)
-        self.assertLess(gate, TEXT.index('install -m 755 "$REPO_DIR/keepalive-proxy.py"', ka))
+        self.assertLess(gate, TEXT.index('put_whole "$REPO_DIR/keepalive-proxy.py"', ka))
         self.assertLess(gate, TEXT.index('sudo systemctl enable "$KEEPALIVE_UNIT"', ka))
 
     def test_it_ends_before_enabling_or_starting_anything(self):
@@ -552,14 +781,22 @@ class TheOtherTextLaneOnDemand(unittest.TestCase):
         fn = between("apply_context_configs(){", "\n}\n") + "\n}\n"
         t = tmp("ctx-")
         stub(t / "python3", f'echo "python3 $*" >> "{t}/calls"')
-        for units_only, patched in ((1, False), (0, True)):
-            with self.subTest(units_only=units_only):
+        for units_only, patched, choice in ((1, False, "stock"), (0, True, "stock"), (1, False, "arete"), (0, True, "arete")):
+            with self.subTest(units_only=units_only, choice=choice):
                 (t / "calls").unlink(missing_ok=True)
                 script = (f"set -euo pipefail\nRECOMMENDED=0\ndie(){{ echo DIE; exit 1; }}\nUNITS_ONLY={units_only}; LANE=27b; CONTEXT_MODE=1m; KEEP_MODEL_VERBATIM=0\n"
-                          f'REPO_DIR=/r; HF_CACHE=/hf; MODEL_REPO=m; MODEL_REV=1; DRAFT2_REPO=d; DRAFT2_REV=2\n{fn}apply_context_configs\n')
+                          f'MODEL_CHOICE={choice}; REPO_DIR=/r; HF_CACHE=/hf; MODEL_REPO=m; MODEL_REV=1; DRAFT2_REPO=d; DRAFT2_REV=2\n{fn}apply_context_configs\n')
                 r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env={"PATH": f"{t}:/usr/bin:/bin"})
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual((t / "calls").exists(), patched, r.stdout)
+                if patched:
+                    # Arete's fp8 KV declaration after the window's configs (a YaRN restore puts back a config saved
+                    # before it), on its target only; no other target's
+                    calls = (t / "calls").read_text().splitlines()
+                    kv = [c for c in calls if "patch-kv.py" in c]
+                    self.assertEqual(kv, ["python3 /r/patch-kv.py /hf m 1"] if choice == "arete" else [], calls)
+                    if kv:
+                        self.assertEqual(calls[-1], kv[0], calls)
 
     def test_a_units_only_run_takes_no_room(self):
         # 10 GB free and no image: a whole install of either lane is refused, its units are not
@@ -799,13 +1036,17 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
     what is installed and how (whole, or its units only, prepared at its first Load), what is
     proved, in which order, and that the served lane comes back."""
     BLOCK = between("    # ── Every other lane", "    printf '\\n\\033[1;32m✅ Installed")
-    MODES = between("side_lane_dir(){", "\n# The other text lane") + "\n" + between("side_mode(){", "\n}\n") + "\n}\n"
+    # side_install and side_waited (v1.52.0) sit between the two
+    MODES = between("side_lane_dir(){", "side_mode(){") + between("side_mode(){", "\n}\n") + "\n}\n"
 
     def end(self, units=(), want_image=1, want_video=1, with_image=0, with_video=0, with_flash=0,
             second_state="installed", second_fresh=1, image_rc=0, video_rc=0, prove_fail="",
             want_kolibri=1, with_kolibri=0, kolibri_rc=0, prepared=(), all_weights=0, begun=(), second_new=None,
             want_nemotron=1, with_nemotron=0, nemotron_rc=0, want_super=1, with_super=0, super_rc=0,
-            nemotron_image=None, want_flocal=0, with_flocal=0, flocal_rc=0, want_ornith=0, with_ornith=0, ornith_rc=0):
+            nemotron_image=None, want_flocal=0, with_flocal=0, flocal_rc=0, want_ornith=0, with_ornith=0, ornith_rc=0,
+            want_unsloth=0, with_unsloth=0, unsloth_rc=0, want_h3=0, with_h3=0, h3_rc=0, pending_put=0, waits=(), want_tr=0, with_tr=0, tr_rc=0, want_lfm25=0, with_lfm25=0, lfm25_rc=0, want_lfm3=0, with_lfm3=0, lfm3_rc=0,
+            want_inkling=0, with_inkling=0, inkling_rc=0, want_qwen4=0, with_qwen4=0, qwen4_rc=0,
+            want_embed=0, with_embed=0, embed_rc=0, want_clip=0, with_clip=0, clip_rc=0, want_ocr=0, with_ocr=0, ocr_rc=0):
         t = tmp("lane-end-")
         unit_dir = t / "units"
         unit_dir.mkdir()
@@ -820,15 +1061,57 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
                 # the Flash FP4-Local and Ornith lanes run one image pulled by digest, from the cache their unit mounts
                 (unit_dir / u).write_text(f"[Unit]\nExecStart=/usr/bin/docker run -v {hf}:/root/.cache/huggingface "
                                           f"org/b12x@sha256:{'b' * 64} vllm serve org/{vllm} --revision {'a' * 40} \\\n")
+            elif vllm == "flash-unsloth":
+                # llama.cpp's image by digest, and the GGUF files by their snapshot's path: the check of its files
+                # names its model's and its draft's on one line, the cache read-only (its unit's shape)
+                snap = f"{hf}/hub/models--org--flash-unsloth/snapshots/{'a' * 40}"
+                draft = f"{hf}/hub/models--org--draft/snapshots/{'c' * 40}"
+                (unit_dir / u).write_text(
+                    f"[Unit]\nExecStart=/bin/bash -c 'check=/x/llamacpp-files.sh; \\\n"
+                    f"  bash \"$$check\" {u} flash-unsloth {snap}/Q/m-00001-of-00002.gguf {snap}/Q/m-00002-of-00002.gguf "
+                    f"{draft}/d.gguf /x/chat-template-flash-unsloth.jinja || exit $$?; \\\n"
+                    f"  exec /usr/bin/docker run -v {hf}:/root/.cache/huggingface:ro ghcr.io/ggml-org/llama.cpp@sha256:{'d' * 64} \\\n"
+                    f"    -m /root/.cache/huggingface/hub/models--org--flash-unsloth/snapshots/{'a' * 40}/Q/m-00001-of-00002.gguf'\n")
+            elif vllm == "transcribe":
+                # llama.cpp's image by digest, and its GGUF and its projector by their snapshot's path (its unit's shape)
+                snap = f"{hf}/hub/models--org--transcribe/snapshots/{'a' * 40}"
+                (unit_dir / u).write_text(
+                    f"[Unit]\nExecStart=/bin/bash -c 'check=/x/llamacpp-files.sh; \\\n"
+                    f"  bash \"$$check\" {u} transcribe {snap}/m.Q8_0.gguf {snap}/m.mmproj-f16.gguf || exit $$?; \\\n"
+                    f"  exec /usr/bin/docker run -v {hf}:/root/.cache/huggingface:ro ghcr.io/ggml-org/llama.cpp@sha256:{'d' * 64} \\\n"
+                    f"    -m /root/.cache/huggingface/hub/models--org--transcribe/snapshots/{'a' * 40}/m.Q8_0.gguf'\n")
+            elif vllm == "lfm25":
+                # the 27B lane's SGLang image by digest, its checkpoint and its draft at their revisions (its unit's shape)
+                (unit_dir / u).write_text(f"[Unit]\nExecStart=/bin/bash -c 'exec /usr/bin/docker run -v {hf}:/root/.cache/huggingface "
+                                          f"lmsysorg/sglang@sha256:{'e' * 64} python3 -m sglang.launch_server "
+                                          f"--model-path org/lfm25 --revision {'a' * 40} "
+                                          f"--speculative-draft-model-path org/lfm25-draft --speculative-draft-model-revision {'c' * 40}'\n")
+            elif vllm == "lfm3":
+                # vLLM's nightly image by digest, its checkpoint at its revision, from the cache its unit mounts
+                (unit_dir / u).write_text(f"[Unit]\nExecStart=/bin/bash -c '/usr/bin/docker run -v {hf}:/root/.cache/huggingface "
+                                          f"vllm/vllm-openai@sha256:{'f' * 64} org/lfm3 --revision {'a' * 40}'\n")
+            elif vllm == "inkling":
+                # SGLang's own image for it by digest (another than the 27B's), its checkpoint at its revision (its unit's
+                # shape: the draft head is in the checkpoint)
+                (unit_dir / u).write_text(f"[Unit]\nExecStart=/bin/bash -c 'exec /usr/bin/docker run -v {hf}:/root/.cache/huggingface "
+                                          f"lmsysorg/sglang@sha256:{'9' * 64} python3 -m sglang.launch_server "
+                                          f"--model-path org/inkling --revision {'a' * 40}'\n")
+            elif vllm == "qwen4-35b":
+                # SGLang's own image for Qwen4 by digest (another than the 27B's and Inkling's), its checkpoint at its revision
+                # (its unit's shape: the MTP head and the tokenizer are in the checkpoint)
+                (unit_dir / u).write_text(f"[Unit]\nExecStart=/bin/bash -c 'exec /usr/bin/docker run -v {hf}:/root/.cache/huggingface "
+                                          f"lmsysorg/sglang@sha256:{'8' * 64} python3 -m sglang.launch_server "
+                                          f"--model-path org/qwen4-35b --revision {'a' * 40}'\n")
             else:
                 (unit_dir / u).write_text(f"[Unit]\nExecStart=/usr/bin/docker run qwen38-{vllm}:test\n"
                                           if vllm == "kolibri" else "[Unit]\n")
         # a Nemotron lane's own first Load fetched its checkpoint into that cache
-        for lane in set(prepared) & {"nemotron", "nemotron-super", "flash-local", "ornith-122b"}:
+        for lane in set(prepared) & {"nemotron", "nemotron-super", "flash-local", "ornith-122b", "flash-unsloth", "transcribe",
+                                     "lfm25", "lfm3", "inkling", "qwen4-35b"}:
             (hf / "hub" / f"models--org--{lane}").mkdir(parents=True)
         # a prepared lane: its runtime is on the box (the venv and its wheel's note; a vLLM lane's image)
         for lane in prepared:
-            if lane in ("image", "video"):
+            if lane in ("image", "video", "image-h3"):
                 d = t / "home" / ".local" / "share" / f"qwen38-{lane}"
                 (d / "venv" / "bin").mkdir(parents=True)
                 (d / "venv" / "bin" / "python").write_text("#!/bin/sh\n")
@@ -848,8 +1131,16 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
         for name, rc in (("install-image.sh", image_rc), ("install-video.sh", video_rc),
                          ("install-kolibri.sh", kolibri_rc), ("install-nemotron.sh", nemotron_rc),
                          ("install-nemotron-super.sh", super_rc), ("install-flash-local.sh", flocal_rc),
-                         ("install-ornith-122b.sh", ornith_rc)):
-            stub(repo / name, f'echo "{name} $*" >> "{log}"\n'
+                         ("install-ornith-122b.sh", ornith_rc), ("install-flash-unsloth.sh", unsloth_rc),
+                         ("install-image-h3.sh", h3_rc), ("install-transcribe.sh", tr_rc), ("install-lfm25.sh", lfm25_rc),
+                         ("install-lfm3.sh", lfm3_rc), ("install-inkling.sh", inkling_rc), ("install-qwen4-35b.sh", qwen4_rc),
+                         ("install-embeddings.sh", embed_rc),
+                         ("install-clipstral.sh", clip_rc), ("install-ocr.sh", ocr_rc)):
+            # a lane in waits: its --units-only leaves its new unit waiting for its Load (lanes.sh's unit_put)
+            lane = name[len("install-"):-len(".sh")]
+            wait = (f'case "$*" in *--units-only*) mkdir -p "{t}/pending"; echo new > "{t}/pending/qwen38-{lane}.service"; '
+                    f'echo "image x@sha256:1" > "{t}/pending/qwen38-{lane}.service.needs" ;; esac\n') if lane in waits else ""
+            stub(repo / name, f'echo "{name} $*" >> "{log}"\n' + wait +
                               f'case "$*" in *--no-smoke*) exit {rc} ;; esac\nexit 0')
         (repo / "oc-fit-limits.py").write_text(f"open({str(log)!r}, 'a').write('oc-fit-limits\\n')\n")
         bin_ = t / "bin"
@@ -862,13 +1153,22 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
                 "nemotron": bool({"nemotron", "nemotron-super"} & set(prepared)) if nemotron_image is None else nemotron_image}
         stub(bin_ / "docker", 'case "$*" in ' + "".join(f"*qwen38-{v}:*) exit {0 if have[v] else 1} ;; "
                                                         for v in ("kolibri", "nemotron"))
-             + f"*org/b12x@sha256:*) exit {0 if {'flash-local', 'ornith-122b'} & set(prepared) else 1} ;; " + "esac\nexit 1")
+             + f"*org/b12x@sha256:*) exit {0 if {'flash-local', 'ornith-122b'} & set(prepared) else 1} ;; "
+             + f"*llama.cpp@sha256:*) exit {0 if {'flash-unsloth', 'transcribe'} & set(prepared) else 1} ;; "
+             + f"*lmsysorg/sglang@sha256:{'9' * 64}*) exit {0 if 'inkling' in prepared else 1} ;; "
+             + f"*lmsysorg/sglang@sha256:{'8' * 64}*) exit {0 if 'qwen4-35b' in prepared else 1} ;; "
+             + f"*lmsysorg/sglang@sha256:*) exit {0 if 'lfm25' in prepared else 1} ;; "
+             + f"*vllm/vllm-openai@sha256:*) exit {0 if 'lfm3' in prepared else 1} ;; " + "esac\nexit 1")
         block = self.BLOCK.replace("/etc/systemd/system/", f"{unit_dir}/")
         # lanes.sh first, as install.sh sources it (side_nemotron_begun reads a unit's cache through it),
         # then this test's own stale_since
         script = ("set -euo pipefail\nRECOMMENDED=0\nstep(){ echo \"STEP $*\"; }\ndie(){ echo \"DIE $*\"; exit 1; }\n"
                   + f'LANES_UNIT_DIR="{unit_dir}"; CONFIG_DIR="{t}"; . "{REPO}/lanes.sh"\n'
-                  "stale_since(){ return 1; }\n" + f'HOME="{t}/home"; ALL_WEIGHTS={all_weights}\n'
+                  "stale_since(){ return 1; }\n" + f'HOME="{t}/home"; ALL_WEIGHTS={all_weights}; PENDING_PUT={pending_put}\n'
+                  "lane_title(){ echo \"$1\"; }\n"
+                  # the clients' entry follows the unit the lane's installer rendered (install.sh defines it above
+                  # this block; its own behaviour is tests/test_install_unsloth_target_moves.py)
+                  + f'unsloth_clients_follow(){{ echo "clients follow" >> "{log}"; }}\n'
                   + self.MODES.replace("/etc/systemd/system/", f"{unit_dir}/") +
                   f'prove_text_lane(){{ echo "prove $*" >> "{log}"; case "$1" in {prove_fail or "__none__"}) return 1 ;; esac; }}\n'
                   f'REPO_DIR="{repo}"; CONFIG_DIR="{t}"; LANE=27b; UNIT_NAME=qwen38-sglang.service; SMOKE_MODEL=qwen3.8-27b\n'
@@ -876,6 +1176,15 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
                   f'NEMOTRON_SUPER_UNIT_PATH="{unit_dir}/qwen38-nemotron-super.service"\n'
                   f'FLASH_LOCAL_UNIT_PATH="{unit_dir}/qwen38-flash-local.service"\n'
                   f'ORNITH_122B_UNIT_PATH="{unit_dir}/qwen38-ornith-122b.service"\n'
+                  f'FLASH_UNSLOTH_UNIT_PATH="{unit_dir}/qwen38-flash-unsloth.service"\n'
+                  f'TRANSCRIBE_UNIT_PATH="{unit_dir}/qwen38-transcribe.service"\n'
+                  f'LFM25_UNIT_PATH="{unit_dir}/qwen38-lfm25.service"\n'
+                  f'LFM3_UNIT_PATH="{unit_dir}/qwen38-lfm3.service"\n'
+                  f'INKLING_UNIT_PATH="{unit_dir}/qwen38-inkling.service"\n'
+                  f'QWEN4_35B_UNIT_PATH="{unit_dir}/qwen38-qwen4-35b.service"\n'
+                  f'EMBEDDINGS_UNIT_PATH="{unit_dir}/qwen38-embed.service"\n'
+                  f'CLIPSTRAL_UNIT_PATH="{unit_dir}/qwen38-clipstral.service"\n'
+                  f'OCR_UNIT_PATH="{unit_dir}/qwen38-ocr.service"\n'
                   'KEEPALIVE_UNIT=qwen38-keepalive.service; PORT=30000; PROXY_PORT=30001; CONTEXT_MODE=1m; OPENCODE=1; KA_CHANGED=0\n'
                   f"WANT_IMAGE={want_image}; WANT_VIDEO={want_video}; WITH_IMAGE={with_image}; WITH_VIDEO={with_video}\n"
                   f"WITH_FLASH={with_flash}; WITH_27B=0; WANT_KOLIBRI={want_kolibri}; WITH_KOLIBRI={with_kolibri}\n"
@@ -883,9 +1192,25 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
                   f"WANT_NEMOTRON_SUPER={want_super}; WITH_NEMOTRON_SUPER={with_super}\n"
                   f"WANT_FLASH_LOCAL={want_flocal}; WITH_FLASH_LOCAL={with_flocal}\n"
                   f"WANT_ORNITH_122B={want_ornith}; WITH_ORNITH_122B={with_ornith}\n"
+                  f"WANT_FLASH_UNSLOTH={want_unsloth}; WITH_FLASH_UNSLOTH={with_unsloth}\n"
+                  f"WANT_IMAGE_H3={want_h3}; WITH_IMAGE_H3={with_h3}\n"
+                  f"WANT_TRANSCRIBE={want_tr}; WITH_TRANSCRIBE={with_tr}\n"
+                  f"WANT_LFM25={want_lfm25}; WITH_LFM25={with_lfm25}\n"
+                  f"WANT_LFM3={want_lfm3}; WITH_LFM3={with_lfm3}\n"
+                  f"WANT_INKLING={want_inkling}; WITH_INKLING={with_inkling}\n"
+                  f"WANT_QWEN4_35B={want_qwen4}; WITH_QWEN4_35B={with_qwen4}\n"
+                  f"WANT_EMBEDDINGS={want_embed}; WITH_EMBEDDINGS={with_embed}\n"
+                  f"WANT_CLIPSTRAL={want_clip}; WITH_CLIPSTRAL={with_clip}\n"
+                  f"WANT_OCR={want_ocr}; WITH_OCR={with_ocr}\n"
+                  # the speech lane (v1.58.0) is no GPU lane and has its own tests (test_install_speech_default.py):
+                  # left out here, so these runs stay the GPU lanes' alone
+                  "WANT_SPEECH=0; WITH_SPEECH=0\n"
                   f"SECOND_LANE=flash; SECOND_UNIT=qwen38-flash.service; SECOND_STATE={second_state}; SECOND_FRESH={second_fresh}; SECOND_NEW={second_fresh if second_new is None else second_new}\n"
                   + block + '\necho "STATES second=$SECOND_STATE image=$IMAGE_STATE video=$VIDEO_STATE kolibri=$KOLIBRI_STATE'
-                  ' nemotron=$NEMOTRON_STATE super=$NEMOTRON_SUPER_STATE flocal=$FLASH_LOCAL_STATE ornith=$ORNITH_122B_STATE"\n')
+                  ' nemotron=$NEMOTRON_STATE super=$NEMOTRON_SUPER_STATE flocal=$FLASH_LOCAL_STATE ornith=$ORNITH_122B_STATE'
+                  ' unsloth=$FLASH_UNSLOTH_STATE h3=$IMAGE_H3_STATE tr=$TRANSCRIBE_STATE lfm25=$LFM25_STATE lfm3=$LFM3_STATE'
+                  ' inkling=$INKLING_STATE qwen4=$QWEN4_35B_STATE'
+                  ' embed=$EMBEDDINGS_STATE clip=$CLIPSTRAL_STATE ocr=$OCR_STATE"\n')
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
                            env={"PATH": f"{bin_}:/usr/bin:/bin"})
         return r.returncode, r.stdout + r.stderr, log.read_text().splitlines()
@@ -931,6 +1256,31 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
         self.assertEqual(calls, ["install-image.sh --no-smoke", "install-video.sh --no-smoke",
                                  "install-kolibri.sh --no-smoke", "install-nemotron.sh --no-smoke", "install-nemotron-super.sh --no-smoke"])
         self.assertIn("STATES second=installed image=installed video=installed kolibri=installed nemotron=installed super=installed", out)
+
+    def test_an_update_of_a_lane_whose_new_unit_lacks_what_the_box_has_waits_for_its_load(self):
+        # decisions 1404 and 1408 to 1410: its units first; its new unit waits, so nothing more for it this run; the
+        # others, nothing waiting, are updated whole as before (nothing to download)
+        rc, out, calls = self.end(units=("qwen38-image.service", "qwen38-video.service", "qwen38-kolibri.service", "qwen38-nemotron.service", "qwen38-nemotron-super.service"),
+                                  second_fresh=0, prepared=("image", "video", "kolibri", "nemotron", "nemotron-super"),
+                                  pending_put=1, waits=("image",))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-image.sh --units-only",
+                                 "install-video.sh --units-only", "install-video.sh --no-smoke",
+                                 "install-kolibri.sh --units-only", "install-kolibri.sh --no-smoke",
+                                 "install-nemotron.sh --units-only", "install-nemotron.sh --no-smoke",
+                                 "install-nemotron-super.sh --units-only", "install-nemotron-super.sh --no-smoke"])
+        self.assertIn("STATES second=installed image=units video=installed", out)
+        self.assertIn("the image lane's update waits for its next Load, which downloads what it lacks (image x@sha256:1)", out)
+
+    def test_a_lane_named_or_all_weights_is_updated_whole_now(self):
+        for kw in ({"with_image": 1}, {"all_weights": 1}):
+            with self.subTest(**kw):
+                rc, out, calls = self.end(units=("qwen38-image.service",), second_fresh=0, prepared=("image",),
+                                          want_video=0, want_kolibri=0, want_nemotron=0, want_super=0,
+                                          pending_put=1, waits=("image",), **kw)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(calls[0], "install-image.sh --no-smoke")
+                self.assertNotIn("install-image.sh --units-only", calls)
 
     def test_a_nemotron_lane_is_begun_by_its_own_load_not_by_the_image_the_two_share(self):
         # Bolt's first Load built the image the two Nemotron lanes run: Super VL, never loaded,
@@ -1015,6 +1365,296 @@ class TheOtherLanesAndTheirProofs(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(calls, ["install-flash-local.sh --no-smoke", "install-ornith-122b.sh --no-smoke"])
         self.assertIn("ornith=installed", out)
+
+    def test_the_unsloth_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        rc, out, calls = self.end(want_flocal=1, want_ornith=1, want_unsloth=1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls[5:8], ["install-flash-local.sh --units-only", "install-ornith-122b.sh --units-only",
+                                      "install-flash-unsloth.sh --units-only"])
+        self.assertIn("unsloth=units", out)
+        rc, out, calls = self.end(want_flocal=1, want_ornith=1, want_unsloth=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-flash-unsloth.sh --no-smoke", calls)
+        self.assertIn("install-flash-unsloth.sh ", calls)            # its proof, after the others'
+        self.assertLess(calls.index("install-ornith-122b.sh "), calls.index("install-flash-unsloth.sh "))
+        self.assertIn("unsloth=proved", out)
+        # left out (--no-flash-unsloth): nothing of it runs
+        rc, out, calls = self.end(want_unsloth=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-flash-unsloth.sh")], calls)
+
+    def test_the_unsloth_lane_is_begun_by_its_image_and_its_gguf_repository(self):
+        # its first Load pulled its image and fetched its files: an update installs it whole. Its unit names its model's
+        # snapshot and its draft's on one line: read as two folders, the lane was never begun (found writing this, v1.48)
+        units = ("qwen38-flash-unsloth.service",)
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0,
+                    want_unsloth=1)
+        rc, out, calls = self.end(units=units, prepared=("flash-unsloth",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-flash-unsloth.sh --no-smoke", "clients follow"])
+        self.assertIn("unsloth=installed", out)
+        # its unit alone, never loaded: its units only, as on a new box
+        rc, out, calls = self.end(units=units, **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-flash-unsloth.sh --units-only", "clients follow"])
+
+    def test_a_failed_unsloth_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_unsloth=1, unsloth_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the Qwen3.8 Flash-Next Unsloth GGUF lane did not install", out)
+        self.assertNotIn("install-flash-unsloth.sh ", calls)          # nothing to prove
+        self.assertNotIn("clients follow", calls)                     # the unit, and so the entry, are as they were
+        self.assertIn("unsloth=failed", out)
+
+    def test_the_minimax_h3_image_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        # the lane on demand (v1.50), as every side lane: its unit on a new box, its first Load builds it
+        rc, out, calls = self.end(want_unsloth=1, want_h3=1)
+        self.assertEqual(rc, 0, out)
+        # after the Unsloth lane's installer, its clients follow its unit (v1.49.0), then this lane's
+        self.assertEqual(calls[5:8], ["install-flash-unsloth.sh --units-only", "clients follow", "install-image-h3.sh --units-only"])
+        self.assertIn("h3=units", out)
+        rc, out, calls = self.end(want_unsloth=1, want_h3=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-image-h3.sh --no-smoke", calls)
+        self.assertLess(calls.index("install-flash-unsloth.sh "), calls.index("install-image-h3.sh "))   # its proof, last
+        self.assertLess(calls.index("install-image-h3.sh "), calls.index("prove qwen38-sglang.service qwen3.8-27b"))
+        self.assertIn("h3=proved", out)
+        # left out (--no-image-h3): nothing of it runs
+        rc, out, calls = self.end(want_h3=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-image-h3.sh")], calls)
+
+    def test_the_minimax_h3_image_lane_is_begun_by_its_runtime(self):
+        # its first Load built its venv and wrote its wheel's note: an update installs it whole
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0, want_h3=1)
+        rc, out, calls = self.end(units=("qwen38-image-h3.service",), prepared=("image-h3",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-image-h3.sh --no-smoke"])
+        self.assertIn("h3=installed", out)
+        rc, out, calls = self.end(units=("qwen38-image-h3.service",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-image-h3.sh --units-only"])
+
+    def test_a_failed_minimax_h3_image_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_h3=1, h3_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the MiniMax-H3-Image lane did not install", out)
+        self.assertNotIn("install-image-h3.sh ", calls)              # nothing to prove
+        self.assertIn("h3=failed", out)
+
+    def test_the_nvidia_nemotron_transcribe_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        # the lane on demand (v1.51), as every side lane: its unit on a new box, its first Load pulls its image and
+        # fetches its files
+        rc, out, calls = self.end(want_h3=1, want_tr=1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls[5:7], ["install-image-h3.sh --units-only", "install-transcribe.sh --units-only"])
+        self.assertIn("tr=units", out)
+        rc, out, calls = self.end(want_h3=1, want_tr=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-transcribe.sh --no-smoke", calls)
+        self.assertLess(calls.index("install-image-h3.sh "), calls.index("install-transcribe.sh "))   # its proof, last
+        self.assertLess(calls.index("install-transcribe.sh "), calls.index("prove qwen38-sglang.service qwen3.8-27b"))
+        self.assertIn("tr=proved", out)
+        # left out (--no-transcribe): nothing of it runs
+        rc, out, calls = self.end(want_tr=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-transcribe.sh")], calls)
+
+    def test_the_nvidia_nemotron_transcribe_lane_is_begun_by_its_image_and_its_gguf_repository(self):
+        # its first Load pulled llama.cpp's image and fetched its files: an update installs it whole
+        units = ("qwen38-transcribe.service",)
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0, want_tr=1)
+        rc, out, calls = self.end(units=units, prepared=("transcribe",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-transcribe.sh --no-smoke"])
+        self.assertIn("tr=installed", out)
+        # its unit alone, never loaded: its units only, as on a new box
+        rc, out, calls = self.end(units=units, **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-transcribe.sh --units-only"])
+
+    def test_a_failed_nvidia_nemotron_transcribe_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_tr=1, tr_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the NVIDIA Nemotron Transcribe lane did not install", out)
+        self.assertNotIn("install-transcribe.sh ", calls)              # nothing to prove
+        self.assertIn("tr=failed", out)
+
+    def test_the_lfm25_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        # on demand, as every side lane: its unit on a new box, its first Load pulls its image (the 27B's) and its switch
+        # fetches its checkpoint and its draft
+        rc, out, calls = self.end(want_tr=1, want_lfm25=1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls[5:7], ["install-transcribe.sh --units-only", "install-lfm25.sh --units-only"])
+        self.assertIn("lfm25=units", out)
+        rc, out, calls = self.end(want_tr=1, want_lfm25=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-lfm25.sh --no-smoke", calls)
+        self.assertLess(calls.index("install-transcribe.sh "), calls.index("install-lfm25.sh "))   # its proof, last
+        self.assertLess(calls.index("install-lfm25.sh "), calls.index("prove qwen38-sglang.service qwen3.8-27b"))
+        self.assertIn("lfm25=proved", out)
+        # left out (--no-lfm25): nothing of it runs
+        rc, out, calls = self.end(want_lfm25=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-lfm25.sh")], calls)
+
+    def test_the_lfm25_lane_is_begun_by_its_image_and_its_checkpoint(self):
+        # its first Load had the 27B's image and fetched its checkpoint: an update installs it whole
+        units = ("qwen38-lfm25.service",)
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0, want_lfm25=1)
+        rc, out, calls = self.end(units=units, prepared=("lfm25",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-lfm25.sh --no-smoke"])
+        self.assertIn("lfm25=installed", out)
+        # its unit alone, never loaded: its units only, as on a new box
+        rc, out, calls = self.end(units=units, **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-lfm25.sh --units-only"])
+
+    def test_a_failed_lfm25_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_lfm25=1, lfm25_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the Liquid AI LFM2.5 24B-A2B lane did not install", out)
+        self.assertNotIn("install-lfm25.sh ", calls)              # nothing to prove
+        self.assertIn("lfm25=failed", out)
+
+    def test_the_lfm3_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        # on demand, as every side lane: its unit on a new box, its first Load pulls its image and its switch fetches its
+        # checkpoint
+        rc, out, calls = self.end(want_lfm25=1, want_lfm3=1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls[5:7], ["install-lfm25.sh --units-only", "install-lfm3.sh --units-only"])
+        self.assertIn("lfm3=units", out)
+        rc, out, calls = self.end(want_lfm25=1, want_lfm3=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-lfm3.sh --no-smoke", calls)
+        self.assertLess(calls.index("install-lfm25.sh "), calls.index("install-lfm3.sh "))   # its proof, last
+        self.assertLess(calls.index("install-lfm3.sh "), calls.index("prove qwen38-sglang.service qwen3.8-27b"))
+        self.assertIn("lfm3=proved", out)
+        rc, out, calls = self.end(want_lfm3=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-lfm3.sh")], calls)
+
+    def test_the_lfm3_lane_is_begun_by_its_image_and_its_checkpoint(self):
+        units = ("qwen38-lfm3.service",)
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0, want_lfm3=1)
+        rc, out, calls = self.end(units=units, prepared=("lfm3",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-lfm3.sh --no-smoke"])
+        self.assertIn("lfm3=installed", out)
+        rc, out, calls = self.end(units=units, **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-lfm3.sh --units-only"])
+
+    def test_a_failed_lfm3_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_lfm3=1, lfm3_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the Liquid AI LFM3 lane did not install", out)
+        self.assertNotIn("install-lfm3.sh ", calls)              # nothing to prove
+        self.assertIn("lfm3=failed", out)
+
+    def test_the_inkling_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        # on demand, as every side lane: its unit on a new box, its first Load pulls its image and its switch fetches its
+        # checkpoint
+        rc, out, calls = self.end(want_lfm3=1, want_inkling=1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls[5:7], ["install-lfm3.sh --units-only", "install-inkling.sh --units-only"])
+        self.assertIn("inkling=units", out)
+        rc, out, calls = self.end(want_lfm3=1, want_inkling=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-inkling.sh --no-smoke", calls)
+        self.assertLess(calls.index("install-lfm3.sh "), calls.index("install-inkling.sh "))   # its proof, last
+        self.assertLess(calls.index("install-inkling.sh "), calls.index("prove qwen38-sglang.service qwen3.8-27b"))
+        self.assertIn("inkling=proved", out)
+        rc, out, calls = self.end(want_inkling=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-inkling.sh")], calls)
+
+    def test_the_inkling_lane_is_begun_by_its_own_image_and_its_checkpoint(self):
+        units = ("qwen38-inkling.service",)
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0,
+                    want_inkling=1)
+        rc, out, calls = self.end(units=units, prepared=("inkling",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-inkling.sh --no-smoke"])
+        self.assertIn("inkling=installed", out)
+        # the 27B lane's image there is not its own: its units only, as on a new box
+        rc, out, calls = self.end(units=units, prepared=("lfm25",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-inkling.sh --units-only"])
+
+    def test_a_failed_inkling_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_inkling=1, inkling_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the Inkling 2 Mini lane did not install", out)
+        self.assertNotIn("install-inkling.sh ", calls)              # nothing to prove
+        self.assertIn("inkling=failed", out)
+
+    def test_the_qwen4_lane_comes_as_its_units_on_a_new_box_and_whole_with_all_weights(self):
+        # on demand, as every side lane: its unit on a new box, its first Load pulls its image and its switch fetches its
+        # checkpoint
+        rc, out, calls = self.end(want_inkling=1, want_qwen4=1)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls[5:7], ["install-inkling.sh --units-only", "install-qwen4-35b.sh --units-only"])
+        self.assertIn("qwen4=units", out)
+        rc, out, calls = self.end(want_inkling=1, want_qwen4=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("install-qwen4-35b.sh --no-smoke", calls)
+        self.assertLess(calls.index("install-inkling.sh "), calls.index("install-qwen4-35b.sh "))   # its proof, last
+        self.assertLess(calls.index("install-qwen4-35b.sh "), calls.index("prove qwen38-sglang.service qwen3.8-27b"))
+        self.assertIn("qwen4=proved", out)
+        rc, out, calls = self.end(want_qwen4=0, all_weights=1)
+        self.assertFalse([c for c in calls if c.startswith("install-qwen4-35b.sh")], calls)
+
+    def test_the_qwen4_lane_is_begun_by_its_own_image_and_its_checkpoint(self):
+        units = ("qwen38-qwen4-35b.service",)
+        only = dict(second_fresh=0, want_image=0, want_video=0, want_kolibri=0, want_nemotron=0, want_super=0,
+                    want_qwen4=1)
+        rc, out, calls = self.end(units=units, prepared=("qwen4-35b",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-qwen4-35b.sh --no-smoke"])
+        self.assertIn("qwen4=installed", out)
+        # the Inkling 2 Mini lane's image there is not its own: its units only, as on a new box
+        rc, out, calls = self.end(units=units, prepared=("inkling",), **only)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, ["install-qwen4-35b.sh --units-only"])
+
+    def test_a_failed_qwen4_install_is_said_and_the_rest_goes_on(self):
+        rc, out, calls = self.end(want_qwen4=1, qwen4_rc=1, all_weights=1)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the Qwen4 35B-A3B lane did not install", out)
+        self.assertNotIn("install-qwen4-35b.sh ", calls)              # nothing to prove
+        self.assertIn("qwen4=failed", out)
+
+    # the lanes beside every lane, on the CPU, and the OvisOCR3 lane on the GPU with its share: (this harness's name for it,
+    # its flag's, its name)
+    BESIDE = (("embed", "embeddings", "pplx-embed v1 0.6B"), ("clip", "clipstral", "Mistral Multimodal Embed 1B"),
+              ("ocr", "ocr", "OvisOCR3"))
+
+    def test_an_embed_lane_is_installed_on_demand_beside_every_lane(self):
+        # its units only, like any lane on demand: its first Load from the cockpit fetches its
+        # model and starts it (decisions 1323 and 1494; 1624 for the second)
+        for short, lane, _ in self.BESIDE:
+            with self.subTest(lane):
+                rc, out, calls = self.end(**{f"want_{short}": 1})
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"install-{lane}.sh --units-only", calls)
+                self.assertNotIn(f"install-{lane}.sh --no-smoke", calls)
+                self.assertIn(f"{short}=units", out)
+
+    def test_an_embed_lane_named_is_installed_whole_and_proved_without_stopping_the_text_lane(self):
+        # it runs on the CPU beside the lane that serves: its proof stops nothing, unlike the
+        # proofs that take the GPU in turn (the review of the lane, 2026-11-19)
+        for short, lane, _ in self.BESIDE:
+            with self.subTest(lane):
+                rc, out, calls = self.end(**{f"want_{short}": 1, f"with_{short}": 1}, second_state="off", second_fresh=0)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual([c for c in calls if lane in c], [f"install-{lane}.sh --no-smoke", f"install-{lane}.sh "])
+                self.assertNotIn("sudo systemctl stop", " ".join(calls))
+                self.assertIn(f"{short}=proved", out)
+
+    def test_a_failed_embed_install_is_said_and_the_rest_goes_on(self):
+        for short, lane, name in self.BESIDE:
+            with self.subTest(lane):
+                rc, out, calls = self.end(**{f"want_{short}": 1, f"{short}_rc": 1}, all_weights=1)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"NOTE: the {name} lane did not install", out)
+                self.assertNotIn(f"install-{lane}.sh ", calls)        # nothing to prove
+                self.assertIn(f"{short}=failed", out)
 
     def test_a_failed_ornith_install_is_said_and_the_rest_goes_on(self):
         rc, out, calls = self.end(want_ornith=1, ornith_rc=1, all_weights=1)

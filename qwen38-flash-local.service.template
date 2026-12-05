@@ -5,8 +5,8 @@ Requires=docker.service
 # One engine at a time on this box, said to systemd: starting this lane stops the others
 # and starting another stops this one, the stop finishing before the start in both
 # directions (Conflicts= alone orders nothing, hence After= on the same units).
-Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-ornith-122b.service
-After=network-online.target docker.service qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-ornith-122b.service
+Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
+After=network-online.target docker.service qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 
 [Service]
 Type=simple
@@ -26,10 +26,12 @@ ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-preflight.sh qwen38-flash-
 # community b12x vLLM image, every environment variable and every flag as the card gives them:
 # the NVFP4 experts and MXFP8 layers read by b12x, the n-gram embedding table read from the
 # checkpoint's own files over io_uring with no table written beside it, the KV cache in FP8, a
-# window of 262,144 tokens, MTP drafting 4 tokens, 8 requests at a time, a memory share of 0.8),
-# with this box's port and key and the reasoning effort the card's chat template defaults to
-# (xhigh), served under a name of its own, and one setting the card does not give, PyTorch's
-# allocator (below). docs/flash-local-lane.md says what was measured.
+# window of 262,144 tokens, MTP drafting 4 tokens, 16 requests at a time (the card says 8; 16 measured
+# better on the reference box, 2026-12-02, decision 1695), a memory share of 0.8),
+# with this box's port and key and the card's chat template patched as the other Qwen lanes' are
+# (lean as its default effort, or the card's xhigh: install-flash-local.sh), served under a name of
+# its own, and one setting the card does not give, PyTorch's allocator (below).
+# docs/flash-local-lane.md says what was measured.
 # PYTORCH_CUDA_ALLOC_CONF: vLLM loads the weights with PyTorch's allocator splitting no block above
 # 20 MiB, so the blocks b12x frees while it lays out the experts' NVFP4 scales are not used again,
 # and the allocator's cache grows until the GPU's driver refuses it memory, then drops it at once.
@@ -56,7 +58,8 @@ ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-preflight.sh qwen38-flash-
 # GPU at the first boot (a first boot took 17 min, a later one 5 min 37 on the reference box).
 # The n-gram table is read at every token from seven of the checkpoint's files: with the cache on
 # another disk than the home directory's, copies of those seven are mounted over the cache's own,
-# file by file (ple-table.py says why); with the cache there, the line names nothing.
+# file by file (ple-table.py says why); with the cache there, the line names the one mount of the
+# retrained MTP head, served over the checkpoint's blob it replaces (ple-table.py --replace).
 # PYTHONDONTWRITEBYTECODE and HF_MODULES_CACHE: nothing root-owned lands in the user's HF cache.
 # The sampling defaults (temperature 1.0, top_k 20, top_p 0.95) are the checkpoint's
 # generation_config.json, which vLLM applies to any request that does not set them.
@@ -79,7 +82,7 @@ ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-preflight.sh qwen38-flash-
 # /v1/messages, input_tokens then counting the rest), which the engine counts anyway: discussion #49.
 ExecStart=/bin/bash -c 'check=__HOME__/.config/qwen38/flash-local-files.sh; [ -f "$$check" ] || { echo "preflight: qwen38-flash-local.service lacks its files: $$check is missing (the check of its files). Load the lane from the cockpit, or run ./switch-model.sh flash-local" >&2; exit 78; }; \
   bash "$$check" __CHECKPOINT_INDEX__ __TABLE_SOURCES__ || exit $$?; \
-  exec /usr/bin/docker run --rm --name qwen38-flash-local --gpus all \
+  /usr/bin/docker run --rm --name qwen38-flash-local --gpus all \
   --memory 110g --memory-swap 110g --shm-size 16g --network host --ipc=host \
   --ulimit memlock=-1 --ulimit stack=67108864 \
   --security-opt seccomp=__HOME__/.config/qwen38/seccomp-io-uring.json \
@@ -122,15 +125,26 @@ ExecStart=/bin/bash -c 'check=__HOME__/.config/qwen38/flash-local-files.sh; [ -f
     --chat-template /out/chat-template-flash-local.jinja \
     --allowed-media-domains media.invalid \
     --middleware vllm_engine_auth.RequireKey \
-    --host __ENGINE_BIND__ --port __PORT__'
+    --host __ENGINE_BIND__ --port __PORT__ \
+  || { rc=$$?; [ -e "$$RUNTIME_DIRECTORY/stopping" ] && exit 143; exit $$rc; }'
+ExecStop=-/bin/bash -c 'touch "$$RUNTIME_DIRECTORY/stopping"'
 ExecStop=-/usr/bin/docker stop -t 20 qwen38-flash-local
 Restart=always
 # 78: what the engine reads is missing (flash-local-files.sh, the head of ExecStart above and so its
 # main process, the only one this setting holds for), which no new start brings back; the unit stays
 # failed with the reason in its journal
 RestartPreventExitStatus=78
-# docker stops vLLM with SIGTERM (143) or SIGKILL (137) on a plain stop: a clean stop, not a failure
+# docker stops vLLM with SIGTERM (143) or SIGKILL (137) on a plain stop: a clean stop, not a failure.
+# A stop while the engine loads: vLLM turns the SIGTERM into KeyboardInterrupt("terminated") until it
+# serves and, PID 1 in its container, exits 1, which left the unit failed after a plain stop (the
+# reference box, 2026-11-13). The stop marks itself first, in the unit's runtime directory (systemd
+# removes it each time the unit stops, a restart of its own included), and ExecStart, which waits
+# on docker run where it exec'ed it, exits 143 for a stop it was asked, whatever the engine's code,
+# else with docker run's: a crash stays a failure, started again. Not covered: a stop during
+# ExecStartPre, before the engine starts (systemd ends the preflight with SIGTERM and runs no ExecStop):
+# that one ends failed, as before (independent review of v1.48.1).
 SuccessExitStatus=137 143
+RuntimeDirectory=qwen38-flash-local
 RestartSec=15
 
 [Install]

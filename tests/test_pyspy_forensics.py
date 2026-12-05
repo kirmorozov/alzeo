@@ -6,19 +6,25 @@ running") on stdout, and the cockpit took any text back, stderr merged in, for a
 the complaint was saved as wedge-*.txt under "scheduler stacks saved" (found in review,
 2026-09-24). The wrapper runs here from a copy whose py-spy and docker are stubs."""
 import pathlib
+import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import lane_registry  # noqa: E402
+
 WRAPPER = (REPO / "dashboard" / "pyspy-scheduler.sh").read_text()
 COCKPIT = (REPO / "dashboard" / "cockpit.py").read_text()
 
 
-def run(pyspy_exists):
+def run(pyspy_exists, container=""):
     d = pathlib.Path(tempfile.mkdtemp(prefix="pyspy-"))
     (d / "bin").mkdir()
-    (d / "bin" / "docker").write_text("#!/bin/sh\nexit 1\n")          # no container answers
+    # no container answers, or the one that serves, with its scheduler's process (comm is 15 characters)
+    (d / "bin" / "docker").write_text(f'#!/bin/sh\n[ "$1 $2" = "top {container}" ] || exit 1\nprintf "PID COMMAND\\n1 python3\\n2 sglang::schedul\\n"\n')
     (d / "bin" / "docker").chmod(0o755)
     fake = d / "py-spy"
     if pyspy_exists:
@@ -43,6 +49,24 @@ class TheWrapperKeepsStdoutForTheDump(unittest.TestCase):
         rc, out, err = run(True)
         self.assertEqual((rc, out), (4, ""))
         self.assertIn("no serving container running", err)
+
+
+class EverySGLangLanesSchedulerIsDumped(unittest.TestCase):
+    """The wrapper named two containers: a wedge of the LFM2.5 or the Inkling lane, which the same probe and the same
+    autoheal watch, left "no serving container running" for evidence (found in an audit, 2026-11-30)."""
+    CONTAINERS = {f["unit"][:-len(".service")] for f in lane_registry.LANES.values() if f["engine"] == "sglang"}
+
+    def test_each_of_them_is_found(self):
+        for cont in sorted(self.CONTAINERS):
+            with self.subTest(container=cont):
+                rc, out, err = run(True, cont)
+                self.assertEqual((rc, out.splitlines()[-1:]), (0, ["stacks"]), err)
+                self.assertIn(f"== {cont} scheduler pid 2", out)
+
+    def test_the_wrapper_and_the_cockpits_probe_name_the_same(self):
+        named = set(re.search(r"^for cont in (.+); do$", WRAPPER, re.M).group(1).split())
+        probed = set(re.findall(r'"(qwen38-[a-z0-9-]+)"', re.search(r"^SGL_CONTAINERS = \((.+?)\)", COCKPIT, re.M).group(1)))
+        self.assertEqual((named, probed), (self.CONTAINERS, self.CONTAINERS))
 
 
 class TheCockpitReadsTheStatus(unittest.TestCase):

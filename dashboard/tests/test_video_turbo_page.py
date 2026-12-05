@@ -142,7 +142,7 @@ class TheTurboSwitch(unittest.TestCase):
         report({turbo, base: $('vid-steps').value, shown: txt('vid-steps-o'), body: vidWireBody().num_inference_steps});
         """)
         self.assertEqual(r["turbo"]["value"], "8")
-        self.assertEqual(r["turbo"]["fill"], "7.1%")
+        self.assertEqual(r["turbo"]["fill"], "6.1%")      # from 2, the least the engine takes
         self.assertEqual(r["base"], "33")
         self.assertEqual(r["shown"], "33")
         self.assertEqual(r["body"], 33)

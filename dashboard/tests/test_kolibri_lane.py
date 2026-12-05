@@ -356,14 +356,15 @@ class TheServerRefusesWhatItsVllmHasNoRouteFor(Base):
         finally:
             self.ck.JOB_LOCK.release()
 
-    def test_flush_abort_and_fit_are_refused_with_why(self):
+    def test_flush_and_fit_are_refused_with_why_and_abort_all_is_not(self):
         self.serving("ready")
         try:
             out = {name: self.act(name) for name in ("flush_cache", "abort_all", "fit_opencode")}
         finally:
             self.serving(None)
-        for name, why in (("flush_cache", "no cache flush route"), ("abort_all", "no route that aborts"),
-                          ("fit_opencode", "nothing to fit")):
+        # through the proxy (v1.40.3): it passes the gate and meets the action that runs
+        self.assertNotEqual(out["abort_all"][1].get("error"), "blocked", out["abort_all"])
+        for name, why in (("flush_cache", "no cache flush route"), ("fit_opencode", "nothing to fit")):
             code, body = out[name]
             self.assertEqual((code, body.get("error")), (409, "blocked"), name)
             self.assertIn(why, " ".join(body.get("reasons") or []), name)
@@ -392,7 +393,9 @@ class ItsUnit(Base):
 
     def test_it_is_a_switch_target_and_a_unit_the_page_may_drive(self):
         self.assertIn("qwen38-kolibri.service", self.ck.SERVING_UNITS)
-        self.assertEqual(self.ck.ACTIONS["switch"]["params"]["target"][-5:-3], ["kolibri", "kolibri-nvfp4"])
+        # targets, not positions: nothing reads the list in order (the cockpit checks a parameter by membership,
+        # cockpit.py's start_action), and a lane added at its end moved them (the Unsloth GGUF lane's, v1.48)
+        self.assertLessEqual({"kolibri", "kolibri-nvfp4"}, set(self.ck.ACTIONS["switch"]["params"]["target"]))
         self.assertIn("qwen38-kolibri", self.ck.CONTAINERS)
         self.assertNotIn("qwen38-kolibri", self.ck.SGL_CONTAINERS)
         self.assertIn("qwen38-kolibri.service", self.ck.JOURNAL_UNITS)

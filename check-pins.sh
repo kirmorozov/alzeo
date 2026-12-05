@@ -39,12 +39,12 @@ no_answer() {  # $1 http code ("000": none), [$2 x-ratelimit-remaining]: 0 when 
 }
 said() { [ "${1:-000}" = 000 ] && echo "no answer" || echo "HTTP $1"; }
 
-pins="$(grep -E '^(STOCK|UNC|FP8|UNCFP8|FLASH|FLASH_NVDA|FLASH_UNC|DRAFT|DRAFT2)_(REPO|REV)=' "$REPO_DIR/install.sh")"
+pins="$(grep -E '^(STOCK|UNC|FP8|UNCFP8|ARETE|DAISYROSE|FLASH|FLASH_NVDA|FLASH_UNC|DRAFT|DRAFT2)_(REPO|REV)=' "$REPO_DIR/install.sh")"
 eval "$pins"
 # The pins that do not live in the pin block: opencode's release and its digest, and the
 # image lane's checkpoint, source commit and wheel. None of them was checked, so a release
 # or a commit removed upstream went unseen (found in review, 2026-09-24).
-more="$(grep -E '^(OPENCODE_VERSION|OPENCODE_SHA256)=' "$REPO_DIR/install.sh")"
+more="$(grep -E '^(OPENCODE_VERSION|OPENCODE_SHA256|OPENCODE2_VERSION|OPENCODE2_SHA256)=' "$REPO_DIR/install.sh")"
 eval "$more"
 lane="$(grep -E '^(IMAGE_MODEL_PIN|IMAGE_MODEL_PIN_REV|IMAGE_TURBO_PIN|IMAGE_TURBO_PIN_REV|PIN|WHEEL)=' "$REPO_DIR/install-image.sh")"
 eval "$lane"
@@ -52,6 +52,11 @@ IMAGE_PIN="$PIN"; IMAGE_WHEEL="$WHEEL"
 vline="$(grep -E '^(VIDEO_MODEL_PIN|VIDEO_MODEL_PIN_REV|VIDEO_TURBO_REPO|VIDEO_TURBO_REV|VIDEO_TURBO_FILE|PIN|WHEEL)=' "$REPO_DIR/install-video.sh")"
 eval "$vline"
 VIDEO_PIN="$PIN"; VIDEO_WHEEL="$WHEEL"
+# The MiniMax-H3-Image lane's: its checkpoint and its text encoder (MiniMax-H3's), SGLang's commit and the wheel under it,
+# the recipe's flash-attn-4 and FlashInfer's two wheels, which its install fetches by URL and checks by sha256.
+h3line="$(grep -E '^(IMAGE_H3_MODEL_PIN|IMAGE_H3_MODEL_PIN_REV|IMAGE_H3_ENCODER_PIN|IMAGE_H3_ENCODER_PIN_REV|PIN|WHEEL|FA4_VERSION|FLASHINFER_RELEASE|FLASHINFER_CUBIN_FILE|FLASHINFER_CUBIN_SHA256|FLASHINFER_JIT_FILE|FLASHINFER_JIT_SHA256)=' "$REPO_DIR/install-image-h3.sh")"
+eval "$h3line"
+IMAGE_H3_PIN="$PIN"; IMAGE_H3_WHEEL="$WHEEL"; FLASHINFER_TAG="${FLASHINFER_RELEASE##*/}"
 # The Kolibri lane's: its two checkpoints, the vLLM image its build starts from and the
 # plugin's wheel, which nothing checked either (found in review, 2026-10-14). The wheel is the
 # very file its build downloads, by URL, and its sha256 (the release alone until the audit of
@@ -66,12 +71,47 @@ eval "$nline"
 sline="$(grep -E '^NEMOTRON_SUPER_(REPO|REV|DRAFT_REPO|DRAFT_REV)=' "$REPO_DIR/install-nemotron-super.sh")"
 eval "$sline"
 # The Qwen3.8 Flash-Next FP4-Local lane's: NVIDIA's checkpoint, its DFlash2 drafter, which its lane loads when
-# the box chose that drafter, and the image its model card names, pulled as is.
-fline="$(grep -E '^FLASH_LOCAL_(REPO|REV|IMAGE|DRAFT_REPO|DRAFT_REV)=' "$REPO_DIR/install-flash-local.sh")"
+# the box chose that drafter, the MTP head diffbot retrained, which it serves in place of the checkpoint's own,
+# and the image its model card names, pulled as is.
+fline="$(grep -E '^FLASH_LOCAL_(REPO|REV|IMAGE|DRAFT_REPO|DRAFT_REV|MTP_REPO|MTP_REV|MTP_FILE|MTP_SHA256)=' "$REPO_DIR/install-flash-local.sh")"
 eval "$fline"
 # The Ornith lane's: its authors' checkpoint (its image is the Qwen3.8 Flash-Next FP4-Local lane's, checked below).
 oline="$(grep -E '^ORNITH_122B_(REPO|REV)=' "$REPO_DIR/install-ornith-122b.sh")"
 eval "$oline"
+# The Qwen3.8 Flash-Next Unsloth GGUF lane's: Unsloth's GGUF at its revision, each of the four parts of each of its two
+# targets by its sha256 (PATH=SHA256:SIZE), the draft the same way in ggml-org's repository, and llama.cpp's image.
+uline="$(grep -E '^FLASH_UNSLOTH_(REPO|REV|PART[1-4]|IQ3_PART[1-4]|DRAFT_REPO|DRAFT_REV|DRAFT|IMAGE)=' "$REPO_DIR/install-flash-unsloth.sh")"
+eval "$uline"
+# The NVIDIA Nemotron Transcribe lane's: mradermacher's GGUF at its revision, its Q8_0 and its projector each by its sha256
+# (PATH=SHA256:SIZE); its image is the Unsloth GGUF lane's, by the same digest, checked below.
+tline="$(grep -E '^TRANSCRIBE_(REPO|REV|FILE|MMPROJ|IMAGE)=' "$REPO_DIR/install-transcribe.sh")"
+eval "$tline"
+# The Liquid AI LFM2.5 24B-A2B lane's: Liquid AI's FP8 and its DSpark draft (its image is the 27B lane's,
+# tied to it in the Images section).
+lline="$(grep -E '^LFM25_(REPO|REV|DRAFT_REPO|DRAFT_REV|IMAGE)=' "$REPO_DIR/install-lfm25.sh")"
+eval "$lline"
+# The Liquid AI LFM3 lane's: Liquid AI's NVFP4 and vLLM's nightly image, pulled as published.
+l3line="$(grep -E '^LFM3_(REPO|REV|IMAGE)=' "$REPO_DIR/install-lfm3.sh")"
+eval "$l3line"
+# The Inkling 2 Mini lane's: Thinking Machines' checkpoint and SGLang's inkling-2-mini image, pulled as published.
+iline="$(grep -E '^INKLING_(REPO|REV|IMAGE)=' "$REPO_DIR/install-inkling.sh")"
+eval "$iline"
+# The Qwen4 35B-A3B lane's: RadixArk's NVFP4 and its DFlash2 draft, and SGLang's qwen4 image, pulled as published.
+qline="$(grep -E '^QWEN4_35B_(REPO|REV|DRAFT_REPO|DRAFT_REV|IMAGE)=' "$REPO_DIR/install-qwen4-35b.sh")"
+eval "$qline"
+# The OCR lane's: ATH-MaaS's OvisOCR3 at its revision, its weights and its tokenizer by the sha256 install-ocr.sh pins in
+# OCR_FILES_PINNED (an array: its two LFS files read off it), and its image, the 27B lane's, tied to it with the images below.
+oline="$(grep -E '^OCR_(MODEL|REV|IMAGE)=' "$REPO_DIR/install-ocr.sh")"
+eval "$oline"
+OCR_LFS="$(sed -n '/^OCR_FILES_PINNED=(/,/^)/p' "$REPO_DIR/install-ocr.sh" | grep -oE '"(model\.safetensors|tokenizer\.json)=[0-9a-f]{64}:[0-9]+"' | tr -d '"')"
+# The embeddings lane's: Perplexity's model at its revision, its weights and its tokenizer by the LFS pointer's sha256, the way
+# the Unsloth GGUF lane's parts are checked. Its image is the 27B lane's, checked to be it with the images below.
+eline="$(grep -E '^EMBED_(MODEL|REV|IMAGE|FILE|TOKENIZER)=' "$REPO_DIR/install-embeddings.sh")"
+eval "$eline"
+# The Clipstral lane's: Mistral's model at its revision, its weights and its tokenizer by the LFS pointer's sha256. Its
+# image is the 27B lane's, checked to be it with the images below.
+cline="$(grep -E '^CLIPSTRAL_(MODEL|REV|FILE|TOKENIZER|IMAGE)=' "$REPO_DIR/install-clipstral.sh")"
+eval "$cline"
 # The speech lane's: llama.cpp's commit, each recognizer's two GGUF at its revision with the
 # sha256 the install checks, and Kokoro's two files, which nothing checked either (found in the
 # audit of 2026-10-16). Each recognizer size is a branch of install-speech.sh's case on
@@ -167,11 +207,17 @@ else:
 check_image() {  # $1 label, $2 image reference (name@sha256:... or name:tag): it exists, and runs on linux/arm64
   case "$1" in *"$FILTER"*) ;; *) return 0 ;; esac
   CHECKED=$((CHECKED + 1))
-  local repo ref token answer code what
+  local repo ref token answer code what registry=registry-1.docker.io auth
   repo="${2%%@*}"; repo="${repo%%:*}"
   case "$2" in *@*) ref="${2#*@}" ;; *) ref="${2##*:}" ;; esac
-  token="$(curl -s -m 25 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull" \
-    | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+  auth="https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull"
+  # llama.cpp's images are on the GitHub Container Registry, whose anonymous token for a public image
+  # comes from its own endpoint
+  case "$repo" in
+    ghcr.io/*) registry=ghcr.io; repo="${repo#ghcr.io/}"
+               auth="https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" ;;
+  esac
+  token="$(curl -s -m 25 "$auth" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
   if [ -z "$token" ]; then
     # not asked is not resolved: an offline run must not end in "all resolve"
     printf '  \033[0;31mFAIL\033[0m  %-14s %s (no registry token, so not checked: offline?)\n' "$1" "$2"
@@ -183,7 +229,7 @@ check_image() {  # $1 label, $2 image reference (name@sha256:... or name:tag): i
     -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
     -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
     -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
-    "https://registry-1.docker.io/v2/${repo}/manifests/${ref}")"
+    "https://${registry}/v2/${repo}/manifests/${ref}")"
   code="${answer##*$'\n'}"
   if [ "$code" != 200 ]; then
     if no_answer "$code"; then
@@ -202,7 +248,7 @@ check_image() {  # $1 label, $2 image reference (name@sha256:... or name:tag): i
   case "$what" in
     "config "*)
       answer="$(curl -s -L -m 25 -w '\n%{http_code}' -H "Authorization: Bearer $token" \
-        "https://registry-1.docker.io/v2/${repo}/blobs/${what#config }")"
+        "https://${registry}/v2/${repo}/blobs/${what#config }")"
       code="${answer##*$'\n'}"
       if [ "$code" != 200 ]; then
         if no_answer "$code"; then
@@ -219,6 +265,16 @@ check_image() {  # $1 label, $2 image reference (name@sha256:... or name:tag): i
     "not json") printf '  \033[0;31mFAIL\033[0m  %-14s %s (the registry answered something that is not JSON, so not checked)\n' "$1" "$2"; unasked ;;
     *) printf '  \033[0;31mFAIL\033[0m  %-14s %s (no linux/arm64 image: %s, and the box is aarch64)\n' "$1" "$2" "$what"; failed ;;
   esac
+}
+
+check_same_image() {  # $1 label, $2 the lane's image, $3 the image it is pinned to share
+  case "$1" in *"$FILTER"*) ;; *) return 0 ;; esac
+  CHECKED=$((CHECKED + 1))
+  if [ "$2" != "$3" ]; then
+    printf '  \033[0;31mFAIL\033[0m  %-14s %s is not the image it shares by design (%s)\n' "$1" "$2" "$3"; failed
+  else
+    printf '  \033[0;32mok\033[0m    %-14s %s (the same image as %s)\n' "$1" "$2" "$3"
+  fi
 }
 
 check_commit() {  # $1 label, $2 owner/repo on GitHub, $3 commit: install-image.sh fetches it by id
@@ -385,6 +441,8 @@ check_model stock          "$STOCK_REPO"      "$STOCK_REV"
 check_model uncensored     "$UNC_REPO"        "$UNC_REV"
 check_model fp8            "$FP8_REPO"        "$FP8_REV"
 check_model uncensored-fp8 "$UNCFP8_REPO"     "$UNCFP8_REV"
+check_model arete          "$ARETE_REPO"      "$ARETE_REV"
+check_model daisyrose      "$DAISYROSE_REPO"  "$DAISYROSE_REV"
 check_model flash          "$FLASH_REPO"      "$FLASH_REV"
 check_model flash-nvda     "$FLASH_NVDA_REPO" "$FLASH_NVDA_REV"
 check_model flash-unc      "$FLASH_UNC_REPO"  "$FLASH_UNC_REV"
@@ -404,22 +462,84 @@ check_commit sglang-source-video sgl-project/sglang "$VIDEO_PIN"
 check_wheel  sglang-wheel-video sglang "$VIDEO_WHEEL"
 check_cuda_tile cuda-tile-video "$VIDEO_WHEEL"
 check_asset  opencode       anomalyco/opencode "v$OPENCODE_VERSION" opencode-linux-arm64.tar.gz "$OPENCODE_SHA256"
-echo "Kolibri lane"
+echo "MiniMax-H3-Image lane"
+check_model  image-h3       "$IMAGE_H3_MODEL_PIN" "$IMAGE_H3_MODEL_PIN_REV" model_index.json
+check_model  image-h3-encoder "$IMAGE_H3_ENCODER_PIN" "$IMAGE_H3_ENCODER_PIN_REV" text_encoder/config.json
+check_commit sglang-source-image-h3 sgl-project/sglang "$IMAGE_H3_PIN"
+check_wheel  sglang-wheel-image-h3 sglang "$IMAGE_H3_WHEEL"
+check_wheel  image-h3-fa4   flash-attn-4 "$FA4_VERSION"
+check_asset  image-h3-cubin flashinfer-ai/flashinfer "$FLASHINFER_TAG" "$FLASHINFER_CUBIN_FILE" "$FLASHINFER_CUBIN_SHA256"
+check_asset  image-h3-jit   flashinfer-ai/flashinfer "$FLASHINFER_TAG" "$FLASHINFER_JIT_FILE" "$FLASHINFER_JIT_SHA256"
+# the --opencode 2 choice (opt-in, decision 1386): the same repo, the v2 tag, checked the same way
+check_asset  opencode2      anomalyco/opencode "v$OPENCODE2_VERSION" opencode-linux-arm64.tar.gz "$OPENCODE2_SHA256"
+echo "Kolibri-1 lane"
 check_model  kolibri-fp8    "$KOLIBRI_FP8_REPO"   "$KOLIBRI_FP8_REV"
 check_model  kolibri-nvfp4  "$KOLIBRI_NVFP4_REPO" "$KOLIBRI_NVFP4_REV"
 check_wheel  kolibri-plugin aleph-alpha-inference "$KOLIBRI_PLUGIN_VERSION" "$KOLIBRI_PLUGIN_URL" "$KOLIBRI_PLUGIN_SHA256"
-echo "Nemotron lane"
+echo "Nemotron 3.5 Bolt lane"
 check_model  nemotron-bolt  "$NEMOTRON_BOLT_REPO" "$NEMOTRON_BOLT_REV"
 check_model  nemotron-draft "$NEMOTRON_BOLT_DRAFT_REPO" "$NEMOTRON_BOLT_DRAFT_REV"
 check_wheel  nemotron-b12x  b12x "$NEMOTRON_B12X_VERSION" "$NEMOTRON_B12X_URL" "$NEMOTRON_B12X_SHA256"
-echo "Nemotron Super lane"
+echo "Nemotron 3.5 Super VL lane"
 check_model  nemotron-super "$NEMOTRON_SUPER_REPO" "$NEMOTRON_SUPER_REV"
 check_model  super-draft    "$NEMOTRON_SUPER_DRAFT_REPO" "$NEMOTRON_SUPER_DRAFT_REV"
 echo "Qwen3.8 Flash-Next FP4-Local lane"
 check_model  flash-local       "$FLASH_LOCAL_REPO" "$FLASH_LOCAL_REV"
+# its DFlash2 drafter, which the flash-local-dflash2 target serves with
 check_model  flash-local-draft "$FLASH_LOCAL_DRAFT_REPO" "$FLASH_LOCAL_DRAFT_REV"
+# its MTP head, diffbot's file at its revision, whose LFS pointer names the sha256 the lane verifies
+check_model  flash-local-mtp   "$FLASH_LOCAL_MTP_REPO" "$FLASH_LOCAL_MTP_REV" "$FLASH_LOCAL_MTP_FILE" "$FLASH_LOCAL_MTP_SHA256"
 echo "Ornith 1.5 122B lane"
 check_model  ornith-122b    "$ORNITH_122B_REPO" "$ORNITH_122B_REV"
+echo "Qwen3.8 Flash-Next Unsloth GGUF lane"
+# each part and the draft by its LFS pointer at the revision: the sha256 the fetch checks every byte against
+n=0
+for part in "$FLASH_UNSLOTH_PART1" "$FLASH_UNSLOTH_PART2" "$FLASH_UNSLOTH_PART3" "$FLASH_UNSLOTH_PART4"; do
+  n=$((n + 1)); sha="${part##*=}"; sha="${sha%%:*}"
+  check_model "unsloth-part$n" "$FLASH_UNSLOTH_REPO" "$FLASH_UNSLOTH_REV" "${part%=*}" "$sha"
+done
+# and its second target's, UD-IQ3_XXS (v1.49), whose fourth part is the first's own file
+n=0
+for part in "$FLASH_UNSLOTH_IQ3_PART1" "$FLASH_UNSLOTH_IQ3_PART2" "$FLASH_UNSLOTH_IQ3_PART3" "$FLASH_UNSLOTH_IQ3_PART4"; do
+  n=$((n + 1)); sha="${part##*=}"; sha="${sha%%:*}"
+  check_model "unsloth-iq3-part$n" "$FLASH_UNSLOTH_REPO" "$FLASH_UNSLOTH_REV" "${part%=*}" "$sha"
+done
+sha="${FLASH_UNSLOTH_DRAFT##*=}"; sha="${sha%%:*}"
+check_model  unsloth-draft  "$FLASH_UNSLOTH_DRAFT_REPO" "$FLASH_UNSLOTH_DRAFT_REV" "${FLASH_UNSLOTH_DRAFT%=*}" "$sha"
+echo "NVIDIA Nemotron Transcribe lane"
+# its two files by the LFS pointer at the revision: the sha256 the fetch checks every byte against
+sha="${TRANSCRIBE_FILE##*=}"; sha="${sha%%:*}"
+check_model  transcribe     "$TRANSCRIBE_REPO" "$TRANSCRIBE_REV" "${TRANSCRIBE_FILE%=*}" "$sha"
+sha="${TRANSCRIBE_MMPROJ##*=}"; sha="${sha%%:*}"
+check_model  transcribe-mmproj "$TRANSCRIBE_REPO" "$TRANSCRIBE_REV" "${TRANSCRIBE_MMPROJ%=*}" "$sha"
+echo "Liquid AI LFM2.5 24B-A2B lane"
+check_model  lfm25          "$LFM25_REPO" "$LFM25_REV"
+check_model  lfm25-draft    "$LFM25_DRAFT_REPO" "$LFM25_DRAFT_REV"
+echo "Liquid AI LFM3 lane"
+check_model  lfm3           "$LFM3_REPO" "$LFM3_REV"
+echo "Inkling 2 Mini lane"
+check_model  inkling        "$INKLING_REPO" "$INKLING_REV"
+echo "Qwen4 35B-A3B lane"
+check_model  qwen4-35b       "$QWEN4_35B_REPO" "$QWEN4_35B_REV"
+check_model  qwen4-35b-draft "$QWEN4_35B_DRAFT_REPO" "$QWEN4_35B_DRAFT_REV"
+echo "OCR lane"
+for opin in $OCR_LFS; do  # model.safetensors -> ocr, tokenizer.json -> ocr-tokenizer
+  opath="${opin%%=*}"; osha="${opin##*=}"; osha="${osha%%:*}"; olabel=ocr
+  [ "$opath" = model.safetensors ] || olabel="ocr-${opath%%.*}"
+  check_model "$olabel" "$OCR_MODEL" "$OCR_REV" "$opath" "$osha"
+done
+echo "Embeddings lane"
+for epin in "$EMBED_FILE" "$EMBED_TOKENIZER"; do  # model.safetensors -> embed, tokenizer.json -> embed-tokenizer
+  epath="${epin%%=*}"; esha="${epin##*=}"; esha="${esha%%:*}"; elabel=embed
+  [ "$epath" = model.safetensors ] || elabel="embed-${epath%%.*}"
+  check_model "$elabel" "$EMBED_MODEL" "$EMBED_REV" "$epath" "$esha"
+done
+echo "Clipstral lane"
+for cpin in "$CLIPSTRAL_FILE" "$CLIPSTRAL_TOKENIZER"; do  # model.safetensors -> clipstral, tokenizer.json -> clipstral-tokenizer
+  cpath="${cpin%%=*}"; csha="${cpin##*=}"; csha="${csha%%:*}"; clabel=clipstral
+  [ "$cpath" = model.safetensors ] || clabel="clipstral-${cpath%%.*}"
+  check_model "$clabel" "$CLIPSTRAL_MODEL" "$CLIPSTRAL_REV" "$cpath" "$csha"
+done
 echo "Speech lane"
 check_commit speech-llama-cpp ggml-org/llama.cpp "$LLAMA_CPP_PIN"
 for size in $ASR_SIZES; do
@@ -436,10 +556,25 @@ echo "Images"
 img="$(grep -E '^(IMAGE|FLASH_IMAGE)=' "$REPO_DIR/install.sh")"
 eval "$img"
 check_image 27b-base       "$IMAGE"
+# The Liquid AI LFM2.5 lane serves in the 27B lane's image, the same digest on purpose
+# (docs/lfm25-lane.md): a release that moved install.sh's IMAGE and left LFM25_IMAGE behind put
+# the lane on another SGLang than the text lanes', and nothing tied the two (found in review,
+# 2026-11-19).
+check_same_image lfm25-image "$LFM25_IMAGE" "$IMAGE"
+# The two embeddings lanes run on its torch, the same way.
+check_same_image embed-image "$EMBED_IMAGE" "$IMAGE"
+check_same_image clipstral-image "$CLIPSTRAL_IMAGE" "$IMAGE"
+# And the OCR lane serves in it, its drawing containers too (docs/ocr-lane.md).
+check_same_image ocr-image "$OCR_IMAGE" "$IMAGE"
 check_image flash-base     "$FLASH_IMAGE"
 check_image kolibri-base   "$KOLIBRI_BASE_IMAGE"
 check_image nemotron-base  "$NEMOTRON_BASE_IMAGE"
 check_image flash-local    "$FLASH_LOCAL_IMAGE"
+check_image flash-unsloth  "$FLASH_UNSLOTH_IMAGE"
+check_image lfm3           "$LFM3_IMAGE"
+check_image inkling        "$INKLING_IMAGE"
+check_image qwen4-35b-image "$QWEN4_35B_IMAGE"
+check_image transcribe-image "$TRANSCRIBE_IMAGE"
 
 echo
 if [ "$FAIL" -eq 0 ]; then

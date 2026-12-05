@@ -7,6 +7,7 @@ import http.client
 import http.server
 import json
 import os
+import re
 import socket
 import socketserver
 import struct
@@ -35,6 +36,15 @@ def html_of(n: int) -> bytes:
     return head + b"x" * (n - len(head) - len(tail)) + tail
 WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 RELEASE = threading.Event()          # lets the SSE handler send its second event
+def _norm_target(target: str) -> str:
+    """opencode's router answers the normalized path; so does this fake upstream, so an oddly spelled
+    request really reaches the credentials route (finding 6)."""
+    import posixpath
+    p = urllib.parse.unquote(target.split("?", 1)[0])
+    p = posixpath.normpath(p) if p.startswith("/") else "/" + posixpath.normpath(p)
+    return re.sub(r"/{2,}", "/", p)
+
+
 SEEN: list = []                       # requests as the upstream saw them
 
 
@@ -81,7 +91,7 @@ class FakeOpencode(http.server.BaseHTTPRequestHandler):
             return
         if self.headers.get("Upgrade", "").lower() == "websocket":
             return self.websocket()
-        path = self.path.split("?", 1)[0]
+        path = _norm_target(self.path)
         if path == "/echo":
             return self._json({"method": "GET", "path": self.path, "headers": dict(self.headers.items())})
         if path == "/len":
@@ -184,10 +194,70 @@ class FakeOpencode(http.server.BaseHTTPRequestHandler):
         if path == "/cookie":
             return self._json({"ok": True}, extra=(("Set-Cookie", "cockpit=evil; Path=/"),
                                                     ("Set-Cookie", "theme=dark; Path=/")))
+        if path == "/api/info":
+            mode = getattr(type(self), "INFO_MODE", "404")
+            if mode == "404":
+                return self._json({"error": "not found"}, 404)
+            if mode == "html":       # OpenCode 2 answers its page on paths it does not know
+                body = SPA_DOC
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return self._json({"version": "2.3.0", "pid": 4242, "capabilities": {"persistentPty": True}})
         if path == "/global/health":
+            mode = getattr(type(self), "GH_MODE", "json")
+            if mode == "html":
+                body = SPA_DOC
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if mode == "404":
+                return self._json({"error": "not found"}, 404)
             return self._json({"healthy": True, "version": "9.9.9"})
         if path == "/config":
             return self._json({"permission": {"*": "allow"}, "model": "x/y"})
+        if path == "/api/config" and "page=1" in (self.path.partition("?")[2] if "?" in self.path else ""):
+            body = b"<!doctype html><title>the page</title>"   # 1.x answers a page route as a page (measured /model)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/config" and "enc=1" in (self.path.partition("?")[2] if "?" in self.path else ""):
+            import gzip
+            raw = gzip.compress(b'{"apiKey": "sk-live"}')
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if path == "/api/config":
+            return self._json({"info": {"providers": {"local": {
+                "options": {"apiKey": "sk-live", "headers": {"Authorization": "Bearer sk-live"}},
+                "models": {"m": {"name": "m", "value": "keepme"}}}}}, "apiKey": "sk-live"})
+        if path == "/api/credential":
+            return self._json([{"name": "gh", "value": "sk-live", "token": "tok-live", "note": "ok"}])
+        if path == "/api/provider":
+            return self._json([{"id": "local", "apiKey": "sk-live"}])
+        if path == "/api/model":
+            return self._json({"data": [{"id": "m", "apiKey": "sk-live"}]})
+        if path == "/api/config/bad":
+            body = b'{"apiKey": "sk-live"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self._json({"error": "not found"}, 404)
 
     def do_HEAD(self):
@@ -205,14 +275,36 @@ class FakeOpencode(http.server.BaseHTTPRequestHandler):
         SEEN.append({"method": "POST", "path": self.path, "headers": dict(self.headers.items()), "len": length})
         if not self._auth():
             return
-        path = self.path.split("?", 1)[0]
+        path = _norm_target(self.path)
         if path.startswith("/pty/") and path.endswith("/connect-token"):
             if (self.headers.get("x-opencode-ticket") != "1"
                     or not opencode_origin_ok(self.headers.get("Origin"), self.headers.get("Host"))):
                 return self._json({"_tag": "PtyForbiddenError"}, 403)
             return self._json({"ticket": "t"})
+        if path in ("/api/config", "/api/provider", "/api/model", "/api/credential"):
+            # the answer of a POST on a secret route carries the key too (blind review
+            # 2026-11-20, D5); enc=1 answers it gzipped, which the relay must refuse
+            if "status=201" in (self.path.partition("?")[2] if "?" in self.path else ""):
+                # a 2xx other than 200 with the secrets in its body (review of v1.56.0, finding 10)
+                return self._json({"info": {"providers": {"local": {"options": {"apiKey": "sk-live"}}}},
+                                   "apiKey": "sk-live"}, 201)
+            if "enc=1" in (self.path.partition("?")[2] if "?" in self.path else ""):
+                import gzip
+                raw = gzip.compress(b'{"apiKey": "sk-live"}')
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            return self._json({"info": {"providers": {"local": {
+                "options": {"apiKey": "sk-live", "headers": {"Authorization": "Bearer sk-live"}}}}},
+                "apiKey": "sk-live"})
         self._json({"len": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                     "ctype": self.headers.get("Content-Type")})
+
+    do_DELETE = do_PUT = do_PATCH = do_POST
 
     def websocket(self):
         if self.path.startswith("/pty/") and not opencode_origin_ok(self.headers.get("Origin"),
@@ -506,7 +598,9 @@ class RelayTests(unittest.TestCase):
         self.assertNotIn("referer", h)
         self.assertEqual(h["host"], f"127.0.0.1:{self.up.server_port}")
         self.assertEqual(h["x-custom"], "kept")
-        self.assertEqual(h["accept-encoding"], "gzip")
+        self.assertEqual(h["accept-encoding"], "gzip",
+                         "dropped only on the credential routes, where the scrub reads the answer; "
+                         "everywhere else it passes, as before the v2 migration (D6)")
         self.assertEqual(h["connection"], "close")
 
     def test_response_headers_and_cookie_filter(self):
@@ -706,6 +800,69 @@ class RelayTests(unittest.TestCase):
         self.assertFalse(ar.permission_is_auto(None))
         self.assertFalse(ar.permission_is_auto("ask"))
 
+    # ---- credentials in OpenCode 2's config answers ----
+    def test_is_secret_path(self):
+        for p in ("/config", "/config?x=1", "/config/providers", "/provider/local",
+                  "/api/config", "/api/config?x=1", "/api/config/shell", "/api/provider",
+                  "/api/provider/local", "/api/model", "/api/model/x",
+                  "/api/credential", "/api/credential/x",
+                  "/api/experimental/config", "/api/integration"):
+            self.assertTrue(ar.is_secret_path(p), p)
+        for p in ("/configfoo", "/api/configuration", "/api/session", "/api/agent",
+                  "/api/models", "/global/health", "/"):
+            self.assertFalse(ar.is_secret_path(p), p)
+
+    def test_scrub_secrets_keeps_the_shape(self):
+        doc = {"info": {"providers": {"local": {
+            "options": {"apiKey": "sk-live", "api_key": "sk-live",
+                        "headers": {"Authorization": "Bearer sk-live", "X-Trace": "ok"}},
+            "secret": {"nested": "sk-live"}, "models": {"m": {"token": "sk-live"}}}}},
+            "list": [{"password": "sk-live", "keep": 1}], "keep": "visible"}
+        out = ar.scrub_secrets(doc)
+        self.assertEqual(out["keep"], "visible")
+        o = out["info"]["providers"]["local"]["options"]
+        self.assertEqual(o["apiKey"], "***")
+        self.assertEqual(o["api_key"], "***")
+        self.assertEqual(o["headers"]["Authorization"], "***")
+        self.assertEqual(o["headers"]["X-Trace"], "ok")
+        self.assertEqual(out["info"]["providers"]["local"]["secret"], "***")
+        self.assertEqual(out["info"]["providers"]["local"]["models"]["m"]["token"], "***")
+        self.assertEqual(out["list"], [{"password": "***", "keep": 1}])
+
+    def test_a_secret_bearing_answer_is_scrubbed_before_the_browser(self):
+        for path in ("/api/config", "/api/provider", "/api/model"):
+            code, hdr, body = self.get(path)
+            self.assertEqual(code, 200, path)
+            self.assertNotIn(b"sk-live", body, path)
+            self.assertIn(b"***", body, path)
+            self.assertEqual(hdr.get("Cache-Control"), "no-store", path)
+            self.assertEqual(int(hdr["Content-Length"]), len(body), path)
+            self.assertNotIn("Transfer-Encoding", hdr, path)
+
+    def test_a_secret_bearing_answer_that_is_not_json_is_refused(self):
+        code, _, body = self.get("/api/config/bad")
+        self.assertEqual(code, 502)
+        self.assertNotIn(b"sk-live", body)
+        self.assertIn("not relayed", json.loads(body)["error"])
+
+    def test_credential_values_are_scrubbed_before_the_browser(self):
+        # OpenCode 2 lists stored credentials "including its secret value" (2026-11-14)
+        code, hdr, body = self.get("/api/credential")
+        self.assertEqual(code, 200)
+        self.assertNotIn(b"sk-live", body)
+        self.assertNotIn(b"tok-live", body)
+        self.assertIn(b"***", body)
+        self.assertEqual(json.loads(body)[0]["note"], "ok", "the shape is kept")
+        self.assertEqual(hdr.get("Cache-Control"), "no-store")
+
+    def test_value_is_only_scrubbed_where_it_carries_a_credential(self):
+        # "value" is a plain member of models and costs: scrubbing it everywhere would
+        # lie to the SPA about its own shapes
+        code, _, body = self.get("/api/config")
+        self.assertEqual(code, 200)
+        self.assertIn(b"keepme", body, "value kept where it is not a credential")
+        self.assertNotIn(b"sk-live", body)
+
     # ---- health probe ----
     def test_health_uses_the_credentials(self):
         self.assertEqual(ar.health(self.cfg), {"healthy": True, "version": "9.9.9"})
@@ -714,8 +871,360 @@ class RelayTests(unittest.TestCase):
         self.assertFalse(out["healthy"])
         self.assertIn("refused", out["error"])
 
+    def test_health_reads_the_v2_info(self):
+        FakeOpencode.INFO_MODE = "json"
+        try:
+            self.assertEqual(ar.health(self.cfg), {"healthy": True, "version": "2.3.0"})
+        finally:
+            del FakeOpencode.INFO_MODE
+
+    def test_health_the_page_on_global_health_is_not_health(self):
+        # OpenCode 2 answers its SPA page on every path it does not know (issue #55704,
+        # measured on 2.3.0 the 2026-11-14): the truth is /api/info, a 200 page is nothing.
+        FakeOpencode.INFO_MODE = "json"
+        FakeOpencode.GH_MODE = "html"
+        try:
+            self.assertEqual(ar.health(self.cfg), {"healthy": True, "version": "2.3.0"})
+        finally:
+            del FakeOpencode.INFO_MODE
+            del FakeOpencode.GH_MODE
+
+    def test_health_pages_answer_nothing(self):
+        FakeOpencode.INFO_MODE = "html"
+        FakeOpencode.GH_MODE = "html"
+        try:
+            out = ar.health(self.cfg)
+            self.assertFalse(out["healthy"])
+            self.assertIn("no JSON", out["error"])
+        finally:
+            del FakeOpencode.INFO_MODE
+            del FakeOpencode.GH_MODE
+
+
+
+def make_relay(handler=None, creds=("cockpit", "secret")):
+    """One relay in front of one fake opencode, as RelayTests builds them, for a single test."""
+    up = Upstream(("127.0.0.1", 0), handler or FakeOpencode)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    cfg = ar.RelayConfig(upstream=("127.0.0.1", up.server_port), credentials=lambda: creds,
+                         is_authed=lambda cookie: "cockpit=good" in (cookie or ""), cockpit_port=30090)
+    relay = ar.serve(cfg, "127.0.0.1", 0)
+    threading.Thread(target=relay.serve_forever, daemon=True).start()
+    return up, relay
+
+
+class TheScrubCannotBeSpelledAround(unittest.TestCase):
+    """A browser (or a script injected in the tab) spelling /api/config oddly must not walk around
+    the credential scrub: classify on the NORMALIZED target, the one opencode's router answers
+    (independent review of the v2 migration, finding 6)."""
+
+    SPELLINGS = ("/api//config", "/./api/config", "/foo/../api/config", "/%2e%2e/api/config",
+                 "//api/config")
+
+    def _raw_get(self, port, path):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.putrequest("GET", path, skip_host=True)
+            conn.putheader("Host", "127.0.0.1")
+            conn.putheader("Cookie", "cockpit=good")
+            conn.endheaders()
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    CREDENTIAL_SPELLINGS = ("/api//credential", "/./api/credential", "/foo/../api/credential",
+                            "/api/%63redential", "//api/credential")
+
+    def test_secret_keys_for_reads_the_normalized_target(self):
+        # review of v1.56.0, finding 1: is_secret_path normalized the path, secret_keys_for did not,
+        # so an odd spelling of /api/credential was scrubbed WITHOUT its extra key "value"
+        for p in self.CREDENTIAL_SPELLINGS:
+            with self.subTest(path=p):
+                self.assertIn("value", ar.secret_keys_for(p), p)
+
+    def test_an_oddly_spelled_credential_answer_loses_its_values(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        for p in self.CREDENTIAL_SPELLINGS:
+            with self.subTest(path=p):
+                code, body = self._raw_get(relay.server_port, p)
+                self.assertEqual(code, 200, body[:120])
+                self.assertNotIn(b"sk-live", body, "the stored credential reached the browser")
+                self.assertNotIn(b"tok-live", body)
+
+    def test_is_secret_path_reads_the_normalized_target(self):
+        for p in self.SPELLINGS:
+            with self.subTest(path=p):
+                self.assertTrue(ar.is_secret_path(p), p)
+
+    def test_an_oddly_spelled_config_answer_still_reaches_the_browser_scrubbed(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        for p in self.SPELLINGS:
+            with self.subTest(path=p):
+                SEEN.clear()
+                code, body = self._raw_get(relay.server_port, p)
+                self.assertEqual(code, 200)
+                self.assertNotIn(b"sk-live", body, "the answer came from the credentials route")
+
+
+class TheRelayAsksForIdentity(unittest.TestCase):
+    """The scrub reads JSON; a gzip answer it cannot verify is a 502. So on the credential
+    routes the relay must not ASK for compression it would then refuse: no Accept-Encoding is
+    forwarded there (independent review, finding 5). On every other route the client's
+    Accept-Encoding passes, as it did before the v2 migration, so a box that never passes
+    --opencode sees no change at the relay (blind review of 2026-11-20, D6)."""
+
+    def _get(self, port, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.putrequest("GET", path, skip_host=True)
+            conn.putheader("Host", "127.0.0.1")
+            conn.putheader("Cookie", "cockpit=good")
+            for k, v in (headers or {}).items():
+                conn.putheader(k, v)
+            conn.endheaders()
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    def test_no_accept_encoding_reaches_opencode(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        SEEN.clear()
+        code, body = self._get(relay.server_port, "/api/config", headers={"Accept-Encoding": "gzip, br"})
+        self.assertEqual(code, 200)
+        self.assertNotIn(b"sk-live", body)
+        seen = next(r for r in SEEN if r["path"] == "/api/config")
+        self.assertNotIn("accept-encoding", {k.lower() for k in seen["headers"]})
+
+    def test_accept_encoding_passes_on_every_other_route(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        SEEN.clear()
+        code, body = self._get(relay.server_port, "/echo", headers={"Accept-Encoding": "gzip, br"})
+        self.assertEqual(code, 200, body[:120])
+        seen = next(r for r in SEEN if r["path"] == "/echo")
+        self.assertEqual(seen["headers"].get("Accept-Encoding"), "gzip, br",
+                         "only the credential routes ask for identity (D6)")
+
+    def test_a_page_request_asks_for_identity(self):
+        # OpenCode 2.3.2 sends its page compressed with Brotli when asked (measured 2026-11-22:
+        # content-encoding: br, 2,278 bytes for 9,156), and the relay, which cannot read Brotli,
+        # passed it untouched, without the phone layer (agent-bench on 2.3.2: 28/33). A request
+        # for a page (a GET whose Accept names text/html, as every browser load of the tab says,
+        # with Sec-Fetch headers or without them on a tailnet address) asks for identity; a
+        # script or an API call keeps the compression the client asked for (D6).
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        page = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        for accept, kept in ((page, None), ("*/*", "gzip, deflate, br")):
+            with self.subTest(accept=accept):
+                SEEN.clear()
+                code, body = self._get(relay.server_port, "/echo",
+                                       headers={"Accept": accept, "Accept-Encoding": "gzip, deflate, br"})
+                self.assertEqual(code, 200, body[:120])
+                seen = next(r for r in SEEN if r["path"] == "/echo")
+                got = {k.lower(): v for k, v in seen["headers"].items()}.get("accept-encoding")
+                self.assertEqual(got, kept)
+
+    def test_a_lying_gzip_answer_is_refused_not_forwarded(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        code, body = self._get(relay.server_port, "/api/config?enc=1")
+        self.assertEqual(code, 502, body[:120])
+
+    def test_a_page_on_a_secret_path_passes_and_an_oversized_json_is_refused(self):
+        # 1.x's /model answers the SPA page (measured 2026-11-15 on the box): a page is not a key,
+        # it passes. A JSON answer beyond the scrub limit is refused, never relayed unread.
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        code, body = self._get(relay.server_port, "/api/config?page=1")
+        self.assertEqual(code, 200)
+        self.assertIn(b"the page", body)
+        was = ar.SCRUB_LIMIT
+        ar.SCRUB_LIMIT = 16
+        try:
+            code, body = self._get(relay.server_port, "/api/config")
+            self.assertEqual(code, 502, body[:120])
+            self.assertIn(b"scrub limit", body)
+        finally:
+            ar.SCRUB_LIMIT = was
+
+
+class TheScrubCoversEveryMethod(unittest.TestCase):
+    """A POST, PUT, PATCH or DELETE on a secret route is scrubbed exactly like a GET: a script
+    injected in the tab can post, and the answer of a POST is not less secret. A compressed
+    answer on such a route is refused, fail closed, whatever the method (blind review of
+    2026-11-20, D5)."""
+
+    def _req(self, port, method, path, data=b""):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.putrequest(method, path, skip_host=True)
+            conn.putheader("Host", "127.0.0.1")
+            conn.putheader("Cookie", "cockpit=good")
+            conn.putheader("Content-Length", str(len(data)))
+            conn.endheaders(data if data else None)
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    def test_a_post_on_a_secret_route_is_scrubbed(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        for method, path, data in (("POST", "/api/config", b"{}"),
+                                   ("POST", "/api/provider", b"{}"),
+                                   ("PUT", "/api/model", b"{}"),
+                                   ("DELETE", "/api/credential", b"")):
+            with self.subTest(method=method, path=path):
+                code, body = self._req(relay.server_port, method, path, data)
+                self.assertEqual(code, 200, body[:120])
+                self.assertNotIn(b"sk-live", body, "the answer of a non-GET is scrubbed too")
+                self.assertIn(b"***", body, "the shape is kept")
+
+    def test_a_2xx_other_than_200_is_scrubbed_too(self):
+        # review of v1.56.0, finding 10: the scrub ran only on 200, a 201 with the secrets passed as is
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        for path in ("/api/config?status=201", "/api/credential?status=201"):
+            with self.subTest(path=path):
+                code, body = self._req(relay.server_port, "POST", path, b"{}")
+                self.assertEqual(code, 201, body[:120])
+                self.assertNotIn(b"sk-live", body, "a 201 on a secret route is scrubbed like a 200")
+                self.assertIn(b"***", body, "the shape is kept")
+
+    def test_a_lying_gzip_answer_to_a_post_is_refused(self):
+        up, relay = make_relay()
+        self.addCleanup(relay.shutdown)
+        self.addCleanup(up.shutdown)
+        code, body = self._req(relay.server_port, "POST", "/api/config?enc=1", b"{}")
+        self.assertEqual(code, 502, body[:120])
+        self.assertIn(b"not relayed", body)
+
+
+class TheHealthProbeTrustsNothing(unittest.TestCase):
+    """A 200 application/json that is not an object is not health: the probe answers like every
+    other failure instead of raising out of the Agent panel (independent review, finding 8)."""
+
+    def test_a_json_list_is_unhealthy_not_an_exception(self):
+        up = Upstream(("127.0.0.1", 0), type("L", (http.server.BaseHTTPRequestHandler,), {
+            "log_message": lambda self, *a: None,
+            "do_GET": lambda self: (self.send_response(200),
+                                    self.send_header("Content-Type", "application/json"),
+                                    self.end_headers(), self.wfile.write(b"[]"))[-1]}))
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        self.addCleanup(up.shutdown)
+        self.addCleanup(up.server_close)
+        cfg = ar.RelayConfig(upstream=("127.0.0.1", up.server_port),
+                             credentials=lambda: ("opencode", "pw"), is_authed=lambda c: True,
+                             cockpit_port=30090)
+        got = ar.health(cfg)          # must not raise (finding 8)
+        self.assertFalse(got.get("healthy"))
+        self.assertNotIn("version", got or {})
 
 class PureHelpers(unittest.TestCase):
+    def test_v2_wild_no_fnmatch_classes(self):
+        # OpenCode 2's "*" only: brackets must match literally (read in wildcard.ts of 2.3.0)
+        self.assertFalse(ar._v2_wild("echo b", "echo [abc]"))
+        self.assertTrue(ar._v2_wild("echo [abc]", "echo [abc]"))
+        self.assertTrue(ar._v2_wild("curl https://a.example/x", "*a.example*"))
+        self.assertFalse(ar._v2_wild("curl https://b.example/x", "*a.example*"))
+        self.assertFalse(ar._v2_wild("ECHO", "echo"), "matching is case-sensitive on Linux")
+        self.assertTrue(ar._v2_wild("anything", "*"))
+
+    def test_the_two_matchers_ask_the_same_question(self):
+        # the guard line (relay) and the installer's verification (oc-merge-limits) answer one
+        # security question about the same rules: one grammar (finding 7)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "ocml", Path(ar.__file__).resolve().parents[1] / "oc-merge-limits.py")
+        ocml = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ocml)
+        for text, pattern in (("curl https://oss-cn-hangzhou.aliyuncs.com/x", "*aliyuncs.com*"),
+                              ("echo 169.254.169.254", "*169.254.169.254*"),
+                              ("a?b", "a?b"), ("axb", "a?b"), ("axxb", "a?b"),
+                              ("literal star", r"literal\*star"), ("literalstar", r"literal\*star"),
+                              ("", "*"), ("x", "")):
+            with self.subTest(text=text, pattern=pattern):
+                self.assertEqual(ar._v2_wild(text, pattern), ocml._wild(text, pattern))
+
+    def test_the_guard_line_probes_what_the_installer_probes(self):
+        # a later allow written with a ? wildcard must not read as safe to the cockpit while the
+        # installer calls it wrong (finding 7): same probes, one table
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "ocml", Path(ar.__file__).resolve().parents[1] / "oc-merge-limits.py")
+        ocml = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ocml)
+        probes = ocml.deny_probes()
+        self.assertEqual(probes, [p.replace("*", "x") for p in ocml.DENY_BASH])
+        ours = [{"action": "shell", "resource": p, "effect": "deny"} for p in ocml.DENY_BASH]
+        doc = {"type": "document", "info": {"permissions": [
+            {"action": "*", "resource": "*", "effect": "allow"}, *ours,
+            {"action": "shell", "resource": "*aliyuncs.co?*", "effect": "allow"}]}}
+        st = ar.config_docs_auto_state([doc], probes)
+        self.assertFalse(st["deny_ok"], "the ? allow (co + one character) re-opens what the deny closed")
+        st = ar.config_docs_auto_state([doc], ocml.DENY_BASH)
+        self.assertFalse(st["deny_ok"], "probing the raw pattern too must not call it safe either")
+
+    def test_config_docs_auto_state(self):
+        d = lambda perms, path="/f.json": {"type": "document", "path": path,
+                                           "info": {"permissions": perms}}
+        guard = [{"action": "shell", "resource": "*a.example*", "effect": "deny"},
+                 {"action": "webfetch", "resource": "*a.example*", "effect": "deny"}]
+        # the guard covers the shell AND webfetch since v1.57.0 (decision 1561: the fetches of 2026-11-21 left
+        # through webfetch): shell rules alone, the shape of v1.56.0, no longer read as "in force"
+        self.assertEqual(ar.config_docs_auto_state(
+            [d([{"action": "*", "resource": "*", "effect": "allow"}] + guard[:1], path=None)],
+            ["*a.example*"]), {"auto": True, "deny_ok": False})
+        # and a later allow of the host for webfetch alone re-opens it
+        self.assertEqual(ar.config_docs_auto_state(
+            [d([{"action": "*", "resource": "*", "effect": "allow"}] + guard
+               + [{"action": "webfetch", "resource": "*a.example*", "effect": "allow"}], path=None)],
+            ["*a.example*"]), {"auto": True, "deny_ok": False})
+        # the unit's injected content (the document with no path) allows all, its own
+        # denies come last: auto, and the guard holds
+        entries = [d(guard, path="/f.json"),
+                   d([{"action": "*", "resource": "*", "effect": "allow"}] + guard, path=None)]
+        self.assertEqual(ar.config_docs_auto_state(entries, ["*a.example*"]),
+                         {"auto": True, "deny_ok": True})
+        # allow * without our denies after it: the guard was overridden
+        self.assertEqual(ar.config_docs_auto_state(
+            [d([{"action": "*", "resource": "*", "effect": "allow"}], path=None)],
+            ["*a.example*"]), {"auto": True, "deny_ok": False})
+        # a later rule allowing the guarded host wins over ours (last match): not deny_ok
+        self.assertEqual(ar.config_docs_auto_state(
+            [d([{"action": "*", "resource": "*", "effect": "allow"}] + guard
+               + [{"action": "shell", "resource": "*a.example*", "effect": "allow"}], path=None)],
+            ["*a.example*"]), {"auto": True, "deny_ok": False})
+        # nothing matching a shell call: the server default is ask, so not auto
+        self.assertEqual(ar.config_docs_auto_state([d(guard)], ["*a.example*"]),
+                         {"auto": False, "deny_ok": True})
+        # directory entries (no info) are skipped, unknown effects never match
+        self.assertEqual(ar.config_docs_auto_state(
+            [{"type": "directory", "path": "/x"}, d(guard),
+             d([{"action": "shell", "resource": "*", "effect": "yes-please"}])],
+            ["*a.example*"]), {"auto": False, "deny_ok": True})
+        for bad in ([], None, ["x"], [d("not-a-list")], [{"type": "document", "info": 3}]):
+            self.assertIsNone(ar.config_docs_auto_state(bad, []), bad)
+        # no pattern to check (the guard's module could not be read): nothing proves the guards, so deny_ok is None,
+        # never True; auto is still read
+        for none in (None, []):
+            self.assertEqual(ar.config_docs_auto_state([d(guard)], none), {"auto": False, "deny_ok": None})
+
     def test_host_name(self):
         self.assertEqual(ar.host_name("100.64.0.1:30090"), "100.64.0.1")
         self.assertEqual(ar.host_name("spark.tail.ts.net"), "spark.tail.ts.net")
@@ -762,6 +1271,10 @@ class PureHelpers(unittest.TestCase):
             self.assertNotIn(gone, out)
         ws = dict(ar.forward_request_headers([], "u:1", "Basic x", websocket=True))
         self.assertEqual((ws["Connection"], ws["Upgrade"]), ("Upgrade", "websocket"))
+        ae = dict(ar.forward_request_headers([("Accept-Encoding", "gzip")], "u:1", "Basic x"))
+        self.assertEqual(ae["Accept-Encoding"], "gzip", "forwarded by default, as before the v2 migration")
+        aes = dict(ar.forward_request_headers([("Accept-Encoding", "gzip")], "u:1", "Basic x", secret=True))
+        self.assertNotIn("Accept-Encoding", aes, "dropped where the relay reads the answer to scrub it")
         self.assertNotIn("Origin", out, "no origin is made up for a request that named none")
         remote = ar.forward_request_headers([("Origin", "http://100.64.0.1:30091"), ("origin", "http://x")],
                                             "127.0.0.1:4096", "Basic x")

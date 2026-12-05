@@ -6,7 +6,7 @@ What this box trusts, what it does not, and how to report a hole in that line.
 
 A serving stack one operator installs on a machine they own and administer:
 a Docker engine behind a Python proxy, a cockpit web UI that reaches systemd
-through an exact-argv sudo allowlist, and a relay, installed with the cockpit
+(and the GPU clock cap of nvidia-smi) through an exact-argv sudo allowlist, and a relay, installed with the cockpit
 when opencode is there, that puts opencode's web interface behind the cockpit
 login. There is no telemetry and no
 phone-home: every byte that leaves the box is a download the installer names
@@ -23,6 +23,18 @@ fetches: the user opens it or not). That includes the typed
 decisions route (`POST /v1/systemone`, v6.19): it speaks the wire contract of a hosted
 service, and it is answered by the engine on this box and nothing else; the proxy
 calls no address but its upstream.
+
+The cockpit's Agent tab and `oc` run opencode, which lists its own hosted provider
+(opencode.ai) and that provider's free models beside this box's lanes, as opencode does
+by default (v1.56.0 to v1.59.0 hid them on OpenCode 2; v1.59.1 lists them again, decision
+1595). The box's lane is every session's default model and the model of its titles, so
+no request of a session goes to opencode.ai until you pick one of its models; a session
+on one of them sends its prompts there, and whatever its agent reads. Measured on
+OpenCode 2.3.2 (2026-11-25): its server opened no connection off the box in the first 40
+seconds after it started, with or without those models listed, and on 2.4.3 (2026-12-01) the
+same with them listed. `"disabled_providers": ["opencode"]` in
+`~/.config/opencode/opencode.json` keeps them out, and no install touches it
+(docs/opencode.md).
 
 Two things the typed-decisions route is careful about, both found by a review of it on
 2026-09-19 and both fixed before it shipped. The proxy decodes the request path once,
@@ -101,8 +113,9 @@ keep it, and a box that set it since keeps it.
 
 **The key is checked before a body is read** (since v1.22.13, proxy v6.34).
 Without the identity wall, the engine's key is the proxy port's one gate, and the
-proxy applies it itself, with the engine's own rule and the engine's own 401,
-before it reads a byte of the body. Until then a caller with no key, or a wrong
+proxy applies it itself, with the engine's own rule (a key in `x-api-key` read as the
+bearer it stands for, v6.63) and a 401 that says what is wrong with the key and never a
+byte of it, before it reads a byte of the body. Until then a caller with no key, or a wrong
 one, had its body read whole (up to `MAX_BODY_BYTES`) and, when it was large,
 counted by the engine on the proxy's own key before the engine refused it. `/health`,
 `/ready` and `/metrics` stay open, as the engine keeps them (`/ready` since v1.26.1);
@@ -137,7 +150,7 @@ what it says as root. So the cockpit's user, its API key and a session on it are
 root on this machine, and the defences that count are the ones in front of it:
 the key, the bind, the session cookie. The allowlist is still exact argv with
 no wildcards (a glob on `sed` arguments is root without any file to write), and
-two CI steps hold it: no `*` on any allowlist line, and every privileged call in
+two CI steps hold it: no wildcard or regular expression (`*`, `?`, `[`, `^`) on any allowlist line, and every privileged call in
 `switch-model.sh` cross-checked against the template. The cockpit process
 runs unprivileged; login is the serving API key; a per-session HMAC cookie
 gates everything else; the diagnostic bundle masks the API key in every
@@ -149,7 +162,27 @@ only thing that reaches `opencode serve`: it requires a valid cockpit session
 cookie, refuses foreign origins, strips caller headers the relay owns, and
 forwards over HTTP with Basic credentials that never leave the machine
 (opencode binds 127.0.0.1). Its boundary properties (origin gate, cookie
-names, header hygiene) are property-tested.
+names, header hygiene, which pages frame it) are property-tested.
+
+**Where the cockpit and the relay listen.** On the address each is given and, since
+v1.59.1, on the box's own 127.0.0.1 beside it: no other address of the network, and a
+test reads the sockets of a started cockpit to hold it. The loopback gives no one a way
+in they had not: a program or a browser on the box reached the box's tailnet address
+already, and the same gates stand, the API key for a session and the session for
+everything else. The session cookie is the Host check too: it is kept for the host name
+the person signed in by, `HttpOnly`, `SameSite=Strict`, so a name rebound to 127.0.0.1
+(DNS rebinding) carries none and gets a 401, and a mutating POST needs a CSRF token no
+other origin can read. One answer of the relay needs no session, `GET /__cockpit/relay`:
+a random name its process took at start and whether the request carried a valid
+session. A page reads it only from an origin the cockpit answered a signed-in browser
+at, on the same host name; the same origins, and no other port of that host, may frame
+the relay. The page asks it without the session first, so that the session goes to no
+other program on that port.
+
+A browser keeps a cookie for a host name, not for a port. Reached through a tunnel as
+`localhost`, the cockpit's session cookie is also sent to any other server that browser
+opens on `localhost` of that computer: sign out when the tunnel is done on a computer
+where others run programs, or reach the box by its tailnet name.
 
 **The pair port (`keepalive-proxy.py`, :30002, only while the box is paired)**
 is the proxy itself, for the other box of a pair (`pair.py`, docs/pair.md). It
@@ -249,8 +282,17 @@ discussion, not a disclosure.
   rule of its config files, so its `"*": "allow"` comes after the rules of
   your own `opencode.json`, `deny` included, and overrides them, unless your
   config has a `"*"` of its own: the unit's then takes that key's place, and
-  the rules after it still hold. The unit repeats only this repo's shell
-  rules for Alibaba Cloud's hosts and the cloud metadata addresses after it. Without it,
+  the rules after it still hold. That exception is opencode 1.x's, where a
+  merged map keeps a key's place. On OpenCode 2 (the default since v1.56.0)
+  the allow is a rule of a list merged after every config file, and no rule of
+  a file comes after it: it overrides every deny rule of your own configs in
+  the Agent view. On both, the unit repeats only this repo's shell and webfetch
+  rules for Alibaba Cloud's hosts and the cloud metadata addresses after it.
+  To approve without being asked and keep your own deny rules on OpenCode 2,
+  leave `AGENT_AUTO` off and switch on the web app's own **Auto-accept
+  permissions** (the Agent view's Settings, General): it answers the requests
+  a rule would ask you about and never the calls a rule denies
+  ([docs/agents-and-network.md](docs/agents-and-network.md)). Without it,
   opencode's own defaults already run shell commands unasked
   ([docs/agents-and-network.md](docs/agents-and-network.md)).
 - **The abliterated targets are a policy choice.** `uncensored`,
@@ -267,7 +309,13 @@ discussion, not a disclosure.
   readable by anything that can reach the proxy port. That is the port's
   existing trust model (a trusted network by design, see the plain HTTP edge
   above); the metrics endpoint adds counters to it, not a new surface to
-  authenticate against. The image and video lanes export no metrics.
+  authenticate against. The image and video lanes export no metrics. The
+  Qwen3.8 Flash-Next Unsloth GGUF lane (v1.48) is the exception: llama.cpp's
+  server asks the box's key on every route but `/health` and `/v1/health`
+  (its `server-http.cpp`), `/metrics`, `/props` and `/slots` included, so its
+  counters are read with the key, by the cockpit as by anyone through the
+  proxy. It reads the key from the file mounted read-only (`--api-key-file`),
+  in no command line, and its web interface is off (`--no-ui`).
 - **The speech lane's routes take no key.** Like the image and video lanes, the speech
   lane (opt-in, `:30024`) serves its routes with no key on loopback, and neither the
   cockpit nor the proxy relays them: programs on the box reach them, another machine

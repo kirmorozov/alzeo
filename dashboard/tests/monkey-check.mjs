@@ -62,7 +62,7 @@ if (BASE) {
   server = spawn('python3', [join(HERE, '..', 'cockpit.py')], {
     env: { ...process.env, COCKPIT_DRY_RUN: '1', COCKPIT_PORT: '0', COCKPIT_CONFIG_DIR: cfgDir,
            COCKPIT_BIND: '127.0.0.1', COCKPIT_AGENT_PORT: '0', COCKPIT_AUTOHEAL: '0', COCKPIT_AUTOFIT: '0',
-           COCKPIT_UPDATE_CHECK: '0', COCKPIT_ENGINE: CLOSED, COCKPIT_PROXY: CLOSED, COCKPIT_IMAGE: CLOSED, COCKPIT_VIDEO: CLOSED,
+           COCKPIT_UPDATE_CHECK: '0', COCKPIT_ENGINE: CLOSED, COCKPIT_PROXY: CLOSED, COCKPIT_IMAGE: CLOSED, COCKPIT_IMAGE_H3: CLOSED, COCKPIT_VIDEO: CLOSED, COCKPIT_TRANSCRIBE: CLOSED,
            HOME: root, PATH: `${fence}:${process.env.PATH}` },
     stdio: ['ignore', 'ignore', 'ignore'], detached: true,
   });
@@ -158,7 +158,7 @@ await goto('/');
 ok('page boots and applies a first state', await waitFor(BOOTED), 'the spine still reads "Reading the box" after 12 s');
 ok('no exception on first load', jsErrors().length === 0, jsErrors().join(' | '));
 
-const VIEWS = ['now', 'lanes', 'traffic', 'experts', 'machine', 'agent', 'decide', 'image', 'video', 'library', 'logs', 'settings'];
+const VIEWS = ['now', 'lanes', 'traffic', 'experts', 'machine', 'agent', 'decide', 'image', 'video', 'transcribe', 'ocr', 'library', 'logs', 'settings'];
 for (const t of VIEWS) {
   await click(`.rail .nav[data-view="${t}"]`);
   await sleep(160);
@@ -210,7 +210,8 @@ const jobsBefore = await jobIds();
 await openAction('diag_bundle');
 await sleep(200);
 ok('an action opens the sheet', await evalJs("!document.getElementById('scrim').hidden"));
-ok('the sheet shows the exact command', (await evalJs("document.getElementById('sh-cmd').textContent")).length > 3);
+ok('the sheet shows the exact command, or says that this one runs none',
+  await evalJs("document.getElementById('sh-cmd').textContent.length > 3 || /runs no command/.test(document.getElementById('sh-cmd-lbl').textContent)"));
 ok('the sheet explains what happens', (await evalJs("document.getElementById('sh-lede').textContent")).length > 20);
 ok('the sheet names its verb', /bundle/i.test(await evalJs("document.getElementById('sh-go').textContent")), await evalJs("document.getElementById('sh-go').textContent"));
 await ESC(); await sleep(200);

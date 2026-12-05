@@ -21,12 +21,20 @@ TEXT_PORT = 30000
 #   unit       the systemd unit its installer writes (UNIT= in install-<lane>.sh; install.sh's
 #              UNIT_NAME for the two lanes it installs itself)
 #   installer  the script that installs it
-#   flags      whether install.sh installs it, --with-<lane> and --no-<lane> (the speech lane is
-#              installed by its own script only: "./install.sh does not run this", install-speech.sh)
-#   kind       what it serves: text, image, video or speech
-#   engine     sglang (lmsysorg/sglang images), vllm (the installers that source vllm-lane.sh),
-#              diffusion (SGLang Diffusion's wheel in the lane's own venv), own (this repo's
-#              speech-server.py, in front of llama.cpp's llama-server and Kokoro)
+#   flags      whether install.sh installs it as a lane prepared at its first Load, --with-<lane> and
+#              --no-<lane> (the lanes of the GPU, and the two embed lanes on the CPU; the speech lane has the two
+#              flags since v1.58.0 and none of that machinery: install.sh's speech_step hands it whole to
+#              install-speech.sh, so it stays False here)
+#   kind       what it serves: text, image, video, speech, transcribe (speech heard on the GPU, on a port of
+#              its own, by no chat client: install-transcribe.sh), embed (an embedding service on the CPU,
+#              beside any lane, like the speech lane: install-embeddings.sh, install-clipstral.sh) or ocr (documents
+#              read on the GPU beside any lane, with a share of the memory of its own: install-ocr.sh)
+#   engine     sglang (lmsysorg/sglang images: install.sh's two lanes, install-lfm25.sh's on the 27B's image,
+#              and install-inkling.sh's on its own), vllm (the installers that source vllm-lane.sh),
+#              llamacpp (llama.cpp's own llama-server image, the installers that source
+#              llamacpp-lane.sh), diffusion (SGLang Diffusion's wheel in the lane's own venv), own
+#              (this repo's speech-server.py, in front of llama.cpp's llama-server and Kokoro),
+#              torch (this repo's pplx-server.py and clipstral-server.py, on the PyTorch of the 27B lane's image)
 #   b12x       whether its vLLM engine runs NVIDIA's b12x kernels, as its installer says
 #   targets    the switch targets of the lane (switch-model.sh, boxmem.TARGETS), in boxmem.TARGETS' order
 #   heavy_64   those of its targets a 64 GB DGX Spark does not take although the lane fits it
@@ -39,7 +47,7 @@ LANES = {
     # install.sh: IMAGE lmsysorg/sglang, UNIT_NAME qwen38-sglang.service, MODEL_CHOICE's 27B targets
     "27b": {"unit": "qwen38-sglang.service", "installer": "install.sh", "flags": True, "kind": "text",
             "engine": "sglang", "b12x": False,
-            "targets": ("stock", "uncensored", "fp8", "uncensored-fp8"), "heavy_64": ("fp8", "uncensored-fp8"),
+            "targets": ("stock", "uncensored", "fp8", "uncensored-fp8", "arete", "daisyrose"), "heavy_64": ("fp8", "uncensored-fp8"),
             "served": "qwen3.8-27b", "provider": "qwen38", "ports": (TEXT_PORT,), "fits_64": True,
             "title": "Qwen3.8 27B"},
     # install.sh: FLASH_IMAGE lmsysorg/sglang, the launcher qwen38-flash-launch.sh.template serves it
@@ -90,6 +98,84 @@ LANES = {
                     "targets": ("ornith-122b",), "heavy_64": (),
                     "served": "ornith-1.5-122b", "provider": "ornith-122b", "ports": (TEXT_PORT,),
                     "fits_64": False, "title": "Ornith 1.5 122B"},
+    # install-flash-unsloth.sh: llama.cpp's official image, Unsloth's GGUF of the flash model in two quantizations
+    # (UD-Q4_K_XL and UD-IQ3_XXS, v1.49); its unit's --alias is qwen3.8-flash-next-unsloth (llama-server has no
+    # --served-model-name)
+    "flash-unsloth": {"unit": "qwen38-flash-unsloth.service", "installer": "install-flash-unsloth.sh", "flags": True,
+                      "kind": "text", "engine": "llamacpp", "b12x": False,
+                      "targets": ("flash-unsloth", "flash-unsloth-iq3"), "heavy_64": (),
+                      "served": "qwen3.8-flash-next-unsloth", "provider": "flash-unsloth", "ports": (TEXT_PORT,),
+                      "fits_64": False, "title": "Qwen3.8 Flash-Next Unsloth GGUF"},
+    # install-image-h3.sh: WHEEL sglang[diffusion] under SGLang main at PIN, PORT 30026 (IMAGE_H3_PORT); MiniMax's
+    # image model, beside the Qwen-Image 2.1 lane, its text encoder the video lane's
+    "image-h3": {"unit": "qwen38-image-h3.service", "installer": "install-image-h3.sh", "flags": True, "kind": "image",
+                 "engine": "diffusion", "b12x": False,
+                 "targets": ("image-h3",), "heavy_64": (),
+                 "served": None, "provider": None, "ports": (30026,), "fits_64": False,
+                 "title": "MiniMax-H3-Image"},
+    # install-transcribe.sh: llama.cpp's official image (the Unsloth GGUF lane's), NVIDIA's Nemotron-3.5-Transcribe in
+    # mradermacher's GGUF, PORT 30036 (TRANSCRIBE_PORT): /v1/audio/transcriptions and /v1/realtime, no chat, so no served
+    # name and no opencode provider; it takes the GPU in turn like every engine lane
+    "transcribe": {"unit": "qwen38-transcribe.service", "installer": "install-transcribe.sh", "flags": True,
+                   "kind": "transcribe", "engine": "llamacpp", "b12x": False,
+                   "targets": ("transcribe",), "heavy_64": (),
+                   "served": None, "provider": None, "ports": (30036,), "fits_64": False,
+                   "title": "NVIDIA Nemotron Transcribe"},
+    # install-lfm25.sh: the 27B lane's SGLang image (v0.5.22, the same digest), Liquid AI's official FP8 of LFM2.5
+    # 24B-A2B with its DSpark draft, on the text lanes' port behind the proxy; LFM25_SERVED lfm2.5-24b-a2b
+    "lfm25": {"unit": "qwen38-lfm25.service", "installer": "install-lfm25.sh", "flags": True, "kind": "text",
+              "engine": "sglang", "b12x": False,
+              "targets": ("lfm25",), "heavy_64": (),
+              "served": "lfm2.5-24b-a2b", "provider": "lfm25", "ports": (TEXT_PORT,), "fits_64": False,
+              "title": "Liquid AI LFM2.5 24B-A2B"},
+    # install-lfm3.sh: vLLM's own nightly image (60bd6dd, by its digest), Liquid AI's official NVFP4 of LFM3 1.7B, on
+    # the text lanes' port behind the proxy; LFM3_SERVED lfm3-1.7b
+    "lfm3": {"unit": "qwen38-lfm3.service", "installer": "install-lfm3.sh", "flags": True, "kind": "text",
+             "engine": "vllm", "b12x": False,
+             "targets": ("lfm3",), "heavy_64": (),
+             "served": "lfm3-1.7b", "provider": "lfm3", "ports": (TEXT_PORT,), "fits_64": False,
+             "title": "Liquid AI LFM3"},
+    # install-inkling.sh: SGLang's own inkling-2-mini image (by its arm64 digest), Thinking Machines' Inkling 2 Mini with
+    # the DSpark draft head of its checkpoint, on the text lanes' port behind the proxy; its unit's --served-model-name
+    # inkling-2-mini
+    "inkling": {"unit": "qwen38-inkling.service", "installer": "install-inkling.sh", "flags": True, "kind": "text",
+                "engine": "sglang", "b12x": False,
+                "targets": ("inkling",), "heavy_64": (),
+                "served": "inkling-2-mini", "provider": "inkling", "ports": (TEXT_PORT,), "fits_64": False,
+                "title": "Inkling 2 Mini"},
+    # install-qwen4-35b.sh: SGLang's own qwen4 image (by its arm64 digest), Qwen's Qwen4-35B-A3B in RadixArk's NVFP4 with
+    # RadixArk's DFlash2 draft and Qwen's tokenizer of its checkpoint, on the text lanes' port behind the proxy; its unit's
+    # --served-model-name qwen4-35b-a3b
+    "qwen4-35b": {"unit": "qwen38-qwen4-35b.service", "installer": "install-qwen4-35b.sh", "flags": True, "kind": "text",
+                  "engine": "sglang", "b12x": False,
+                  "targets": ("qwen4-35b",), "heavy_64": (),
+                  "served": "qwen4-35b-a3b", "provider": "qwen4-35b", "ports": (TEXT_PORT,), "fits_64": False,
+                  "title": "Qwen4 35B-A3B"},
+    # install-embeddings.sh: this repo's pplx-server.py on the CPU, in the 27B lane's SGLang image, beside any lane like the
+    # speech lane, PORT 30028 (EMBED_PORT); Perplexity's pplx-embed-v1-0.6b, served under its own name on /v1/embeddings,
+    # which the proxy relays to this lane for every request that names no other (no chat, no switch target, no opencode
+    # provider)
+    "embeddings": {"unit": "qwen38-embed.service", "installer": "install-embeddings.sh", "flags": True, "kind": "embed",
+              "engine": "torch", "b12x": False,
+              "targets": (), "heavy_64": (),
+              "served": None, "provider": None, "ports": (30028,), "fits_64": False,
+              "title": "pplx-embed v1 0.6B"},
+    # install-clipstral.sh: this repo's clipstral-server.py on the CPU, in the 27B lane's SGLang image, PORT 30030
+    # (CLIPSTRAL_PORT); Mistral's Multimodal Embed 1B, texts and images, on /v1/embeddings under its own name, which the
+    # proxy relays to this lane for the requests that name it (no chat, no switch target, no opencode provider)
+    "clipstral": {"unit": "qwen38-clipstral.service", "installer": "install-clipstral.sh", "flags": True, "kind": "embed",
+                  "engine": "torch", "b12x": False,
+                  "targets": (), "heavy_64": (),
+                  "served": None, "provider": None, "ports": (30030,), "fits_64": False,
+                  "title": "Mistral Multimodal Embed 1B"},
+    # install-ocr.sh: ATH-MaaS's OvisOCR3 on SGLang 1.0.0's image (OCR_IMAGE), on the GPU beside any lane with a share of its own,
+    # behind this repo's ocr-server.py, its front: PORT 30032 (OCR_PORT), the engine on 30034 (OCR_ENGINE_PORT); Mistral's /v1/ocr,
+    # which the proxy relays to it (no chat, no switch target, no opencode provider)
+    "ocr": {"unit": "qwen38-ocr.service", "installer": "install-ocr.sh", "flags": True, "kind": "ocr",
+            "engine": "sglang", "b12x": False,
+            "targets": (), "heavy_64": (),
+            "served": None, "provider": None, "ports": (30032, 30034), "fits_64": False,
+            "title": "OvisOCR3"},
     # install-speech.sh: on the CPU beside any lane, PORT 30024 (SPEECH_PORT) and its recognizer on the
     # next one (ASR_PORT); no switch target, no official name of its own (it is "the speech lane")
     "speech": {"unit": "qwen38-speech.service", "installer": "install-speech.sh", "flags": False, "kind": "speech",

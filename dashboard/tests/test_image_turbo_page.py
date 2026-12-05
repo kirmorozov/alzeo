@@ -128,7 +128,8 @@ class LoadingIt(unittest.TestCase):
         self.assertIn("its first Load downloads first", first)
         self.assertIn("then it answers in about", first)
         self.assertNotIn("in all", first)
-        self.assertRegex(status("true"), r"^\d+ steps, about .+ in all$")
+        # prepared, its switch downloads what the box lacks of its checkpoint: "in all" stood over it too (2026-11-30)
+        self.assertRegex(status("true"), r"^\d+ steps, its boot about .+: what this box lacks of its checkpoint downloads first$")
 
     def test_a_lane_not_prepared_offers_its_load_and_no_start(self):
         # Start as installed would start a unit with nothing to run (the flash lane's launcher
@@ -343,7 +344,7 @@ class WhatThePageSaysOfEach(unittest.TestCase):
         r = run(self, r"""
         report(['stock', 'image', 'image-turbo', 'video'].map(t => EXPLAIN.switch({target: t}).split('\n\n').pop()));
         """)
-        self.assertIn("rewrites its unit, the proxy ceiling and the opencode default model", r[0])
+        self.assertIn("rewrites its unit and the opencode default model", r[0])
         for x in r[1:3]:
             self.assertIn("points its unit at this checkpoint", x)
             self.assertNotIn("proxy", x)

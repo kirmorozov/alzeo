@@ -21,6 +21,7 @@ test here, so importing it writes nothing into the developer's own HOME.
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -91,6 +92,10 @@ class Sent:
         return R()
 
 
+PNG_REF = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+           "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+
 class Base(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -101,11 +106,15 @@ class Base(unittest.TestCase):
         # systemd about its image unit 36 times (found in review, 2026-09-24). A test that
         # needs an answer puts its own run() in place.
         cls.ck.run = lambda argv, timeout=5.0, merge_err=False: ""
+        # The MiniMax-H3-Image lane's unit too (v1.50): image_unit() reads both image lanes' units, and left real it read
+        # the reference box's, installed by the lane's proof, and addressed its port (found 2026-11-16). Absent here; a
+        # test that needs it writes its own.
+        cls.ck.IMAGE_H3_UNIT_PATH = cls.tmp / "qwen38-image-h3.service"
         # Kept in a dict, not as a class attribute: a plain function assigned to a class
         # becomes a bound method and would be handed self. Two tests below call the real
         # one to check it reads the installed unit.
         cls.saved = {"image_base": cls.ck.image_base}
-        cls.ck.image_base = lambda: "http://127.0.0.1:30020"
+        cls.ck.image_base = lambda unit=None: "http://127.0.0.1:30020"
 
     @classmethod
     def tearDownClass(cls):
@@ -178,9 +187,53 @@ class WhatABrowserMayAsk(Base):
                    "negative_prompt": "blurry", "flow_shift": 3.0,
                    "generator_device": "cpu"})
         body = json.loads(self.spy.body)
-        for field in ("width", "height", "num_inference_steps", "n", "background", "seed",
-                      "true_cfg_scale", "negative_prompt", "flow_shift", "generator_device"):
+        for field in ("width", "height", "num_inference_steps", "n", "seed",
+                      "true_cfg_scale", "negative_prompt", "generator_device"):
             self.assertIn(field, body, field)
+        # two fields the lane takes and that change nothing of a picture (found 2026-11-30)
+        for field in ("background", "flow_shift"):
+            self.assertNotIn(field, body, field)
+
+
+class AnEmptySeedIsRandom(Base):
+    """The view says "empty is random", and the lanes do not make it so: a call without a seed takes the
+    engine's own constant, 42 for Qwen-Image 2.1 (SamplingParams.seed) and 0 for MiniMax-H3-Image, so every
+    attempt at a prompt was the same picture (issue #77, 2026-11-27). Rolled here, and said in the answer,
+    so that a picture worth keeping can be made again."""
+
+    def seed_sent(self, payload, editing=False):
+        code, out = self.call(payload, editing=editing)
+        self.assertEqual(code, 200, out)
+        if not editing:
+            return json.loads(self.spy.body).get("seed"), out
+        m = re.search(rb'name="seed"\r\n\r\n(\d+)\r\n', self.spy.body)
+        return m and int(m.group(1)), out
+
+    def test_no_seed_sends_another_one_at_each_call_and_the_answer_says_it(self):
+        for editing in (False, True):
+            for empty in ({}, {"seed": None}, {"seed": ""}):
+                with self.subTest(editing=editing, empty=empty):
+                    sent = []
+                    for _ in range(8):
+                        seed, out = self.seed_sent({"prompt": "x", "images": [PNG_REF], **empty}, editing)
+                        self.assertIsInstance(seed, int)
+                        self.assertTrue(0 <= seed < 2 ** 31, seed)
+                        self.assertEqual(out["seed"], seed)
+                        sent.append(seed)
+                    self.assertGreater(len(set(sent)), 1, "eight calls, one seed")
+
+    def test_a_seed_asked_for_goes_as_it_is_and_is_said(self):
+        for editing in (False, True):
+            for asked in (0, 7, 2 ** 40):
+                with self.subTest(editing=editing, seed=asked):
+                    seed, out = self.seed_sent({"prompt": "x", "images": [PNG_REF], "seed": asked}, editing)
+                    self.assertEqual((seed, out["seed"]), (asked, asked))
+
+    def test_several_images_take_one_seed_the_lane_counts_up_from(self):
+        """runtime/pipelines_core/stages/input_validation.py, _generate_seeds: seed, seed + 1 and so on."""
+        seed, out = self.seed_sent({"prompt": "x", "n": 4})
+        self.assertIsInstance(seed, int)
+        self.assertEqual(out["seed"], seed)
 
 
 class TheEditingPath(Base):
@@ -198,16 +251,14 @@ class TheEditingPath(Base):
         self.assertNotIn(b'name="height"', self.spy.body)
 
     def test_the_fields_the_edits_endpoint_has_no_form_for_stay_out(self):
-        """edits() declares no flow_shift and no max_sequence_length, so they were sent
-        and dropped unread (found in review, 2026-09-24). A generation still gets both."""
-        self.call({"prompt": "x", "flow_shift": 3.0, "max_sequence_length": 512, "images": [self.PNG]},
+        """edits() declares no max_sequence_length, so it was sent and dropped unread (found in
+        review, 2026-09-24). A generation still gets it."""
+        self.call({"prompt": "x", "max_sequence_length": 512, "images": [self.PNG]},
                   editing=True)
-        self.assertNotIn(b'name="flow_shift"', self.spy.body)
         self.assertNotIn(b'name="max_sequence_length"', self.spy.body)
         self.assertIn(b'name="prompt"', self.spy.body)
-        self.call({"prompt": "x", "flow_shift": 3.0, "max_sequence_length": 512})
-        body = json.loads(self.spy.body)
-        self.assertEqual((body["flow_shift"], body["max_sequence_length"]), (3.0, 512))
+        self.call({"prompt": "x", "max_sequence_length": 512})
+        self.assertEqual(json.loads(self.spy.body)["max_sequence_length"], 512)
 
     def test_it_posts_to_the_edits_endpoint(self):
         self.call({"prompt": "x", "images": [self.PNG]}, editing=True)
@@ -440,7 +491,7 @@ class OneAtATime(Base):
         def slow(req, timeout=None):
             raise socket.timeout("timed out")
         self.ck.urllib.request.urlopen = slow
-        self.ck._image_life = lambda: lives[0]
+        self.ck._image_life = lambda unit=None: lives[0]
         self.ck._image_request_ended_since = lambda invocation, since: ended[0]
         self.ck.IMAGE_END_POLL_S = 0.02
 
@@ -550,7 +601,12 @@ class ThePixelBudget(Base):
         self.assertEqual(self.ck.IMAGE_MAX_PIXELS, 2752 * 1536)
         self.assertIn("const IMG_MAX_PIXELS = 2752 * 1536;", js)
         problem = js[js.index("function imgProblem(){"):js.index("function imgEstimate(")]
-        self.assertIn("n * w * h > IMG_MAX_PIXELS", problem)
+        self.assertIn("const max = imgMaxPixels();", problem)
+        self.assertIn("if (n * w * h > max)", problem)
+        # and the MiniMax-H3-Image lane's, each read for the lane the view addresses
+        self.assertEqual(self.ck.IMAGE_H3_MAX_PIXELS, 6272 * 2688)
+        self.assertIn("const IMG_H3_MAX_PIXELS = 6272 * 2688;", js)
+        self.assertIn("const imgMaxPixels = () => imgH3() ? IMG_H3_MAX_PIXELS : IMG_MAX_PIXELS;", js)
 
 
 class ARequestCutByAStopSaysSo(Base):
@@ -569,9 +625,9 @@ class ARequestCutByAStopSaysSo(Base):
         saved = (self.ck._image_life, self.ck._image_exit)
         self.addCleanup(setattr, self.ck, "_image_life", saved[0])
         self.addCleanup(setattr, self.ck, "_image_exit", saved[1])
-        self.ck._image_life = lambda: next(it)
+        self.ck._image_life = lambda unit=None: next(it)
         # how the run ended, as systemd tells it after a stop (a crash is ACrashIsNotACancel)
-        self.ck._image_exit = lambda: {"SubState": "dead", "Result": "success", "NRestarts": "0"}
+        self.ck._image_exit = lambda unit=None: {"SubState": "dead", "Result": "success", "NRestarts": "0"}
 
     def test_a_500_from_a_lane_that_changed_is_an_interruption(self):
         self.fail_with(self.ck.urllib.error.HTTPError("http://x", 500, "Internal Server Error", {}, None))
@@ -614,10 +670,10 @@ class ACrashIsNotACancel(Base):
 
     def lives(self, *seq):
         it = iter(seq)
-        self.ck._image_life = lambda: next(it)
+        self.ck._image_life = lambda unit=None: next(it)
 
     def exits(self, **facts):
-        self.ck._image_exit = lambda: dict(facts)
+        self.ck._image_exit = lambda unit=None: dict(facts)
 
     def setUp(self):
         super().setUp()
@@ -786,7 +842,7 @@ class TheImageLaneStateHoldsWhileItServes(Base):
     U = "qwen38-image.service"
 
     def state(self, healthy, enter="100", prev="ready"):
-        self.ck.image_healthy = lambda: healthy
+        self.ck.image_healthy = lambda unit=None: healthy
         self.ck._image_journal = lambda invocation: ["[x] INFO: GET /health 200 OK"] * 300
         st, boot, running = self.ck.image_engine_state(self.U, active="active", sub="running",
                                                        prev_state=prev, enter_key=enter)
@@ -815,7 +871,7 @@ class TheImageLaneStateHoldsWhileItServes(Base):
         self.assertEqual(self.state(False, enter="200", prev="ready"), "starting")
 
     def test_a_lane_that_never_served_is_read_from_its_boot_log(self):
-        self.ck.image_healthy = lambda: False
+        self.ck.image_healthy = lambda unit=None: False
         self.ck._image_journal = lambda invocation: ["[09-22 17:20:37] Starting server...",
                                                     "[09-22 17:20:44] Loading pipeline modules...",
                                                     "... Loading transformer from /x"]
@@ -848,7 +904,7 @@ class TheJournalIsThisRunsOnly(Base):
             return "" if "_SYSTEMD_INVOCATION_ID=new-run" in argv else self.OLD_RUN
 
         self.ck.run = fake_run
-        self.ck.image_healthy = lambda: False
+        self.ck.image_healthy = lambda unit=None: False
 
     def test_a_run_that_has_printed_nothing_yet_is_starting_not_warming_up(self):
         st, boot, _ = self.ck.image_engine_state(self.U, active="active", sub="running",
@@ -922,12 +978,15 @@ class TheCapOnTheseTwoRoutes(Base):
     def test_ten_references_do_not_fit_in_the_ordinary_post_cap(self):
         self.assertGreater(self.ck.IMAGE_MAX_POST, 10 * 1024 * 1024)
 
-    def test_the_raised_cap_applies_to_the_image_routes_and_nothing_else(self):
+    def test_the_raised_cap_applies_to_its_own_routes_and_nothing_else(self):
         # each raised route carries its OWN cap: the video lane's 10 MiB of
         # prompt-plus-two-keyframes is not the image lane's 40 MiB of ten
-        # references (found in review, 2026-09-28: a max() had made 40 the video's)
+        # references (found in review, 2026-09-28: a max() had made 40 the video's),
+        # and the OCR routes carry the document's and the saved Markdown's (v1.62)
         text = (DASH / "cockpit.py").read_text()
-        self.assertIn('cap = IMAGE_MAX_POST if raised else VIDEO_MAX_POST if video', text)
+        self.assertIn('cap = (ocr_view.MAX_POST if path == "/api/ocr" else ocr_view.MAX_SAVE + 65536 if path == "/api/ocr/save"',
+                      text)
+        self.assertIn('else IMAGE_MAX_POST if raised else VIDEO_MAX_POST if video', text)
         self.assertIn('raised = path in ("/api/image/edit", "/api/image/generate")', text)
         self.assertIn('video = path == "/api/video/generate"', text)
 
@@ -936,7 +995,7 @@ class TheCapOnTheseTwoRoutes(Base):
         just by declaring a Content-Length, which the 64 KiB cap used to bound."""
         text = (DASH / "cockpit.py").read_text()
         i = text.index("raised = path in (")
-        body = text[i:i + 1200]
+        body = text[i:text.index("raw = self.rfile.read(length)", i) + 40]
         # every route but the login authenticates before it reads (a behaviour test of it
         # is in test_cockpit_connections.py)
         self.assertIn('if path != "/api/login" and not self.authed():', body)

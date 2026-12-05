@@ -89,6 +89,12 @@ class TheStamp(Base):
         line, rewritten = self.cp.local_log_stamp(f"{UTC_STAMP} INFO: ready", AT + 0.4)
         self.assertEqual((line, rewritten), (f"{LOCAL_STAMP} INFO: ready", True))
 
+    def test_the_process_sglang_writes_after_its_time_stays_after_it(self):
+        """The Inkling 2 Mini lane's scheduler lines, "[2026-11-29 02:34:51 PID135] ": they stayed in UTC among lines
+        in the box's time, an hour behind the line before and the line after."""
+        line, rewritten = self.cp.local_log_stamp(f"{UTC_STAMP[:-1]} PID135] Load weight begin.", AT + 0.4)
+        self.assertEqual((line, rewritten), (f"{LOCAL_STAMP[:-1]} PID135] Load weight begin.", True))
+
     def test_a_stamp_that_is_local_already_stays(self):
         """A lane that runs natively writes local time: its stamp is two hours off the instant
         read as UTC, so it is not rewritten."""

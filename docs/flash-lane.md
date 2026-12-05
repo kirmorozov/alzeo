@@ -82,7 +82,10 @@ Since v1.8 it is upstream and the image is official:
   ~17 MB/s (~55 min) against GB/s on a fresh sparse one. One warm rewrite here
   ran at +27% of a fresh boot rather than 5x, which is the page cache, not a
   contradiction. It also retires the poisoned-table guard of v1.5 to v1.7: a
-  table written from scratch cannot be half-written from a previous boot.
+  table written from scratch cannot be half-written from a previous boot. While
+  the lane is stopped, the table only takes room: the cockpit's Library deletes it
+  (v1.59.1), and the next start, which would have removed it anyway, needs that
+  room free again.
 
 **One boot in thirteen failed, once.** On 2026-09-18 this lane was started
 thirteen times in one day for a measurement campaign. Twelve came up. The one

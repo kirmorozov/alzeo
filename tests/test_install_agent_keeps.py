@@ -95,12 +95,82 @@ class AReRunKeepsTheInstalledTab(unittest.TestCase):
         self.assertEqual((oc, port, bind), ("4096", "30091", "tailscale"))
 
 
-class OpenCode2IsNotServedByTheAgentTab(unittest.TestCase):
-    """OpenCode 2 has a serve of its own that takes --hostname too (2.0.28, read 2026-10-22),
-    which the relay and the health check are not written for: a unit pointed at it lost the
-    Agent tab and the opencode it ran before. The script stops before the render, so the
-    installed unit is never touched."""
-    def run_with(self, version_line):
+class TheRelayIsProvedWhereItAnswers(unittest.TestCase):
+    """The proof at the end asked the configured address alone: with Tailscale down it proved nothing and named no
+    address, and with the relay on the box's loopback too (v1.59.1) one address that does not answer yet costs a note,
+    not the install. The script's own lines, with curl and sleep stubbed."""
+
+    TAIL = TEXT[TEXT.index("# ── the relay refuses a request without a session"):]
+
+    def proof(self, answers, bind="tailscale", ts="100.64.0.7", cockpit="0.0.0.0"):
+        script = ("set -euo pipefail\ndie(){ echo \"DIE: $*\"; exit 1; }\nnote(){ echo \"NOTE: $*\"; }\nsleep(){ :; }\n"
+                  "curl(){ case \" $* \" in " + "".join(f"*http://{a}:*) printf 401 ;; " for a in answers) + "*) printf 000; return 7 ;; esac; }\n"
+                  f"AGENT_BIND={bind}; TS_IP={ts}; AGENT_PORT=30091; COCKPIT_PORT=30090; COCKPIT_BIND={cockpit}; UNIT=opencode-web.service\n"
+                  + self.TAIL)
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env={"PATH": "/usr/bin:/bin"})
+        return r.returncode, r.stdout + r.stderr
+
+    def test_both_addresses(self):
+        rc, out = self.proof(["127.0.0.1", "100.64.0.7"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("http://127.0.0.1:30091 refuses without a cockpit session (401)", out)
+        self.assertIn("http://100.64.0.7:30091 refuses without a cockpit session (401)", out)
+        self.assertIn("http://localhost:30090/#agent on the box's own screen", out)
+        self.assertIn("http://100.64.0.7:30090/#agent elsewhere", out)
+        self.assertIn("ssh -N -L 30090:127.0.0.1:30090 -L 30091:127.0.0.1:30091", out)
+        self.assertNotIn("NOTE", out)
+
+    def test_tailscale_down_the_box_has_its_agent(self):
+        rc, out = self.proof(["127.0.0.1"], ts="")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("http://localhost:30090/#agent on the box's own screen", out)
+        self.assertIn("once tailscale is up", out)
+
+    def test_the_tailnet_and_a_lan(self):
+        # each address it was given is asked, and named where the cockpit answers on it too (decision 1623)
+        rc, out = self.proof(["127.0.0.1", "100.64.0.7", "192.168.1.10"], bind="tailscale,192.168.1.10")
+        self.assertEqual(rc, 0, out)
+        for a in ("127.0.0.1", "100.64.0.7", "192.168.1.10"):
+            self.assertIn(f"http://{a}:30091 refuses without a cockpit session (401)", out)
+        for a in ("100.64.0.7", "192.168.1.10"):
+            self.assertIn(f"http://{a}:30090/#agent elsewhere", out)
+        self.assertNotIn("NOTE", out)
+        rc, out = self.proof(["127.0.0.1", "192.168.1.10"], bind="tailscale,192.168.1.10", ts="")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("once tailscale is up", out)
+        self.assertIn("http://192.168.1.10:30090/#agent elsewhere", out)
+        rc, out = self.proof(["127.0.0.1", "100.64.0.7"], bind="tailscale,192.168.1.10", cockpit="100.64.0.7")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the relay does not answer on 192.168.1.10:30091 yet", out)
+        self.assertNotIn("http://192.168.1.10:30090/#agent", out, "the cockpit does not answer there")
+
+    def test_one_address_that_does_not_answer_is_a_note(self):
+        rc, out = self.proof(["127.0.0.1"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the relay does not answer on 100.64.0.7:30091 yet", out)
+        rc, out = self.proof(["100.64.0.7"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("NOTE: the relay does not answer on this box's 127.0.0.1:30091", out)
+
+    def test_none_is_a_failure(self):
+        rc, out = self.proof([])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DIE: the relay did not come up on any address", out)
+
+    def test_no_link_to_an_address_the_cockpit_does_not_answer_on(self):
+        rc, out = self.proof(["127.0.0.1", "100.64.0.7"], cockpit="192.168.1.10")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("http://100.64.0.7:30090/#agent", out)
+
+
+class OpenCode2IsServedOnlyByTheChosenBox(unittest.TestCase):
+    """OpenCode 2 has a serve of its own that takes --hostname too (2.0.28, read 2026-10-22).
+    The tab speaks 2.x since the 2026-11-14 (relay on /api/info, ordered permissions, the
+    {file:...} answers scrubbed), but a stray 2.x on the PATH (Homebrew Core's formula is
+    one) must not hijack the unit of a box that never chose it: without OPENCODE_MAJOR=2 the
+    script stops before the render, so the installed unit is never touched (decision 455);
+    with the choice it renders."""
+    def run_with(self, version_line, **extra_env):
         with tempfile.TemporaryDirectory(prefix="agent-oc2-") as d:
             t = pathlib.Path(d)
             (t / "qwen38-dashboard.service").write_text(DASH_CUSTOM)
@@ -114,17 +184,31 @@ class OpenCode2IsNotServedByTheAgentTab(unittest.TestCase):
                 f.chmod(0o755)
             script = HEAD.replace("/etc/systemd/system", str(t)) + 'echo "RESULT|rendered"\n'
             r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
-                               cwd=REPO / "dashboard", env={"PATH": f"{fake}:/usr/bin:/bin", "HOME": str(t)})
+                               cwd=REPO / "dashboard",
+                               env={"PATH": f"{fake}:/usr/bin:/bin", "HOME": str(t), **extra_env})
             return r.returncode, r.stdout + r.stderr, (t / "opencode-web.service").read_text()
 
-    def test_opencode_2_is_refused_before_the_render(self):
+    def test_opencode_2_is_refused_before_the_render_without_the_choice(self):
         for line in ("opencode v2.0.28", "2.1.3", "10.0.0"):
             with self.subTest(line=line):
                 rc, out, unit = self.run_with(line)
                 self.assertNotEqual(rc, 0)
                 self.assertNotIn("RESULT|rendered", out)
-                self.assertIn("OpenCode 2, which the Agent view is not written for yet", out)
+                self.assertIn("OpenCode 2, which this box did not choose", out)
+                self.assertIn("--opencode 2", out, "the message says how to ask for it")
                 self.assertEqual(unit, OC_CUSTOM, "the installed unit is left as it was")
+
+    def test_opencode_2_is_served_when_the_box_chose_it(self):
+        for line in ("opencode v2.3.0", "2.3.0"):
+            with self.subTest(line=line):
+                rc, out, _ = self.run_with(line, OPENCODE_MAJOR="2")
+                self.assertIn("RESULT|rendered", out, out)
+
+    def test_the_choice_does_not_falsely_upgrade_a_1x_binary(self):
+        # OPENCODE_MAJOR=2 alongside a 1.x binary is just the wrong choice, not a
+        # license to serve anything: it renders 1.x as before (the binary decides)
+        rc, out, _ = self.run_with("1.19.5", OPENCODE_MAJOR="2")
+        self.assertIn("RESULT|rendered", out, out)
 
     def test_opencode_1_goes_on(self):
         for line in ("1.19.4", "1.18.35", "opencode v1.99.0"):

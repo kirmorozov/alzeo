@@ -71,6 +71,113 @@ class ParseBootLog(unittest.TestCase):
         self.assertEqual(b["stage"], "warming-up")
 
 
+class SglangsLinePrefix(unittest.TestCase):
+    """The Inkling 2 Mini lane's SGLang writes the process into its prefix, "[2026-11-29 02:34:51 PID135] ", its
+    arguments as a dict and its pools under two names: none of its milestones was read but "fired up", whose process
+    writes none. Its boots read "starting" to the end, the ones of 2026-11-24 too, and two that never got past their
+    weights (2026-11-29, NVIDIA driver 615.71.09) did for 7 min 33 s and 6 min 41 s. Its container's log on the
+    reference box, the boot of 2026-11-29 18:35 that served and the first of the two that did not."""
+
+    @classmethod
+    def setUpClass(cls):
+        fix = HERE.parent / "fixtures"
+        cls.lines = (fix / "inkling-boot.log").read_text().splitlines()
+        cls.still = (fix / "inkling-615-boot.log").read_text().splitlines()
+
+    def at(self, needle, last=False):
+        idx = [i for i, ln in enumerate(self.lines) if needle in ln]
+        self.assertTrue(idx, needle)
+        return lc.parse_boot_log(self.lines[:(idx[-1] if last else idx[0]) + 1])
+
+    def test_every_stage_of_a_boot_that_served(self):
+        for needle, stage in (("Hybrid SWA model", None), ("server_args={", "init"), ("Init parallel ends", "init"),
+                              ("Load weight begin", "loading-weights"), ("Found local HF snapshot", "loading-weights"),
+                              ("Load weight end", "loading-weights"), ("Mamba Cache", "loading-draft"),
+                              ("Full KV Cache", "allocating-kv"), ("SWA KV Cache", "allocating-kv"),
+                              ("Capture target prefill CUDA graph begin", "capturing-graphs"),
+                              ("Prefill batch", "capturing-graphs")):
+            with self.subTest(line=needle):
+                b = self.at(needle)
+                self.assertEqual((b["stage"], b["fired_up"]), (stage, False))
+        b = lc.parse_boot_log(self.lines)
+        self.assertEqual((b["stage"], b["fired_up"], b["weight_ends"]), ("warming-up", True, 2))
+        self.assertEqual(b["done"], ["init", "loading-weights", "loading-draft", "allocating-kv", "capturing-graphs"])
+        self.assertEqual(self.at("Load weight begin", last=True)["stage"], "loading-draft")
+
+    def test_the_boot_that_never_got_past_its_weights_reads_loading_weights(self):
+        b = lc.parse_boot_log(self.still)
+        self.assertEqual((b["stage"], b["done"], b["fired_up"]), ("loading-weights", ["init"], False))
+
+    def test_every_sglang_lane_of_today_has_its_init(self):
+        # the dict the 27B's, the flash lane's, LFM2.5's and Inkling's SGLang write (their own lines), and the
+        # ServerArgs( an older image wrote: a fresh boot starts from that line
+        for line in ("[2026-10-23 00:21:13] server_args={'model_path': 'RadixArk/Qwen3.8-27B-NVFP4',",
+                     "[2026-10-12 09:54:53] server_args={'model_path': 'nvidia/Qwen3.8-Flash-Next-NVFP4',",
+                     "[2026-11-19 16:07:05] server_args={'model_path': 'LiquidAI/LFM2.5-24B-A2B-FP8',",
+                     FLASH_BOOT[0]):
+            with self.subTest(line=line[:60]):
+                self.assertEqual(lc.parse_boot_log([line])["stage"], "init")
+                self.assertEqual(lc.parse_boot_log(FLASH_BOOT + [line])["stage"], "init", "a fresh boot resets")
+
+    def test_a_prefix_of_any_shape_is_read_and_a_quoted_line_is_not(self):
+        for pre in ("[2026-11-29 02:34:51 PID135]", "[2026-11-29 02:34:51 TP0]", "[2026-11-29 02:34:51 DP0 TP1 PP0]",
+                    "[2026-11-29 02:34:51]"):
+            self.assertEqual(lc.parse_boot_log([pre + " Load weight begin. avail mem=113.40 GB"])["stage"],
+                             "loading-weights", pre)
+        for ln in ("a line that quotes [2026-11-29 02:34:51] Load weight begin.", "[02:34:51] Load weight begin.",
+                   "[2026-11-29 02:34:51 PID135 Load weight begin.", "[2026-11-29 02:34:51]Load weight begin."):
+            self.assertIsNone(lc.parse_boot_log([ln])["stage"], ln)
+
+
+class ATailThatLostTheStart(unittest.TestCase):
+    """docker logs --tail 300 keeps the newest lines: the engine's first one can be gone, and what is left is this boot's
+    from its first line on."""
+
+    def test_each_reader_reads_it_from_its_first_line(self):
+        for parse, line, stage in (
+                (lc.parse_kolibri_boot_log, "Loading safetensors checkpoint shards:   3% Completed | 1/32", "loading-weights"),
+                (lc.parse_nemotron_boot_log, "Model loading took 21.2 GiB memory", "allocating-kv"),
+                (lc.parse_flash_local_boot_log, "GPU KV cache size: 2,000,000 tokens", "capturing-graphs"),
+                (lc.parse_llamacpp_boot_log, "load_model: loading model '/x.gguf'", "loading-weights"),
+                (lc.parse_image_boot_log, "Loading transformer from /x", "loading-weights"),
+                (lc.parse_image_h3_boot_log, "Starting FastAPI server.", "warming-up"),
+                (lc.parse_video_boot_log, "Loading audio_vae from /x", "loading-weights")):
+            with self.subTest(parse=parse.__name__):
+                self.assertEqual(parse([line])["stage"], stage)
+                self.assertEqual(parse([line, "a line that names no stage"])["stage"], stage)
+
+    def test_sglangs_loads_are_counted_from_what_is_left(self):
+        begin, end = FLASH_BOOT[1], FLASH_BOOT[4]
+        b = lc.parse_boot_log([begin, end])
+        self.assertEqual((b["weight_ends"], b["stage"]), (1, "loading-weights"))
+        self.assertEqual(lc.parse_boot_log([begin])["weight_ends"], 0)
+        # the target's begin is gone: two ends are the target's and the draft's
+        self.assertEqual(lc.parse_boot_log([end, begin, end])["stage"], "loading-draft")
+        self.assertEqual(lc.parse_boot_log([begin, end, begin])["stage"], "loading-draft")
+
+    def test_what_no_line_says_is_not_said(self):
+        b = lc.parse_boot_log([FLASH_BOOT[1]])
+        self.assertFalse(b["graphs_done"] or b["ple_mmap"] or b["fired_up"])
+        self.assertTrue(lc.parse_boot_log([FLASH_BOOT[2]])["ple_mmap"])
+        begun, done = FLASH_BOOT[8], FLASH_BOOT[9]
+        self.assertFalse(lc.parse_boot_log([begun])["graphs_done"])
+        self.assertTrue(lc.parse_boot_log([begun, done])["graphs_done"])
+
+
+class TheTranscribeLane(unittest.TestCase):
+    U = "qwen38-transcribe.service"
+
+    def test_its_stages_are_llama_cpps_without_a_draft(self):
+        self.assertEqual(list(lc.TRANSCRIBE_STAGES), [s for s in lc.LLAMACPP_STAGES if s != "loading-draft"])
+        self.assertIn("loading-draft", lc.LLAMACPP_STAGES)
+        self.assertEqual(len(lc.TRANSCRIBE_STAGES), len(lc.LLAMACPP_STAGES) - 1)
+
+    def test_its_stop_warns_of_the_transcription_it_is_making_and_only_once_it_serves(self):
+        warn = lambda state: lc.warn_reasons("unit", {"unit": self.U, "verb": "stop"}, {self.U: state})  # noqa: E731
+        self.assertIn("a transcription", warn("ready")[0])
+        self.assertEqual(warn("loading-weights"), [])
+
+
 class DeriveState(unittest.TestCase):
     def s(self, **kw):
         base = dict(unit_active="active", unit_sub="running",
@@ -253,6 +360,47 @@ class ThreeEngines(unittest.TestCase):
         w = lc.warn_reasons("unit", {"unit": self.IMG, "verb": "stop"}, {self.IMG: "ready"})
         self.assertEqual(len(w), 1)
         self.assertIn("image", w[0])
+        self.assertNotIn(":30001", w[0])
+
+
+class ImageH3BootLog(unittest.TestCase):
+    """A boot of the MiniMax-H3-Image lane at its SGLang commit, the engine's own lines from the study that measured it
+    on the reference box (2026-11-11, fixtures/image-h3-boot.log, the probes of /health left out): 451 s from the
+    external SSD, its text encoder, DiT and VAE named as they load. TODO(measure): the lane's own unit's journal."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = (HERE.parent / "fixtures" / "image-h3-boot.log").read_text().splitlines()
+
+    def at(self, needle):
+        for i, ln in enumerate(self.lines):
+            if needle in ln:
+                return lc.parse_image_h3_boot_log(self.lines[:i + 1])
+        self.fail(f"the fixture has no line with {needle!r}")
+
+    def test_a_complete_boot_is_fired_up_with_every_stage_done(self):
+        b = lc.parse_image_h3_boot_log(self.lines)
+        self.assertTrue(b["fired_up"])
+        self.assertEqual(b["done"], list(lc.IMAGE_STAGES))
+
+    def test_each_milestone_names_what_is_being_loaded(self):
+        self.assertEqual(self.at("Starting server...")["stage"], "init")
+        self.assertEqual(self.at("Loading text_encoder from")["detail"], "the 48 GiB text encoder")
+        self.assertEqual(self.at("Loading MiniMaxH3DiTModel from")["detail"], "the 38.6 GiB DiT")
+        self.assertEqual(self.at("Loading video_vae from")["detail"], "the 1.4 GiB VAE")
+        b = self.at("Starting FastAPI server")
+        self.assertEqual((b["stage"], b["detail"], b["fired_up"]), ("warming-up", "one throwaway image", False))
+
+    def test_a_line_it_has_no_marker_for_reads_as_weights_without_a_name(self):
+        b = self.at("Loading processor from")
+        self.assertEqual((b["stage"], b["detail"]), ("loading-weights", "loading a pipeline component"))
+
+    def test_it_is_an_engine_the_cockpit_follows_on_its_own_facts(self):
+        self.assertIn(lc.IMAGE_H3_UNIT, lc.ENGINE_UNITS)
+        self.assertNotIn(lc.IMAGE_H3_UNIT, lc.TEXT_UNITS)
+        w = lc.warn_reasons("unit", {"unit": lc.IMAGE_H3_UNIT, "verb": "stop"}, {lc.IMAGE_H3_UNIT: "ready"})
+        self.assertEqual(len(w), 1)
+        self.assertIn("an image being generated right now is lost", w[0])
         self.assertNotIn(":30001", w[0])
 
 
@@ -549,6 +697,65 @@ class FlashLocalBootLog(unittest.TestCase):
         self.assertEqual((b["stage"], b["fired_up"], b["done"], b["detail"]), (None, False, [], ""))
 
 
+class LlamaCppBootLog(unittest.TestCase):
+    """A real boot of llama.cpp's image b12282 (measured before b12316, whose log on the box writes the same
+    lines) serving the Qwen3.8 Flash-Next Unsloth GGUF lane's files with its DFlash2 draft, its log on the reference box
+    (2026-11-12, the study of the lane, run on another port and without the key, which its warning says): the weights
+    for 3 min 33 s with no line, the draft, the slots, "model loaded", then "listening on". Its "E ... failed to
+    initialize the context" line is its own memory fitting, which it says is normal, and reads as nothing here.
+    TODO(measure): the lane's own boot, captured from its unit."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = (HERE.parent / "fixtures" / "flash-unsloth-boot.log").read_text().splitlines()
+
+    def at(self, needle):
+        for i, ln in enumerate(self.lines):
+            if needle in ln:
+                return lc.parse_llamacpp_boot_log(self.lines[:i + 1])
+        self.fail(f"the fixture has no line with {needle!r}")
+
+    def test_a_complete_boot_is_fired_up_with_every_stage_done(self):
+        b = lc.parse_llamacpp_boot_log(self.lines)
+        self.assertTrue(b["fired_up"])
+        self.assertEqual(b["done"], list(lc.LLAMACPP_STAGES))
+        self.assertEqual((b["stage"], b["detail"]), ("warming-up", "ready"))
+
+    def test_each_line_it_writes_opens_its_stage(self):
+        for needle, stage, detail in (
+                ("llama_server: initializing", "init", "starting llama.cpp"),
+                ("load_model: loading model", "loading-weights", "the GGUF's weights, its n-gram table left on the disk"),
+                ("failed to initialize the context", "loading-weights",
+                 "the GGUF's weights, its n-gram table left on the disk"),
+                ("loading draft model", "loading-draft", "the DFlash2 draft"),
+                ("load_model: initializing, n_slots", "allocating-kv", "the KV cache of its window"),
+                ("model loaded", "warming-up", "starting the API")):
+            with self.subTest(line=needle):
+                b = self.at(needle)
+                self.assertEqual((b["stage"], b["detail"]), (stage, detail))
+                self.assertFalse(b["fired_up"])
+                self.assertEqual(b["done"], list(lc.LLAMACPP_STAGES[:lc.LLAMACPP_STAGES.index(stage)]))
+
+    def test_its_stage_never_goes_back(self):
+        start = next(i for i, ln in enumerate(self.lines) if "llama_server: initializing" in ln)
+        order = [lc.LLAMACPP_STAGES.index(lc.parse_llamacpp_boot_log(self.lines[:k])["stage"])
+                 for k in range(start + 1, len(self.lines) + 1)]
+        self.assertEqual(order, sorted(order))
+
+    def test_only_the_latest_boot_counts(self):
+        b = lc.parse_llamacpp_boot_log(self.lines + self.lines[:6])
+        self.assertFalse(b["fired_up"])
+        self.assertEqual((b["stage"], b["done"]), ("loading-weights", ["init"]))
+
+    def test_an_empty_log_is_not_a_boot(self):
+        b = lc.parse_llamacpp_boot_log([])
+        self.assertEqual((b["stage"], b["fired_up"], b["done"], b["detail"]), (None, False, [], ""))
+
+    def test_it_is_an_engine_and_no_sglang_text_unit(self):
+        self.assertIn("qwen38-flash-unsloth.service", lc.ENGINE_UNITS)
+        self.assertNotIn("qwen38-flash-unsloth.service", lc.TEXT_UNITS)
+
+
 class KolibriLane(unittest.TestCase):
     K = "qwen38-kolibri.service"
 
@@ -559,7 +766,10 @@ class KolibriLane(unittest.TestCase):
         self.assertIn(self.K, lc.ENGINE_UNITS)
         self.assertNotIn(self.K, lc.TEXT_UNITS)
         self.assertEqual(lc.KOLIBRI_UNIT, self.K)
-        self.assertEqual(set(lc.TEXT_UNITS), {"qwen38-sglang.service", "qwen38-flash.service"})
+        # SGLang's text lanes alone: install.sh's two, the Liquid AI LFM2.5 24B-A2B lane on the 27B's image, and the
+        # Inkling 2 Mini and Qwen4 35B-A3B lanes, each on its own
+        self.assertEqual(set(lc.TEXT_UNITS), {"qwen38-sglang.service", "qwen38-flash.service", "qwen38-lfm25.service",
+                                              "qwen38-inkling.service", "qwen38-qwen4-35b.service"})
 
     def test_it_waits_for_every_other_engine_and_they_for_it(self):
         for other in ("qwen38-sglang.service", "qwen38-flash.service", "qwen38-image.service", "qwen38-video.service"):
@@ -587,6 +797,9 @@ class EtaHistory(unittest.TestCase):
             h = lc.record_boot(h, "qwen38-flash.service", v)
         self.assertEqual(lc.eta_for(h, "qwen38-flash.service"), 755)
         self.assertEqual(list(h), ["qwen38-flash.service"], "a boot went to a series of its own")
+
+    def test_a_boot_is_kept_to_a_tenth_of_a_second(self):
+        self.assertEqual(lc.record_boot({}, "u", 231.87)["u"], [231.9])
 
     def test_bounded_history(self):
         h = {}
@@ -731,6 +944,10 @@ class FeedOutcomes(unittest.TestCase):
         "REFUSED corrupted output": "fail",
         "400 oversize refused": "fail",
         "400 bad Content-Length": "fail",
+        "400 bad body framing": "fail",      # v6.63: chunks and a Content-Length, chunks on HTTP/1.0, or chunks cut wrong
+        "501 body framing": "fail",          # v6.63: a Transfer-Encoding that is not chunked
+        "404 base url": "fail",              # v6.63: a base URL set wrong, said to its client
+        "400 base url": "fail",              # the same on the Anthropic dialect
         "413 body over cap": "fail",
         "413 body on an open route": "fail",   # /health, /ready, /metrics take none (2026-10-24, D04)
         "415 body encoding": "fail",   # a compressed body, which no guard can read (2026-10-17)
@@ -740,6 +957,30 @@ class FeedOutcomes(unittest.TestCase):
         "403 operator route": "fail",   # a listed client key on an engine operator route (2026-10-16)
         "503 monster held during warmup": "fail",
         "503 engine unreachable": "fail",
+        # v6.64, POST /v1/embeddings relayed to the lane's own engine: the vector came back, or
+        # its status did; the engine that did not answer is a 503 the client can retry
+        "ok embeddings": "ok",
+        "502 embeddings": "fail",
+        "503 embed engine unreachable": "fail",
+        "400 embeddings without a body": "fail",   # a POST of the route with no body read (code review of v1.60.0)
+        "404 clipstral lane not running": "fail",  # v6.66: the model named is that lane's, and it is stopped
+        "503 clipstral lane moving": "fail",       # or it starts, stops, or waits between two starts
+        "413 embeddings body": "fail",
+        "503 embeddings busy": "fail",             # the bodies of the route in flight hold their share already
+        "CLIENT GONE during embeddings": "gone",   # its request is ended at the lane
+        # v6.69, POST /v1/ocr relayed to the OvisOCR3 lane's front: the document's pages came back whole or streamed, or its
+        # status did; the lane stopped, unreachable, the body over the cap or none; its client left, during or before its pages
+        "ok ocr": "ok",
+        "502 ocr": "fail",
+        "ok ocr stream, 502 pages": "ok",
+        "404 ocr lane not running": "fail",
+        "503 ocr lane unreachable": "fail",
+        "503 ocr lane moving": "fail",        # it starts, stops, or waits between two starts, like the Clipstral lane's
+        "504 ocr no answer in time": "fail",  # past OCR_ANSWER_S no answer comes to a non-streamed document: stream it
+        "413 ocr body": "fail",
+        "400 ocr without a body": "fail",
+        "CLIENT GONE during ocr": "gone",
+        "CLIENT GONE during ocr stream": "gone",
         "415 body not in UTF-8": "fail",     # v6.51: JSON in UTF-16 or UTF-32 hid every field from the guards
         "400 body unreadable": "fail",       # v6.51: a body of a listed key or the other box whose id cannot be dropped
         "502 engine closed a hop": "fail",   # role 10 (v6.52): the engine closed a request the other box sent on
@@ -1601,6 +1842,20 @@ class ZombieGuard(unittest.TestCase):
         # first line 21:15:49, last 21:16:01: the span IS the dead decode
         self.assertEqual(z["requests"][0]["secs"], 12.0)
 
+    def test_the_five_worst_requests_are_listed_and_all_of_them_counted(self):
+        flood = [f"[2026-09-09 21:15:49] Received output for rid='r{k}' but the state was deleted" for k in range(7) for _ in range(k + 1)]
+        z = lc.parse_zombies("\n".join(flood))
+        self.assertEqual([(r["rid"], r["lines"]) for r in z["requests"]], [("r6", 7), ("r5", 6), ("r4", 5), ("r3", 4), ("r2", 3)])
+        self.assertEqual((z["distinct"], z["lines"]), (7, 28))
+
+    def test_a_reason_is_cut_to_forty_characters(self):
+        line = f"2026-09-10T09:01:00+02:00 gx10 python3[1]: [proxy] aborted upstream rid=a ({'x' * 60})"
+        self.assertEqual(lc.parse_guard(line)["reasons"], {"x" * 40: 1})
+
+    def test_one_aborted_and_one_drained_are_both_handled(self):
+        g = dict(lc.parse_guard(""), aborted=1, drained=1)
+        self.assertEqual(lc.guard_verdict(lc.parse_zombies(""), g, None), ("ok", "1 aborted and 1 drained, no flood"))
+
     def test_a_quiet_window_counts_nothing(self):
         z = lc.parse_zombies("[2026-09-10 09:00:00] Decode batch. #running-req: 0\n")
         self.assertEqual((z["lines"], z["distinct"], z["requests"]), (0, 0, []))
@@ -1956,6 +2211,32 @@ class AFeedKeepsEveryRequestInFlight(unittest.TestCase):
         by = {r["peer"]: r for r in rows}
         self.assertEqual(by["127.0.0.1:49398"]["outcome"], "no end logged")
 
+    def test_the_rows_asked_for_are_the_newest_and_one_older_still_in_flight_comes_with_them(self):
+        rows = lc.parse_feed("\n".join([self.long_start()] + self.short(3, 20)), last=1)
+        self.assertEqual([r["outcome"] for r in rows], ["in flight", "ok"])
+
+    def test_two_carried_requests_of_one_client_are_both_kept(self):
+        # one connection can carry two requests at once (multiplexing)
+        carry = [{"ts": f"2026-10-02T23:16:0{k}", "peer": "127.0.0.1:49398", "path": f"/{k}", "outcome": "in flight", "detail": None}
+                 for k in (1, 2)]
+        rows = lc.parse_feed("\n".join(self.short(2, 40)), carry=carry)
+        self.assertEqual([r["path"] for r in rows if r["peer"] == "127.0.0.1:49398"], ["/1", "/2"])
+
+    def test_a_count_that_comes_after_its_request_ended_is_the_newest_ones(self):
+        p = "127.0.0.1:50000"
+        ended = [ln for path in ("/a", "/b") for ln in (
+            self.L.format(m=20, s=0, rest=f"{p} -> POST {path} body=9b"), self.L.format(m=20, s=1, rest=f"{p} POST {path} ok in 1.0s"))]
+        for late, said in ((f"{p} oversize check: 125070 tokens fit (128000 usable of pool 197760)", "125,070 tokens counted"),
+                           (f"{p} REFUSED oversize (9b, 140151 prompt tokens, limit 128000)", "limit 128,000")):
+            rows = lc.parse_feed("\n".join(ended + [self.L.format(m=20, s=2, rest=late)]))
+            self.assertIsNone(rows[0]["detail"])
+            self.assertIn(said, rows[1]["detail"])
+
+    def test_an_outcome_is_cut_to_forty_characters(self):
+        rows = lc.parse_feed("\n".join([self.L.format(m=20, s=0, rest="127.0.0.1:5 -> POST /a body=9b"),
+                                        self.L.format(m=20, s=1, rest=f"127.0.0.1:5 POST /a {'x' * 60} in 1.0s")]))
+        self.assertEqual(rows[0]["outcome"], "x" * 40)
+
     def test_a_read_that_returned_nothing_keeps_what_was_in_flight(self):
         carry = [r for r in lc.parse_feed(self.long_start()) if r["outcome"] == "in flight"]
         self.assertEqual([r["peer"] for r in lc.parse_feed("", carry=carry)], ["127.0.0.1:49398"])
@@ -2205,6 +2486,7 @@ class TheVideoRunComesFromItsOwnJournal(unittest.TestCase):
     def test_the_rate_helper_reads_both_arms_and_garbage(self):
         self.assertEqual(lc._rate_s_per_step("14.78s/it"), 14.78)
         self.assertEqual(lc._rate_s_per_step("2it/s"), 0.5)
+        self.assertEqual((lc._rate_s_per_step("1it/s"), lc._rate_s_per_step("0.5it/s")), (1.0, 2.0))
         for junk in ("?it/s", "0it/s", "x s/it", ""):
             self.assertIsNone(lc._rate_s_per_step(junk), junk)
 
@@ -2405,10 +2687,22 @@ class TheGuardsFlags(unittest.TestCase):
         "cannot" did not (found on the reference box, 2026-10-19)."""
         added = set()
         for verdict, st, sub in (("waits", "starting", "start-pre"), ("refused", "failed", "failed"),
-                                 ("cannot start", "failed", "failed"), ("lacks its files", "failed", "failed")):
+                                 ("cannot start", "failed", "failed"), ("lacks its files", "failed", "failed"), ("lacks room", "failed", "failed")):
             out = lc.preflight_flags({"state": st}, unit_sub=sub, preflight={"verdict": verdict, "reason": "r"})
             added |= set(out) - {"state"}
         self.assertEqual(added, set(lc.GUARD_FLAGS))
+
+    def test_lacks_only_on_a_failed_unit_and_no_other_word_is_taken_for_it(self):
+        # the Flash FP4-Local unit's word, and the two of the lanes beside every lane (their model, the memory a start takes)
+        for verdict, flag, reason in (("lacks its files", "lacks", "its checkpoint is gone"),
+                                      ("lacks its model", "lacks", "/hf/model.safetensors (its disk is not mounted)"),
+                                      ("lacks room", "room", "the box had 9 GiB of memory available")):
+            said = lc.parse_preflight([f"preflight: qwen38-embed.service {verdict}: {reason}"])
+            self.assertEqual(said, {"verdict": verdict, "reason": reason})
+            self.assertEqual(lc.preflight_flags({"state": "failed"}, unit_sub="failed", preflight=said), {"state": "failed", flag: reason})
+            self.assertEqual(lc.preflight_flags({"state": "starting"}, unit_sub="start", preflight=said), {"state": "starting"})
+        for said in (self.W, {"verdict": "starts", "reason": "x"}):
+            self.assertEqual(lc.preflight_flags({"state": "failed"}, unit_sub="failed", preflight=said), {"state": "failed"})
 
     def test_cannot_only_on_a_failed_unit_and_never_as_memory_held(self):
         c = {"verdict": "cannot start", "reason": "the GPU's addressing mode is None"}

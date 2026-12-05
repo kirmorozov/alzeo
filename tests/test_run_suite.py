@@ -41,6 +41,11 @@ FILES = {
     "dashboard/tests/test_cockpit_side.py": "import unittest\n\nclass T(unittest.TestCase):\n    def TEST_a(self):\n"
                                             "        pass\n" + MAIN,
     # says where it is on stderr, as unittest does, then hangs
+    # tests shared by two lanes' files, as vector_lanes.py's: a class of a module of tests/ that is no test file
+    "tests/shared_tests.py": "class Shared:\n    def TEST_x(self):\n        pass\n\n    def TEST_y(self):\n        pass\n\n\n"
+                             "class More(Shared):\n    def TEST_z(self):\n        pass\n",
+    "tests/test_builds_on_shared.py": "import unittest\nimport shared_tests\n\nclass T(shared_tests.More, unittest.TestCase):\n"
+                                      "    def TEST_own(self):\n        pass\n" + MAIN,
     "tests/test_hangs.py": "import sys, time, unittest\n\nclass T(unittest.TestCase):\n    def TEST_a(self):\n"
                            "        sys.stderr.write('hung in TEST_a\\n'); sys.stderr.flush(); time.sleep(60)\n" + MAIN,
 }
@@ -75,6 +80,11 @@ class OnPlantedDefects(unittest.TestCase):
 
     def test_a_clean_file_has_no_problem(self):
         v = self.verdict("tests/test_ok.py")
+        self.assertEqual((v["rc"], v["problems"]), (0, []))
+
+    def test_a_file_built_on_shared_tests_declares_them_too(self):
+        # its own test, and the three of the shared classes it inherits: counted on its text alone it read as running 4 of its 1
+        v = self.verdict("tests/test_builds_on_shared.py")
         self.assertEqual((v["rc"], v["problems"]), (0, []))
 
     def test_a_failing_test_is_named_with_its_output(self):
@@ -119,7 +129,7 @@ class OnPlantedDefects(unittest.TestCase):
         together, alone = rs.plan(rs.files(self.repo), repo=self.repo, first=[])
         self.assertEqual(alone, ["tests/test_takes_a_port.py"])
         self.assertNotIn("tests/test_takes_a_port.py", together)
-        self.assertEqual(len(together) + len(alone), len(FILES))
+        self.assertEqual(len(together) + len(alone), len([f for f in FILES if pathlib.Path(f).name.startswith("test_")]))
 
     def test_a_longest_file_that_is_gone_stops_the_run(self):
         with self.assertRaisesRegex(SystemExit, "named as the longest, are gone"):

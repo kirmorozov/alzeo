@@ -95,8 +95,12 @@ class TheImageRoutes(unittest.TestCase):
         self.assertEqual([editing for editing, _ in self.calls], [False, True])
 
     def test_the_raised_cap_is_theirs_alone(self):
-        for path in ("/api/action", "/api/systemone", "/api/csrf", "/nowhere"):
+        for path in ("/api/action", "/api/csrf", "/nowhere"):
             self.assertEqual(self.declared_only(path, 70_000), 413, path)
+        # System One's 48,000 characters in any script, and no more (2026-11-30)
+        self.assertEqual(self.declared_only("/api/systemone", 70_000), 401)
+        self.assertEqual(self.declared_only("/api/systemone", self.cp.SYSTEMONE_MAX_POST + 1), 413)
+        self.assertLess(self.cp.SYSTEMONE_MAX_POST, self.cp.VIDEO_MAX_POST)
         for path in ROUTES:
             self.assertEqual(self.declared_only(path, 70_000), 401, path)
             self.assertEqual(self.declared_only(path, self.cp.IMAGE_MAX_POST + 1), 413, path)

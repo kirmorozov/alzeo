@@ -59,7 +59,7 @@ if [ "$CHOICE" = "--max-out" ]; then
       [ "$_o" -gt "$MAXOUT" ] && MAXOUT="$_o"
     done
   done
-  for _c in stock uncensored fp8 uncensored-fp8; do
+  for _c in stock uncensored fp8 uncensored-fp8 arete daisyrose; do
     for _t in native 1m; do
       _o="$("$0" "$_c" "$_t" | awk '{print $2}')"
       [ -n "$_o" ] || { printf 'oc-limits: --max-out could not read %s %s\n' "$_c" "$_t" >&2; exit 2; }
@@ -193,7 +193,7 @@ case "$CHOICE" in
     esac
     LABEL="local"
     ;;
-  stock|uncensored|fp8|uncensored-fp8|custom)
+  stock|uncensored|fp8|uncensored-fp8|arete|daisyrose|custom)
     # custom: a --model-path this table does not know, kept from the installed 27B unit
     # (install.sh). It had no row, so every update of such a box died at step 7 (found in
     # review, 2026-09-24). Its weights are of no known format, so in 1m it gets the pair of
@@ -295,6 +295,89 @@ case "$CHOICE" in
     # 2026-10-21):
     #     990,000 - 20,000 + 43,863 + 32,000 = 1,045,863  <=  1,048,576
     CTX=990000; OUT=32000; LABEL="local, 1M"
+    ;;
+  flash-unsloth|flash-unsloth-iq3)
+    # Its window, one request's (native | 1m, FLASH_UNSLOTH_CONTEXT of install-flash-unsloth.sh), or, with --from, its
+    # unit's: lanes.sh's llamacpp_window, the -c of its engine, which holds a window for each of its requests (or the one
+    # they share with -kvu, which its installer refuses: a unit edited by hand), past 262,144 by YaRN alone. llama.cpp
+    # refuses a prompt past a request's window, so the window decides the pair, and each mode's pair fits every window
+    # from its own up: a window under 1,048,576 gets the native pair. Its two targets, UD-Q4_K_XL and UD-IQ3_XXS, give
+    # each request the same windows (v1.49): they differ in how many requests they serve at once, not in a request's.
+    MODE="$SELECTOR"
+    if [ -z "$MODE" ]; then
+      WINDOW=""
+      if [ -n "$INVOCATION" ] && [ -f "$INVOCATION" ]; then
+        # shellcheck source=lanes.sh
+        . "$(dirname "${BASH_SOURCE[0]}")/lanes.sh"
+        WINDOW="$(llamacpp_window "$INVOCATION")"
+      fi
+      if [ "${WINDOW:-0}" -ge 1048576 ] 2>/dev/null; then MODE=1m; else MODE=native; fi
+    fi
+    case "$MODE" in
+      # The model's own window, 262,144 tokens (the context the GGUF says it was trained for), for each of its requests,
+      # two on UD-Q4_K_XL (decision 1318, 2026-11-12), four on UD-IQ3_XXS (decision 1366): the flash lane's rule and
+      # numbers (the same model, the same tokenizer, the proxy's same ceiling):
+      #     205,000 - 20,000 + 43,863 + 32,000 = 260,863  <=  262,144
+      native) CTX=205000; OUT=32000; LABEL="local, 262K" ;;
+      # FLASH_UNSLOTH_CONTEXT=1m: one request at a time with a window of 1,048,576 tokens (YaRN at four times), the pool
+      # (llama.cpp's memory fit lowers a -c left unset alone, common/fit.cpp), whose prompt the proxy relays up to 92 %,
+      # no flash ceiling there (wide_flash), on either target. The pair keeps the lane's answer budget and is sized by the
+      # FP4-Local lane's rule at its 1M: the cockpit's check (fit_verdict) with a pool 10 % smaller, and the window
+      # holding the prompt at opencode's compaction point, one worst step and the answer:
+      #     830,000 + 32,000 = 862,000  <=  1,048,576 x 0.92 x 0.90 = 868,220
+      #     830,000 - 20,000 + 43,863 + 32,000 = 885,863  <=  1,048,576
+      1m) CTX=830000; OUT=32000; LABEL="local, 1M" ;;
+      *) printf 'oc-limits: unknown context mode "%s"\n' "$MODE" >&2; exit 2 ;;
+    esac
+    ;;
+  lfm25)
+    # The Liquid AI LFM2.5 24B-A2B lane serves the model's window, 131,072 tokens (its config's
+    # max_position_embeddings, the unit's --context-length), and SGLang refuses any request whose prompt +
+    # max_tokens passes it. Its KV cache holds 1,667,049 tokens (measured 2026-11-14), the window 12.7 times over,
+    # so the window decides, by the flash lane's rule with the answer the flash lane keeps (32,000), and by
+    # oc-fit-limits.py's, whose margin is the worst agent step less opencode's compaction reserve (43,863 - 20,000),
+    # rounded up to 25,000, so that the two land on one pair:
+    #     74,000 - 20,000 + 43,863 + 32,000 = 129,863  <=  131,072
+    #     74,000 + 25,000 + 32,000 = 131,000  <=  131,072
+    CTX=74000; OUT=32000; LABEL="local, 131K"
+    ;;
+  lfm3)
+    # The Liquid AI LFM3 lane serves the model's window, 262,144 tokens (its config's max_position_embeddings, the
+    # unit's --max-model-len), and vLLM refuses any request whose prompt + max_tokens passes it. Its KV cache held
+    # 5,239,455 tokens with no memory share (measured 2026-11-16), the window twenty times over; its share of 0.75 keeps
+    # several windows' worth, so the window decides, by the flash lane's rule and numbers (the same window), which
+    # oc-fit-limits.py's margin keeps too (the worst agent step less opencode's compaction reserve, rounded up):
+    #     205,000 - 20,000 + 43,863 + 32,000 = 260,863  <=  262,144
+    #     205,000 + 25,000 + 32,000 = 262,000  <=  262,144
+    CTX=205000; OUT=32000; LABEL="local, 262K"
+    ;;
+  inkling)
+    # The Inkling 2 Mini lane serves the model's window, 1,048,576 tokens (its config's model_max_length, the unit's
+    # --context-length), and its KV cache held 1,196,960 tokens at the least over five starts with the flags of v1.60.0
+    # (2026-12-01), the window 1.14 times over: less the proxy's 8 % and 10 % for a boot that gets less, the pool still decides
+    # (991,082 against
+    # the 1,024,713 the window leaves past one worst step), by the FP4-Local lane's rule at its 1M, the cockpit's check
+    # (fit_verdict) with a pool 10 % smaller than the one measured, the margin oc-fit-limits.py keeps for a boot that
+    # gets less, and the window holding the prompt at opencode's compaction point, one worst step and the answer. The
+    # answer keeps the 32,000 of the other lanes, which oc-fit-limits.py holds as this lane's ceiling whatever its
+    # window (ANSWER_CAPPED): the model's card recommends limits on output tokens (it can loop in its reasoning), and
+    # its longest GSM8K answer at its highest effort was 9,493 tokens (250 questions, 2026-11-23).
+    #     959,000 + 32,000 = 991,000  <=  1,196,960 x 0.92 x 0.90 = 991,082
+    #     959,000 - 20,000 + 43,863 + 32,000 = 1,014,863  <=  1,048,576
+    CTX=959000; OUT=32000; LABEL="local, 1M"
+    ;;
+  qwen4-35b)
+    # The Qwen4 35B-A3B lane serves the model's window, 1,048,576 tokens (its config's max_position_embeddings, which
+    # SGLang takes), and its KV cache held 1,278,336 tokens at the start of the unit's flags on 2026-12-04 (DFlash2, the
+    # model's KV in FP8, a share of 0.72), the window whole. Past a native window the pool decides at the fit (oc-fit-limits.py, the lane
+    # none of ANSWER_CAPPED): the answer a quarter of it up to 200,000 tokens, the room Qwen's card asks for a long one
+    # (262,144 of reasoning and 131,072 of answer where a client can say each), as the 27B lane's 1M pair has it, and the
+    # pair here is that fit on the least pool measured, so a boot's automatic fit finds it whole and never has to raise
+    # its answer, which it would refuse (cockpit.py, autofit_pair). Less the proxy's 8 % and 10 % for a boot that gets
+    # less, and the window holding the prompt at opencode's compaction point, one worst step and the answer:
+    #     823,000 + 200,000 = 1,023,000  <=  1,278,336 x 0.92 x 0.90 = 1,058,462
+    #     823,000 - 20,000 + 43,863 + 200,000 = 1,046,863  <=  1,048,576
+    CTX=823000; OUT=200000; LABEL="local, 1M"
     ;;
   *) printf 'oc-limits: unknown target "%s"\n' "$CHOICE" >&2; exit 2 ;;
 esac

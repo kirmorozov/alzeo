@@ -21,6 +21,7 @@ below says.
 
 Network: the templates come from huggingface.co. Usage: lane-templates-check.py (no argument).
 """
+import hashlib
 import http.client
 import json
 import os
@@ -41,19 +42,49 @@ SHAPES = REPO / "tests" / "fixtures" / "client-shapes.json"
 # runs patch-template.py ("patches": its --patches option, the rest its environment). lane_specs()
 # checks this against the installers themselves.
 # A target, not a lane: the Kolibri lane's two checkpoints each have their pin, and the check read only
-# the NVFP4's while the FP8 is the lane's default (found in review, 2026-10-24).
+# the NVFP4's while the FP8 is the lane's default (found in review, 2026-10-24). The Qwen3.8 Flash-Next
+# FP4-Local lane's line is its default, lean (v1.46.4); its option FLASH_LOCAL_EFFORT=xhigh gives the
+# same template Qwen's xhigh as its default, the one this check rendered until then.
 VLLM_LANES = {
-    "flash-local": ("install-flash-local.sh", "FLASH_LOCAL", {"LEAN_DEFAULT": "0"}),
+    "flash-local": ("install-flash-local.sh", "FLASH_LOCAL", {"LEAN_DEFAULT": "1"}),
     # the lane's second target serves the same checkpoint, so the same template, patched the same
-    "flash-local-dflash2": ("install-flash-local.sh", "FLASH_LOCAL", {"LEAN_DEFAULT": "0"}),
+    "flash-local-dflash2": ("install-flash-local.sh", "FLASH_LOCAL", {"LEAN_DEFAULT": "1"}),
     "ornith-122b": ("install-ornith-122b.sh", "ORNITH_122B", {"patches": "system-reminder,tool-reference"}),
     "kolibri": ("install-kolibri.sh", "KOLIBRI_FP8", None),
     "kolibri-nvfp4": ("install-kolibri.sh", "KOLIBRI_NVFP4", None),
     "nemotron": ("install-nemotron.sh", "NEMOTRON_BOLT", None),
     "nemotron-super": ("install-nemotron-super.sh", "NEMOTRON_SUPER", None),
+    "lfm3": ("install-lfm3.sh", "LFM3", None),
+}
+# How each llama.cpp target's installer serves its template: the one its GGUF carries in its first part
+# (tokenizer.chat_template), patched by patch-template.py --gguf with the installer's TEMPLATE_FIXES and handed to
+# llama-server with --chat-template-file (install-flash-unsloth.sh, v1.48). (installer, pin prefix, the variable that
+# pins the first part as PATH=SHA256:SIZE, the fixes.) A target, not a lane: the Unsloth GGUF lane's two quantizations
+# each carry their template in a first part of their own (v1.49).
+GGUF_LANES = {
+    "flash-unsloth": ("install-flash-unsloth.sh", "FLASH_UNSLOTH", "FLASH_UNSLOTH_PART1", {"LEAN_DEFAULT": "1"}),
+    "flash-unsloth-iq3": ("install-flash-unsloth.sh", "FLASH_UNSLOTH", "FLASH_UNSLOTH_IQ3_PART1", {"LEAN_DEFAULT": "1"}),
+}
+# How each SGLang target of an installer of its own serves its template (install.sh's 27B and flash targets are read
+# from install.sh below): the Liquid AI LFM2.5 24B-A2B and Inkling 2 Mini lanes serve their checkpoint's own, as
+# published. (installer, pin prefix, the fixes as in VLLM_LANES.)
+SGLANG_LANES = {
+    "lfm25": ("install-lfm25.sh", "LFM25", None),
+    "inkling": ("install-inkling.sh", "INKLING", None),
+}
+# How each SGLang target served by its model's own tokenizer code renders a conversation, with no Jinja template: the Qwen4
+# 35B-A3B lane serves Qwen's Qwen4Tokenizer (--trust-remote-code), whose chat encoding is encoding_qwen4.py in its
+# checkpoint at the pinned revision. Its Qwen4ChatEncoder renders the conversation to text with no tokenizer
+# (render_string), and raises where it refuses one. This check runs that file in its own process: only the bytes read whole
+# before they ran, by their sha256 (2026-12-04: the standard library alone, no network, no process, no file written), so
+# a file the Hub served otherwise is refused, not run (code review of v1.62.0). (installer, the pin prefix of the
+# checkpoint, the encoder's file, its sha256.)
+NATIVE_LANES = {
+    "qwen4-35b": ("install-qwen4-35b.sh", "QWEN4_35B", "encoding_qwen4.py",
+                  "87779bb0f88dae1a3be428138ca02ea7d4b827fcd41005f1c24a12eac927fd32"),
 }
 # switch-model.sh's targets that serve no chat template
-NOT_TEXT = {"image", "image-turbo", "video"}
+NOT_TEXT = {"image", "image-turbo", "video", "image-h3", "transcribe"}
 
 
 def pin(text, prefix):
@@ -78,6 +109,9 @@ def fixes_of(installer_text, name="the installer"):
         if "patch-template.py" in line and not line.startswith("vlane_preflight "):
             raise SystemExit(f"{name} runs patch-template.py itself: give it a TEMPLATE_FIXES line, run through vlane_template")
     calls = [c.group(1) for c in (re.search(r"\bvlane_template(?:_if_cached)? (\S.*?)(?:; *\}|$)", line) for line in code) if c]
+    # a llama.cpp lane's llane_template takes its GGUF's first part between the file and the fixes (llamacpp-lane.sh)
+    calls += [re.sub(r'^("\$TEMPLATE") "[^"]*" ', r"\1 ", c.group(1))
+              for c in (re.search(r"\bllane_template (\S.*?)(?:; *\}|$)", line) for line in code) if c]
     if sum(bool(re.match(r"TEMPLATE_FIXES\+?=", line)) for line in code) > 1:
         raise SystemExit(f"{name} sets TEMPLATE_FIXES more than once: this check reads one line")
     m = re.search(r"^TEMPLATE_FIXES=\(([^)]*)\)$", installer_text, re.M)
@@ -108,23 +142,45 @@ def lane_specs(repo_dir=REPO):
     targets = re.findall(r'^\s+([a-z0-9-]+)\)\s+MODEL_REPO="\$([A-Z0-9_]+)_REPO"', install, re.M)
     if not targets:
         raise SystemExit("install.sh no longer maps its targets the way this check reads them")
-    # the five fixes there: install.sh and switch-model.sh run patch-template.py with no --patches and no
-    # environment of their own, or this check would render a template they do not write (code review)
-    for script in ("install.sh", "switch-model.sh"):
+    # the five fixes there: install.sh, and lanes.sh where the switch's and the Load's patcher call now
+    # lives (patch_served_checkpoint), run patch-template.py with no --patches and no environment of
+    # their own, or this check would render a template they do not write (code review)
+    for script, call in (("install.sh", 'python3 "$REPO_DIR/patch-template.py"'),
+                         ("lanes.sh", 'python3 "$(_lanes_dir)/patch-template.py"')):
         calls = [ln.strip() for ln in re.sub(r"\\\n", " ", (repo_dir / script).read_text()).splitlines()
                  if "patch-template.py" in re.sub(r"(^|\s)#.*$", "", ln)]
-        if not calls or any("--patches" in c or not c.startswith('python3 "$REPO_DIR/patch-template.py"') for c in calls):
+        if not calls or any("--patches" in c or not c.startswith(call) for c in calls):
             raise SystemExit(f"{script} runs patch-template.py otherwise than with its five fixes: {calls}")
     specs = [(t, *pin(install, p), {}) for t, p in targets]
-    installers = sorted(f.name for f in repo_dir.glob("install-*.sh") if "vlane_put_unit" in f.read_text())
-    known = sorted({f for f, _, _ in VLLM_LANES.values()})
+    # the installers that put a text lane's unit, by their call of vlane_put_unit: a comment that names it is no call (the
+    # NVIDIA Nemotron Transcribe lane's installer, which puts its unit with unit_put, says why it does not call it)
+    installers = sorted(f.name for f in repo_dir.glob("install-*.sh")
+                        if re.search(r"^[^#\n]*\bvlane_put_unit\b", f.read_text(), re.M))
+    known = sorted({f for f, _, _ in VLLM_LANES.values()} | {f for f, _, _, _ in GGUF_LANES.values()}
+                   | {f for f, _, _ in SGLANG_LANES.values()} | {f for f, _, _, _ in NATIVE_LANES.values()})
     if installers != known:
-        raise SystemExit(f"the vLLM lanes are {installers}, this check knows {known}: add the new lane to VLLM_LANES")
-    for name, (installer, prefix, env) in VLLM_LANES.items():
+        raise SystemExit(f"the lanes with an installer of their own are {installers}, this check knows {known}: add the new "
+                         "lane to VLLM_LANES, GGUF_LANES, SGLANG_LANES or NATIVE_LANES")
+    for name, (installer, prefix, env) in {**VLLM_LANES, **SGLANG_LANES}.items():
         text = (repo_dir / installer).read_text()
         if fixes_of(text, installer) != env:
-            raise SystemExit(f"{installer} serves its template otherwise than VLLM_LANES says for {name}")
+            raise SystemExit(f"{installer} serves its template otherwise than {'VLLM_LANES' if name in VLLM_LANES else 'SGLANG_LANES'}"
+                             f" says for {name}")
         specs.append((name, *pin(text, prefix), env))
+    for name, (installer, prefix, part_var, env) in GGUF_LANES.items():
+        text = (repo_dir / installer).read_text()
+        if fixes_of(text, installer) != env:
+            raise SystemExit(f"{installer} serves its template otherwise than GGUF_LANES says for {name}")
+        part = re.search(rf'^{part_var}="([^"=]+)=[0-9a-f]{{64}}:\d+"', text, re.M)
+        if not part:
+            raise SystemExit(f"{installer} no longer pins {part_var} the way this check reads it")
+        specs.append((name, *pin(text, prefix), {**env, "gguf": part.group(1)}))
+    for name, (installer, prefix, encoder, sha256) in NATIVE_LANES.items():
+        text = (repo_dir / installer).read_text()
+        # its tokenizer's code renders the conversation: a template fix would patch a file the lane does not serve
+        if fixes_of(text, installer) is not None:
+            raise SystemExit(f"{installer} patches a chat template, and {name} serves its tokenizer's own encoding")
+        specs.append((name, *pin(text, prefix), {"native": encoder, "sha256": sha256}))
     switch = re.search(r'^case "\$CHOICE" in ([a-z0-9|-]+)\) ;;', (repo_dir / "switch-model.sh").read_text(), re.M)
     if not switch:
         raise SystemExit("switch-model.sh no longer lists its targets the way this check reads them")
@@ -158,6 +214,26 @@ def server_wait(headers):
 EXTRA_TEMPLATES = "additional_chat_templates"
 
 
+def get_text(url, tries=5, sleep=time.sleep):
+    """The text at this URL, None on a 404; a 429 or a brief 5xx waited out (RETRY), as the server asks."""
+    for attempt in range(tries):
+        wait = 2 ** (attempt + 1)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code not in RETRY or attempt == tries - 1:
+                raise
+            asked = server_wait(e.headers)
+            wait = wait if asked is None else asked
+        except (OSError, http.client.HTTPException):    # a reset, a timeout, a body cut short
+            if attempt == tries - 1:
+                raise
+        sleep(wait)
+
+
 def fetch(repo, rev, tries=5, sleep=time.sleep):
     """(the chat template the engine reads at that revision, the file it comes from), as transformers
     assembles it: chat_template.jinja as the template named default, and the named templates of
@@ -167,22 +243,7 @@ def fetch(repo, rev, tries=5, sleep=time.sleep):
         return get(f"https://huggingface.co/{repo}/resolve/{rev}/{path}")
 
     def get(url):
-        for attempt in range(tries):
-            wait = 2 ** (attempt + 1)
-            try:
-                with urllib.request.urlopen(url, timeout=60) as r:
-                    return r.read().decode("utf-8")
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
-                    return None
-                if e.code not in RETRY or attempt == tries - 1:
-                    raise
-                asked = server_wait(e.headers)
-                wait = wait if asked is None else asked
-            except (OSError, http.client.HTTPException):    # a reset, a timeout, a body cut short
-                if attempt == tries - 1:
-                    raise
-            sleep(wait)
+        return get_text(url, tries, sleep)
     templates = {}
     default = resolve("chat_template.jinja")
     if default is not None:
@@ -241,6 +302,41 @@ def served(repo, rev, fetched, spec):
         return out.read_text()
 
 
+def served_gguf(repo, rev, spec, tries=5, sleep=time.sleep):
+    """A llama.cpp lane's template as its installer serves it: its GGUF's first part fetched (11 MB for the Unsloth GGUF
+    lane's), its header read and patched by patch-template.py --gguf, as llane_template does."""
+    spec = dict(spec)
+    part = spec.pop("gguf")
+    patches = spec.pop("patches", None)
+    url = f"https://huggingface.co/{repo}/resolve/{rev}/{part}"
+    with tempfile.TemporaryDirectory(prefix="lane-gguf-") as d:
+        local = Path(d, "part.gguf")
+        for attempt in range(tries):
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r, open(local, "wb") as f:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code not in RETRY or attempt == tries - 1:
+                    raise
+                asked = server_wait(e.headers)
+                sleep(2 ** (attempt + 1) if asked is None else asked)
+            except (OSError, http.client.HTTPException):
+                if attempt == tries - 1:
+                    raise
+                sleep(2 ** (attempt + 1))
+        out = Path(d, "served.jinja")
+        argv = [sys.executable, str(REPO / "patch-template.py")] + ([f"--patches={patches}"] if patches else [])
+        r = subprocess.run(argv + [f"--gguf={local}", str(out)], capture_output=True, text=True, env={**os.environ, **spec})
+        if r.returncode != 0:
+            raise SystemExit(f"patch-template.py refused {repo}@{rev[:12]} {part}:\n{r.stdout}{r.stderr}")
+        return out.read_text()
+
+
 def environment():
     """A Jinja environment as transformers compiles chat templates with: sandboxed, blocks trimmed,
     loop controls, its {% generation %} tag, raise_exception, tojson and strftime_now."""
@@ -277,7 +373,10 @@ def environment():
 # How each engine hands a template a message's content, read in their sources on 2026-10-24: vLLM at
 # the commits its lanes pin (8244d1c4 for Flash FP4-Local and Ornith, 77154ca6 for the two Nemotron
 # lanes, v0.29.0 for Kolibri), SGLang at v0.5.22 (the 27B) and at the flash lane's nightly 53295c6,
-# whose code for it is the same. Both read the template first. vLLM's _detect_content_format gives
+# whose code for it is the same. The Liquid AI LFM3 lane's nightly 60bd6dd, read on 2026-11-16, hands
+# text as 77154ca6 does, and its detector also follows the messages into a namespace's attribute
+# (namespace(rest=messages)), which the LFM3 template does not do: it gives that template "openai",
+# as the port below does. Both engines read the template first. vLLM's _detect_content_format gives
 # "openai" to one that loops over a message's content, and every content then reaches it as a list of
 # text parts, a string included; any other gets "string", the parts joined by a newline. SGLang's
 # detect_jinja_template_content_format reads it more simply, and leaves a string a string: a list
@@ -428,6 +527,10 @@ def engine_reads(name, template, env):
     """(the engine, True when it takes "openai" content) for this target's template."""
     if name in VLLM_LANES:
         return "vllm", vllm_takes_parts(template, env, macros=name not in VLLM_WITHOUT_MACROS)
+    if name in GGUF_LANES:
+        # llama.cpp parses the client's messages and hands its own JSON of them to its jinja engine: rendered here as
+        # the client sends them, strings and lists of parts both (the loop below), which its conversion keeps or joins
+        return "llamacpp", True
     return "sglang", sglang_takes_parts(template, env)
 
 
@@ -466,6 +569,41 @@ def render(env, template, roles, tools, parts=False, hands=None):
         return f"{type(e).__name__}: {e}"
 
 
+def native_encoder(repo, rev, path, sha256, tries=5, sleep=time.sleep):
+    """The encoder module of a NATIVE_LANES target: its file at the pinned revision, run only as the bytes read whole
+    (their sha256), and loaded on its own (it imports the standard library alone, which the load checks: a module that
+    wanted the lane's tokenizer stack would fail here, not pass for a refusal)."""
+    import importlib.util
+    source = get_text(f"https://huggingface.co/{repo}/resolve/{rev}/{path}", tries, sleep)
+    if source is None:
+        raise SystemExit(f"{repo}@{rev[:12]} has no {path}")
+    got = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if got != sha256:
+        raise SystemExit(f"{repo}@{rev[:12]}'s {path} is not the file read whole before it ran (sha256 {got[:16]}, "
+                         f"{sha256[:16]} pinned): not run")
+    with tempfile.TemporaryDirectory(prefix="lane-enc-") as d:
+        f = Path(d, path)
+        f.write_text(source)
+        spec = importlib.util.spec_from_file_location(f"native_{path[:-3]}_{rev[:12]}", f)
+        mod = importlib.util.module_from_spec(spec)
+        # registered while it runs: its dataclasses read their own module from sys.modules
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def native_render(encoder, roles, tools, parts=False, hands=None):
+    """None when the lane's own encoder renders this conversation, as the engine hands it on, else why it does not: the
+    conversation with the generation prompt, at the encoder's default effort, as SGLang asks it of the tokenizer."""
+    msgs = messages(roles, parts)
+    msgs = hands(msgs) if hands else msgs    # outside the try: a fault of the check is not the encoder's refusal
+    try:
+        encoder.Qwen4ChatEncoder(None).render_string(msgs, tools, add_generation_prompt=True)
+        return None
+    except Exception as e:  # noqa: BLE001: any refusal of the encoder is the finding
+        return f"{type(e).__name__}: {e}"
+
+
 # A template that refuses a system message past the first one, as Ornith's published one did: the
 # renderer must see its refusal, or this check would pass on anything.
 CANARY = ("{%- for m in messages %}{%- if m.role == 'system' and not loop.first %}"
@@ -483,14 +621,36 @@ def main():
                 raise SystemExit("the renderer did not see the canary's refusal: this check would pass on anything")
     failed = renders = 0
     for name, repo, rev, patch in lane_specs():
-        template = served(repo, rev, fetch(repo, rev), patch)
+        if patch and "native" in patch:
+            encoder = native_encoder(repo, rev, patch["native"], patch["sha256"])
+            # a role the encoder does not take must be refused, or this would pass on anything (it takes developer, as a
+            # system turn: its SUPPORTED_ROLES are system, user, assistant and tool)
+            if native_render(encoder, ["narrator", "user"], None) is None:
+                raise SystemExit(f"{name}: its encoder took a message of a role it does not know: this check would pass on anything")
+            print(f"{name}: {repo}@{rev[:12]}, its own encoding ({patch['native']}), sglang, which hands it what the client"
+                  f" sends, or its parts' text joined")
+            for shape in shapes:
+                for tools in (None, TOOLS):
+                    for parts in (False, True):
+                        for hands in (None, lambda m: sglang_hands(m, False)):
+                            renders += 1
+                            why = native_render(encoder, shape["roles"], tools, parts, hands)
+                            if why:
+                                failed += 1
+                                print(f"  REFUSED {shape['client']}{' with tools' if tools else ''}"
+                                      f"{', sent as parts' if parts else ''}: {why}")
+            continue
+        template = (served_gguf(repo, rev, patch) if patch and "gguf" in patch
+                    else served(repo, rev, fetch(repo, rev), patch))
         how = "as published" if patch is None else f"patched ({patch.get('patches', 'all five fixes')})"
         reads = {tools is not None: engine_reads(name, pick(template, tools), env) for tools in (None, TOOLS)}
         engine = reads[False][0]
-        said = {("vllm", True): "lists of parts", ("sglang", True): "what the client sends"}
+        said = {("vllm", True): "lists of parts", ("sglang", True): "what the client sends",
+                ("llamacpp", True): "what the client sends"}
         takes = " and ".join(sorted({said.get(r, "strings") for r in reads.values()}))
         print(f"{name}: {repo}@{rev[:12]}, {how}, {engine}, which hands it {takes}")
-        hands_of = vllm_hands if engine == "vllm" else sglang_hands
+        hands_of = (vllm_hands if engine == "vllm" else (lambda m, _openai: m) if engine == "llamacpp"
+                    else sglang_hands)
         for shape in shapes:
             for tools in (None, TOOLS):
                 openai = reads[tools is not None][1]

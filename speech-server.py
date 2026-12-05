@@ -26,6 +26,7 @@ import io
 import json
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -245,14 +246,35 @@ def make_handler(tts, asr_url, default_voice, asr_name, tts_name="kokoro-82m", a
             pass
 
         def _send(self, code, body, ctype, extra=None):
+            unread = self.command == "POST" and not self._read_whole
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
+            if unread:
+                # what is left of the body would be read as the next request of this connection
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
             log(f"{self.command} {self.path} {code} {len(body)}B {time.time() - self._t0:.2f}s\n")
+            if unread:
+                self._linger()
+
+        def _linger(self, idle_s=2.0, total_s=10.0):
+            """After an answer that leaves a body unread: end our side, then read and drop what its client
+            still sends, for a while. Closed at once, the socket answers it with a reset, and the reset
+            takes the answer back: a client past the cap, still sending, met a broken pipe (2026-11-30)."""
+            self.close_connection = True
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(idle_s)
+                end = time.monotonic() + total_s
+                while time.monotonic() < end and self.connection.recv(65536):
+                    pass
+            except OSError:
+                pass
 
         def _json(self, code, obj):
             self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
@@ -263,14 +285,42 @@ def make_handler(tts, asr_url, default_voice, asr_name, tts_name="kokoro-82m", a
         def _body(self, cap):
             """The body, b"" without one, or None when it is over cap or its length is not a
             length (a negative one would read until the client hangs up)."""
+            if self.headers.get("Transfer-Encoding") is not None:
+                return self._chunks(cap)
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 n = -1
             if n > cap or n < 0:
-                self.close_connection = True
                 return None
+            self._read_whole = True
             return self.rfile.read(n) if n else b""
+
+        def _chunks(self, cap):
+            """A body sent in chunks, whole, or None when it is over cap or framed wrong (with a length
+            beside them, in another coding). It was read as no body at all, "'input' must be a non-empty
+            string" to a client that had sent one, and the connection was lost after (2026-11-30)."""
+            coding = self.headers.get("Transfer-Encoding", "").strip().lower()
+            if coding != "chunked" or self.headers.get("Content-Length") is not None:
+                return None
+            out = bytearray()
+            while True:
+                size = self.rfile.readline(1025).split(b";", 1)[0].strip()
+                if not re.fullmatch(rb"[0-9A-Fa-f]{1,15}", size):
+                    return None
+                n = int(size, 16)
+                if not n:
+                    break
+                if len(out) + n > cap:
+                    return None
+                out += self.rfile.read(n)
+                if self.rfile.read(2) != b"\r\n":
+                    return None
+            for _ in range(100):                # its trailers, up to the empty line
+                if self.rfile.readline(1025) in (b"\r\n", b"\n", b""):
+                    self._read_whole = True
+                    return bytes(out)
+            return None
 
         def do_GET(self):
             self._t0 = time.time()
@@ -296,6 +346,7 @@ def make_handler(tts, asr_url, default_voice, asr_name, tts_name="kokoro-82m", a
 
         def do_POST(self):
             self._t0 = time.time()
+            self._read_whole = False
             path = self.path.split("?", 1)[0]
             if path == "/v1/audio/speech":
                 return self._speech()
@@ -327,7 +378,7 @@ def make_handler(tts, asr_url, default_voice, asr_name, tts_name="kokoro-82m", a
                 mapped = OPENAI_VOICES[voice]
                 voice = mapped if english and mapped and mapped in tts.voices else default_voice
             if voice not in tts.voices:
-                return self._err(400, f"no voice '{voice}': GET /v1/voices lists the {len(tts.voices)} there are")
+                return self._err(400, f"no voice '{voice}': GET /v1/voices lists the {sum(map(len, by_language.values()))} there are")
             try:
                 speed = float(req.get("speed", 1.0))
             except (TypeError, ValueError):

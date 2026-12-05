@@ -95,6 +95,60 @@ def pre_dflash2_render(home, hf):
     text = text.replace(f"  -v {home}/.config/qwen38/vllm-auth:/opt/qwen38-auth:ro \\\n",
                         f"  -v {home}/.config/qwen38/vllm-auth:/opt/qwen38-auth:ro \\\n"
                         f"  --mount type=bind,source={home}/.config/qwen38/flash-local-experts,target=/opt/experts-plugin,readonly \\\n")
+    # the lane list of the unit grew with the lanes upstream added (v1.48 to v1.62: the Unsloth GGUF,
+    # H3-Image, Transcribe, LFM2.5, LFM3, Inkling and Qwen4 lanes), each Conflicts= with this one
+    text = text.replace("qwen38-ornith-122b.service\n",
+                        "qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service "
+                        "qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service "
+                        "qwen38-inkling.service qwen38-qwen4-35b.service\n")
+    # the card's 8 requests became a measured 16 (decision 1695) and the effort note followed the
+    # lean default (v1.46.4), both of them both targets' words now
+    text = text.replace(
+        "# window of 262,144 tokens, MTP drafting 4 tokens, 8 requests at a time, a memory share of 0.8),\n"
+        "# with this box's port and key and the reasoning effort the card's chat template defaults to\n"
+        "# (xhigh), served under a name of its own, and one setting the card does not give, PyTorch's\n"
+        "# allocator (below). docs/flash-local-lane.md says what was measured.",
+        "# window of 262,144 tokens, MTP drafting 4 tokens, 16 requests at a time (the card says 8; 16 measured\n"
+        "# better on the reference box, 2026-12-02, decision 1695), a memory share of 0.8),\n"
+        "# with this box's port and key and the card's chat template patched as the other Qwen lanes' are\n"
+        "# (lean as its default effort, or the card's xhigh: install-flash-local.sh), served under a name of\n"
+        "# its own, and one setting the card does not give, PyTorch's allocator (below).\n"
+        "# docs/flash-local-lane.md says what was measured.")
+    # the retrained MTP head (v1.61): the table's note says what the line names with the cache in place,
+    # the check asks for the head's blob beside the index, and the mount of that blob goes over the
+    # checkpoint's shard it replaces
+    mtp_blob = f"{hf}/hub/{fls.MTP_HUB}/blobs/{fls.MTP_SHA}"
+    text = text.replace(
+        "# file by file (ple-table.py says why); with the cache there, the line names nothing.",
+        "# file by file (ple-table.py says why); with the cache there, the line names the one mount of the\n"
+        "# retrained MTP head, served over the checkpoint's blob it replaces (ple-table.py --replace).")
+    text = text.replace(f'  bash "$$check" {index}  || exit $$?; \\',
+                        f'  bash "$$check" {index} {mtp_blob} || exit $$?; \\')
+    text = text.replace(f"  -v {hf}:/root/.cache/huggingface \\\n",
+                        f"  -v {hf}:/root/.cache/huggingface \\\n"
+                        f"  -v {mtp_blob}:/root/.cache/huggingface/hub/models--{PINS['FLASH_LOCAL_REPO'].replace('/', '--')}"
+                        f"/blobs/{PINS['FLASH_LOCAL_MTP_BLOB']}:ro \\\n")
+    # a stop while the engine loads (v1.48.1): the stop marks itself, ExecStart waits on docker run
+    # where it exec'ed it, and the unit gets its runtime directory
+    text = text.replace("  exec /usr/bin/docker run --rm --name qwen38-flash-local --gpus all \\",
+                        "  /usr/bin/docker run --rm --name qwen38-flash-local --gpus all \\")
+    text = text.replace("    --host 127.0.0.1 --port 30000'",
+                        "    --host 127.0.0.1 --port 30000 \\\n"
+                        "  || { rc=$$?; [ -e \"$$RUNTIME_DIRECTORY/stopping\" ] && exit 143; exit $$rc; }'\n"
+                        "ExecStop=-/bin/bash -c 'touch \"$$RUNTIME_DIRECTORY/stopping\"'")
+    text = text.replace(
+        "# docker stops vLLM with SIGTERM (143) or SIGKILL (137) on a plain stop: a clean stop, not a failure\n",
+        "# docker stops vLLM with SIGTERM (143) or SIGKILL (137) on a plain stop: a clean stop, not a failure.\n"
+        "# A stop while the engine loads: vLLM turns the SIGTERM into KeyboardInterrupt(\"terminated\") until it\n"
+        "# serves and, PID 1 in its container, exits 1, which left the unit failed after a plain stop (the\n"
+        "# reference box, 2026-11-13). The stop marks itself first, in the unit's runtime directory (systemd\n"
+        "# removes it each time the unit stops, a restart of its own included), and ExecStart, which waits\n"
+        "# on docker run where it exec'ed it, exits 143 for a stop it was asked, whatever the engine's code,\n"
+        "# else with docker run's: a crash stays a failure, started again. Not covered: a stop during\n"
+        "# ExecStartPre, before the engine starts (systemd ends the preflight with SIGTERM and runs no ExecStop):\n"
+        "# that one ends failed, as before (independent review of v1.48.1).\n")
+    text = text.replace("SuccessExitStatus=137 143\nRestartSec=15",
+                        "SuccessExitStatus=137 143\nRuntimeDirectory=qwen38-flash-local\nRestartSec=15")
     lines = [ln for ln in text.splitlines() if not re.fullmatch(r"\s*\\", ln)]
     return "\n".join(lines) + "\n"
 
@@ -145,7 +199,7 @@ class Box:
         """The check at the head of the unit's ExecStart, as bash runs it, with its tries of 3 s set.
         What it has to look like is asserted where it runs: this box is no test case."""
         cmd = fls.exec_command(unit)
-        head = cmd[:cmd.index("exec /usr/bin/docker run")].strip()
+        head = cmd[:cmd.index("/usr/bin/docker run")].strip()
         return ["env", f"FLASH_LOCAL_FILES_TRIES={tries}", "bash", "-c", head + " exit 0"]
 
 
@@ -217,6 +271,7 @@ class TheDflash2Target(unittest.TestCase):
         # speculative config
         cmd = fls.exec_command(unit)
         serve = cmd[cmd.index("vllm serve "):]
+        serve = serve[:serve.index(" || {")]  # docker run's stop wrapper, no part of what reaches the engine
         self.assertNotIn('"', serve)
         self.assertNotIn("'", serve)
         self.assertNotIn("{", serve)
@@ -397,7 +452,7 @@ class TheDflash2Target(unittest.TestCase):
                      str(self.box.draft_snap / "model.safetensors"),
                      str(self.box.plugin_marker())):
             self.assertIn(what + " ", check_call, what)
-        head = cmd[:cmd.index("exec /usr/bin/docker run")].strip()
+        head = cmd[:cmd.index("/usr/bin/docker run")].strip()
         script = f"{self.box.home}/.config/qwen38/flash-local-files.sh"
         self.assertTrue(head.startswith(f"check={script}; ") and 'bash "$check" ' in head, head)
         self.assertTrue(head.endswith("|| exit $?;"), head)
@@ -545,6 +600,9 @@ class TheUninstallTakesTheDflash2Half(unittest.TestCase):
         block = text[start:text.index("\n  exit 0\nfi\n", start) + len("\n  exit 0\nfi\n")]
         pins = [ln for ln in text.splitlines()
                 if ln.startswith(("FLASH_LOCAL_REPO=", "FLASH_LOCAL_IMAGE=", "FLASH_LOCAL_DRAFT_REPO=",
+                                  "FLASH_LOCAL_DRAFT_REV=", "FLASH_LOCAL_DRAFT_GB=",
+                                  "FLASH_LOCAL_MTP_REPO=", "FLASH_LOCAL_MTP_REV=", "FLASH_LOCAL_MTP_FILE=",
+                                  "FLASH_LOCAL_MTP_SHA256=", "FLASH_LOCAL_MTP_BLOB=", "FLASH_LOCAL_MTP_GB=",
                                   "VLANE="))]
         script = "\n".join(["set -euo pipefail", "step(){ :; }", f'LANES_UNIT_DIR="{self.sd}"',
                             f'. "{REPO}/lanes.sh"', f'. "{REPO}/vllm-lane.sh"', *pins,

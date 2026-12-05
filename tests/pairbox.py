@@ -8,6 +8,7 @@ tests/test_proxy_pair_one_model.py and tests/test_proxy_pair_one_model_inprocess
 """
 import atexit
 import hashlib
+import hmac
 import http.client
 import http.server
 import importlib.util
@@ -397,9 +398,12 @@ COCKPIT_STATE = {"machine": {"data": {"mem": {"MemTotal": 121 * GIB, "MemAvailab
 
 
 class FakeCockpit(http.server.BaseHTTPRequestHandler):
-    """A cockpit as the proxy meets it: /api/login with a box's key sets a session cookie, /api/state needs it."""
+    """A cockpit as the proxy meets it: /api/login with a box's key sets a session cookie, /api/state needs it, /api/health
+    proves the key it holds, its box's: the one in the home its path names first (each box's proxy asks under its own)."""
     protocol_version = "HTTP/1.1"
     keys = {KEY_1, KEY_2}
+    homes: dict = {}
+    proves = KEY_1                          # with no home in the path; None: another box's, which proves nothing
     logins: list = []
     sessions: set = set()
     states: list = []                       # one per /api/state read
@@ -417,7 +421,15 @@ class FakeCockpit(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
+    def of_a_box(self):
+        box, _, rest = self.path[1:].partition("/")
+        if box not in FakeCockpit.homes:
+            return FakeCockpit.proves
+        self.path = "/" + rest
+        return (FakeCockpit.homes[box] / ".config" / "qwen38" / "api-key").read_text().strip()
+
     def do_POST(self):
+        self.of_a_box()
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         if self.path == "/api/login" and body.get("key") in FakeCockpit.keys:
             tok = f"tok{len(FakeCockpit.logins)}"
@@ -427,6 +439,10 @@ class FakeCockpit(http.server.BaseHTTPRequestHandler):
         self.reply(403, {"error": "bad key"})
 
     def do_GET(self):
+        key = self.of_a_box()
+        if self.path == "/api/health":
+            asked = b"alzeo cockpit " + (self.headers.get("X-Alzeo-Prove") or "").encode()
+            return self.reply(200, {"ok": True, **({"proof": hmac.new(key.encode(), asked, "sha256").hexdigest()} if key else {})})
         if (self.headers.get("Cookie") or "").removeprefix("cockpit=") not in FakeCockpit.sessions:
             return self.reply(401, {"error": "auth"})
         if self.path == "/api/state":
@@ -662,12 +678,17 @@ class PairFixture:
             raise
 
     @classmethod
+    def cockpit_of(cls, home):
+        FakeCockpit.homes[home.name] = home
+        return f"{cls.cockpit_url}/{home.name}"
+
+    @classmethod
     def start_inproc(cls, home, engine):
         cls.saved_env = dict(os.environ)
         os.environ.update({"PAIR_CHECKPOINT": TEST_REV, **cls.ENTRY_ENV, "HOME": str(home), "PROXY_BIND": "127.0.0.1",
                            "PAIR_TTL_S": str(PAIR_TTL),
                            "PAIR_PORT": "0",
-                           "QWEN38_COCKPIT_URL": cls.cockpit_url,
+                           "QWEN38_COCKPIT_URL": cls.cockpit_of(home),
                            "UPSTREAM": f"http://127.0.0.1:{engine.server_address[1]}",
                            "PROMPT_CEILING_TOKENS": "0", "FLASH_PROMPT_CEILING_TOKENS": "0"})
         for k in ("QWEN38_CLIENT_KEYS_FILE", "QWEN38_UPSTREAM_API_KEY", "PROXY_HOLD_UNITS", "QWEN38_PAIR_FILE",
@@ -702,7 +723,7 @@ class PairFixture:
     @classmethod
     def start_proxy(cls, home, engine, label, **extra):
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "PROXY_BIND": "127.0.0.1", "PAIR_PORT": "0",
-               "QWEN38_COCKPIT_URL": cls.cockpit_url, "UPSTREAM": f"http://127.0.0.1:{engine.server_address[1]}",
+               "QWEN38_COCKPIT_URL": cls.cockpit_of(home), "UPSTREAM": f"http://127.0.0.1:{engine.server_address[1]}",
                "PROMPT_CEILING_TOKENS": "0", "FLASH_PROMPT_CEILING_TOKENS": "0", "PAIR_CHECKPOINT": TEST_REV, **extra}
         with open(cls.tmp / f"{label}.journal", "ab") as journal:     # the child keeps its own copy
             proc, port = localports.spawn(lambda port: subprocess.Popen(

@@ -458,14 +458,16 @@ class ProxyOnABoxSwitchedToImages(unittest.TestCase):
     """v6.22: with the image lane serving, the text engine is stopped on purpose and does not
     come back by itself. "Stopped, restarting or still loading (about 9 minutes)" sent a
     client to wait for it; the answer now names the image lane and the way back. systemd is
-    asked through PATH, so a fake systemctl stands in for it here, in both directions."""
+    asked through PATH, so a fake systemctl stands in for it here, in both directions. v6.58: the
+    MiniMax-H3-Image lane, a second image lane, is said the same way, by its own unit. v6.59: so is the NVIDIA
+    Nemotron Transcribe lane, which holds the GPU on a port of its own."""
 
-    def spawn(self, image_active):
+    def spawn(self, image_active, unit="qwen38-image.service"):
         import subprocess, sys, tempfile
         fake = Path(tempfile.mkdtemp(prefix="fake-systemctl-"))
         (fake / "systemctl").write_text(
             "#!/bin/sh\n"
-            f'[ "$*" = "is-active --quiet qwen38-image.service" ] && exit {0 if image_active else 3}\n'
+            f'[ "$*" = "is-active --quiet {unit}" ] && exit {0 if image_active else 3}\n'
             "exit 3\n")
         (fake / "systemctl").chmod(0o755)
         dead = localports.held(self)                 # a port nothing listens on: the engine is gone
@@ -495,6 +497,23 @@ class ProxyOnABoxSwitchedToImages(unittest.TestCase):
         err = json.loads(raw)["error"]
         self.assertEqual(err["type"], "engine_unavailable")
         self.assertIn("serving images right now", err["message"])
+        self.assertIn("switch back to a text lane", err["message"])
+        self.assertNotIn("about 9 on a DGX Spark", err["message"])
+
+    def test_the_minimax_h3_image_lane_is_named_the_same_way(self):
+        status, raw = self.ask(self.spawn(image_active=True, unit="qwen38-image-h3.service"))
+        self.assertEqual(status, 503)
+        msg = json.loads(raw)["error"]["message"]
+        self.assertIn("serving images right now (qwen38-image-h3.service)", msg)
+        self.assertIn("switch back to a text lane", msg)
+        self.assertNotIn("about 9 on a DGX Spark", msg)
+
+    def test_the_nvidia_nemotron_transcribe_lane_is_named_with_the_way_back(self):
+        status, raw = self.ask(self.spawn(image_active=True, unit="qwen38-transcribe.service"))
+        self.assertEqual(status, 503)
+        err = json.loads(raw)["error"]
+        self.assertEqual(err["type"], "engine_unavailable")
+        self.assertIn("transcribing speech right now (qwen38-transcribe.service)", err["message"])
         self.assertIn("switch back to a text lane", err["message"])
         self.assertNotIn("about 9 on a DGX Spark", err["message"])
 
@@ -1106,7 +1125,9 @@ class TheProxyAgreesWithItselfAboutItsVersion(unittest.TestCase):
 
     def versions(self):
         import re
-        doc = re.search(r"in front of SGLang(?: or vLLM)? \(v(\d+\.\d+)\)", self.src)
+        # the engines it stands in front of, as the docstring names them: SGLang, then vLLM (v6.37), then llama.cpp
+        # (v6.55, the Unsloth GGUF lane)
+        doc = re.search(r"in front of SGLang(?: or vLLM|, vLLM or llama\.cpp)? \(v(\d+\.\d+)\)", self.src)
         # "on {BIND}:{port}" since v6.21, "on :{port}" before it: the version is what this
         # asserts, not the shape of the line it sits in.
         banner = re.search(r"log\(f\"v(\d+\.\d+) on ", self.src)

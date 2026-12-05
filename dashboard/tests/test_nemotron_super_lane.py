@@ -222,7 +222,7 @@ class WhatItDoesNotHave(Base):
         self.assertTrue(out["skipped"])
         self.assertIn("the Nemotron 3.5 Super VL lane is checked by vLLM's own /health", out["why"])
 
-    def test_flush_abort_and_fit_are_refused_by_the_server_with_why(self):
+    def test_flush_and_fit_are_refused_by_the_server_with_why_and_abort_all_is_not(self):
         def act(name):
             assert self.ck.JOB_LOCK.acquire(blocking=False)
             try:
@@ -234,6 +234,7 @@ class WhatItDoesNotHave(Base):
             out = {name: act(name) for name in ("flush_cache", "abort_all", "fit_opencode")}
         finally:
             self.serving(None)
+        self.assertNotEqual(out.pop("abort_all")[1].get("error"), "blocked")      # through the proxy
         for name in out:
             code, body = out[name]
             self.assertEqual((code, body.get("error")), (409, "blocked"), name)

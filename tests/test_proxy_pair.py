@@ -2658,7 +2658,36 @@ class ThePairsPieces(unittest.TestCase):
         self.assertTrue(gone["cockpit"], gone)
         self.assertEqual(len(FakeCockpit.logins), 2)
 
-    def test_the_cockpit_is_found_where_its_unit_binds_it(self):
+    def test_its_key_goes_to_its_own_cockpit_alone(self):
+        """On the loopback: where an ssh tunnel to the other box's cockpit may hold the port, which got this box's key and
+        counted it as a failed login (review of v1.60.0)."""
+        srv = Engine(("127.0.0.1", 0), FakeCockpit)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        saved, url = self.mod.UPSTREAM_API_KEY, os.environ.get("QWEN38_COCKPIT_URL")
+
+        def back():
+            self.mod.UPSTREAM_API_KEY, FakeCockpit.proves, self.mod._COCKPIT["cookie"] = saved, KEY_1, None
+            os.environ.pop("QWEN38_COCKPIT_URL", None)
+            if url is not None:
+                os.environ["QWEN38_COCKPIT_URL"] = url
+        self.addCleanup(back)
+        self.mod.UPSTREAM_API_KEY = KEY_1
+        os.environ["QWEN38_COCKPIT_URL"] = f"http://127.0.0.1:{srv.server_address[1]}"
+        for other in (KEY_2, None):
+            FakeCockpit.proves, self.mod._COCKPIT["cookie"] = other, None
+            FakeCockpit.logins.clear()
+            with self.assertRaisesRegex(OSError, "does not prove it is this box's cockpit"):
+                self.mod._cockpit_get("/api/state")
+            self.assertEqual(FakeCockpit.logins, [], "this box's key went to what holds the port")
+        FakeCockpit.proves = KEY_1
+        self.mod._cockpit_get("/api/state")
+        self.assertEqual(FakeCockpit.logins, [KEY_1])
+
+    def test_the_cockpit_is_found_on_the_boxs_own_loopback_at_its_units_port(self):
+        # whatever address it was given besides: since v1.59.1 it answers there too. Asked at the tailnet address its unit
+        # names, it was not found while Tailscale was down, and the pair's tile said nothing (2026-12-01)
         unit = self.tmp / "dashboard.service"
         saved, url = self.mod.COCKPIT_UNIT_FILE, os.environ.pop("QWEN38_COCKPIT_URL", None)
         def back():
@@ -2669,8 +2698,8 @@ class ThePairsPieces(unittest.TestCase):
         self.mod.COCKPIT_UNIT_FILE = str(unit)
         for text, base in (("", "http://127.0.0.1:30090"),
                            ("Environment=COCKPIT_BIND=0.0.0.0\nEnvironment=COCKPIT_PORT=30091\n", "http://127.0.0.1:30091"),
-                           ("Environment=COCKPIT_BIND=192.0.2.10\n", "http://192.0.2.10:30090"),   # RFC 5737
-                           ('Environment="COCKPIT_BIND=fd7a::1"\n', "http://[fd7a::1]:30090")):
+                           ("Environment=COCKPIT_BIND=192.0.2.10\n", "http://127.0.0.1:30090"),   # RFC 5737
+                           ('Environment="COCKPIT_BIND=fd7a::1"\nEnvironment="COCKPIT_PORT=30190"\n', "http://127.0.0.1:30190")):
             with self.subTest(unit=text):
                 unit.write_text(text)
                 self.assertEqual(self.mod._cockpit_base(), base)
@@ -3667,7 +3696,17 @@ class TheLaneNamesAreThoseTheUnitsServe(unittest.TestCase):
         names = set(re.findall(r'"([^"]+)"', block))
         served = set()
         for t in REPO.glob("*.template"):
-            served |= set(re.findall(r"--served-model-name[ =]([A-Za-z0-9._/-]+)", t.read_text()))
+            # llama-server's --alias, the name of a llama.cpp lane (v1.48)
+            served |= set(re.findall(r"--(?:served-model-name|alias)[ =]([A-Za-z0-9._/-]+)", t.read_text()))
+        # the embed lane's name is not one of the pair's: /v1/embeddings is no pair route, and a
+        # request for it never leaves the box it reached (decision 966, any other name stays here)
+        served -= {"pplx-embed-v1-0.6b"}
+        # nor is the ocr lane's: /v1/ocr is no pair route either (PAIR_ROUTES), so a request for it
+        # never leaves the box it reached. Its unit says its name as a placeholder, install-ocr.sh
+        # fills it with OCR_SERVED.
+        ocr_served = re.search(r'^OCR_SERVED="([^"]+)"', (REPO / "install-ocr.sh").read_text(), re.M).group(1)
+        served = {ocr_served if s == "__OCR_SERVED__" else s for s in served}
+        served -= {ocr_served}
         self.assertEqual(names, served, "a lane's served name and the pair's list of lane names agree")
 
 

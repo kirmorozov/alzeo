@@ -114,6 +114,19 @@ class TheSpeechLane(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in lane.iterdir()), ["models"])
         self.assertIn(f"rm -rf '{lane}/models'", out)
 
+    def test_the_embeddings_lanes_code_goes_where_the_config_stays(self):
+        """Their code is this repo's, copied into a folder named by its content (install-embeddings.sh, install-clipstral.sh):
+        the Clipstral lane's went with the units, the embeddings lane's stayed (found in the review of v1.61.0, 2026-12-02)."""
+        box = Box(units=("qwen38-embed.service", "qwen38-clipstral.service"))
+        for lane in ("embed", "clipstral"):
+            (box.home / f".config/qwen38/{lane}/0123456789ab").mkdir(parents=True)
+            (box.home / f".config/qwen38/{lane}/0123456789ab/vectors_server.py").write_text("#")
+        rc, out, _ = box.run()                      # no --yes, and no answer: the config stays
+        self.assertEqual(rc, 0, out)
+        self.assertTrue((box.home / ".config/qwen38/api-key").exists(), out)
+        for lane in ("embed", "clipstral"):
+            self.assertFalse((box.home / f".config/qwen38/{lane}").exists(), f"{lane}: {out[-600:]}")
+
     def test_refused_sudo_leaves_the_speech_lane_whole(self):
         box, lane = self.box(sudo_ok=False)
         rc, out, _ = box.run("--yes")
@@ -127,6 +140,28 @@ class TheSpeechLane(unittest.TestCase):
         self.assertIn(f"unit      {box.etc}/qwen38-speech.service", out)
         self.assertIn(f"runtime   {lane} (speech lane", out)
         self.assertIn(f"weights   {lane}/models", out)
+
+
+class WhereOneItemIsDeleted(unittest.TestCase):
+    """Library, in the cockpit, deletes one model, image, runtime or cache since v1.51.0, and nothing here said so:
+    "uninstall.sh gives me a list, but there is no option to uninstall a single image" (discussion 78, 2026-11-30)."""
+
+    def test_the_list_names_library_where_the_cockpit_is_installed(self):
+        rc, out, calls = Box(units=("qwen38-sglang.service", "qwen38-dashboard.service")).run("--list")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("To delete one item and keep the rest: Library, in the cockpit", out)
+        self.assertLess(out.index("Inventory only: nothing was changed."), out.index("Library, in the cockpit"))
+        self.assertNotIn("sudo", calls)
+
+    def test_a_box_without_the_cockpit_is_not_sent_to_it(self):
+        rc, out, _ = Box(units=("qwen38-sglang.service",)).run("--list")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Library", out)
+
+    def test_a_removal_takes_the_cockpit_with_it_and_names_no_view_of_it(self):
+        rc, out, _ = Box(units=("qwen38-sglang.service", "qwen38-dashboard.service")).run("--yes")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("Library", out)
 
 
 class EveryCacheTheLanesUse(unittest.TestCase):

@@ -90,15 +90,15 @@ jobs:
           py=$(git ls-files '*.py' ':!flash-sglang/')
           [ "$(echo "$py" | wc -l)" -ge 100 ] || { echo "found only: $py"; exit 1; }
           ruff check --select F,E9 $py
-          python3 -m py_compile patch-template.py patch-yarn.py keepalive-proxy.py engine-inputs.py oc-merge-limits.py oc-point-default.py oc-fit-limits.py bench-agent.py conc-check.py build-token-map.py tools-check.py systemone-check.py bench-systemone.py evals/mmlu.py evals/humaneval.py flash-sglang/qwen4_exp.py flash-sglang/qwen_sparse_attn_backend.py flash-sglang/sm121_varlen.py dashboard/cockpit.py dashboard/lifecycle.py dashboard/recipes.py dashboard/registry.py dashboard/agent_relay.py
+          python3 -m py_compile patch-template.py patch-yarn.py patch-kv.py keepalive-proxy.py engine-inputs.py oc-merge-limits.py oc-point-default.py oc-fit-limits.py bench-agent.py conc-check.py build-token-map.py tools-check.py systemone-check.py bench-systemone.py evals/mmlu.py evals/humaneval.py flash-sglang/qwen4_exp.py flash-sglang/qwen_sparse_attn_backend.py flash-sglang/sm121_varlen.py dashboard/cockpit.py dashboard/lifecycle.py dashboard/recipes.py dashboard/registry.py dashboard/agent_relay.py oc-permissions.py
 
       - name: Pin contracts (every consumer's own block runs against install.sh)
         run: |
           scratch="${TMPDIR:-/tmp}"   # ci-local.sh gives each step its own; a runner has none
-          n=$(grep -cE '^(IMAGE|STOCK_REPO|STOCK_REV|UNC_REPO|UNC_REV|FP8_REPO|FP8_REV|UNCFP8_REPO|UNCFP8_REV|MODEL_CHOICE|CONTEXT_MODE|DRAFT2_REPO|DRAFT2_REV|DRAFT2_QUANT|DRAFT2_TOKENS|SERVE_IMAGE|PORT|HF_CACHE|CONFIG_DIR)=' install.sh)
-          [ "$n" -eq 19 ] || { echo "run.sh pin contract broken: $n != 19"; exit 1; }
-          n=$(grep -cE '^(IMAGE|STOCK_REPO|STOCK_REV|UNC_REPO|UNC_REV|FP8_REPO|FP8_REV|UNCFP8_REPO|UNCFP8_REV|FLASH_REPO|FLASH_REV|FLASH_IMAGE|FLASH_SERVE_IMAGE|MODEL_CHOICE|HF_CACHE|CONFIG_DIR)=' install.sh)
-          [ "$n" -eq 16 ] || { echo "switch-model.sh pin contract broken: $n != 16"; exit 1; }
+          n=$(grep -cE '^(IMAGE|STOCK_REPO|STOCK_REV|UNC_REPO|UNC_REV|FP8_REPO|FP8_REV|UNCFP8_REPO|UNCFP8_REV|ARETE_REPO|ARETE_REV|DAISYROSE_REPO|DAISYROSE_REV|MODEL_CHOICE|CONTEXT_MODE|DRAFT2_REPO|DRAFT2_REV|DRAFT2_QUANT|DRAFT2_TOKENS|SERVE_IMAGE|PORT|HF_CACHE|CONFIG_DIR)=' install.sh)
+          [ "$n" -eq 23 ] || { echo "run.sh pin contract broken: $n != 23"; exit 1; }
+          n=$(grep -cE '^(IMAGE|STOCK_REPO|STOCK_REV|UNC_REPO|UNC_REV|FP8_REPO|FP8_REV|UNCFP8_REPO|UNCFP8_REV|ARETE_REPO|ARETE_REV|DAISYROSE_REPO|DAISYROSE_REV|FLASH_REPO|FLASH_REV|FLASH_IMAGE|FLASH_SERVE_IMAGE|MODEL_CHOICE|HF_CACHE|CONFIG_DIR)=' install.sh)
+          [ "$n" -eq 20 ] || { echo "switch-model.sh pin contract broken: $n != 20"; exit 1; }
           # This check must mirror the grep switch-model.sh actually runs, or a
           # renamed pin passes CI and breaks the switch at runtime. It did: the
           # four FP8 names were read by the script and guarded by nothing.
@@ -108,7 +108,7 @@ jobs:
           # arms that consume it.
           SW_PAT="$(grep -E '^PINS=' switch-model.sh)"
           for v in IMAGE STOCK_REPO STOCK_REV UNC_REPO UNC_REV FP8_REPO FP8_REV \
-                   UNCFP8_REPO UNCFP8_REV FLASH_REPO FLASH_REV FLASH_IMAGE \
+                   UNCFP8_REPO UNCFP8_REV ARETE_REPO ARETE_REV DAISYROSE_REPO DAISYROSE_REV FLASH_REPO FLASH_REV FLASH_IMAGE \
                    FLASH_SERVE_IMAGE MODEL_CHOICE HF_CACHE CONFIG_DIR; do
             grep -qE "^$v=" install.sh || { echo "install.sh no longer defines $v"; exit 1; }
             case "|$SW_PAT|" in
@@ -487,25 +487,49 @@ jobs:
           # `nemotron`, the Nemotron lane's (--with-nemotron), `nemotron-super`, the
           # Nemotron Super lane's (--with-nemotron-super), `flash-local` and its second
           # target `flash-local-dflash2`, the Flash FP4-Local lane's two (--with-flash-local),
-          # and `ornith-122b`, the Ornith lane's (--with-ornith-122b), each switched to
-          # like any other, and none a MODEL_CHOICE
-          # (none has a recipe; Kolibri, the Nemotron lanes, Flash FP4-Local and Ornith
-          # serve text, from vLLM, under their own installers). Both sets are asserted, so a
+          # FP4-Local lane's (--with-flash-local), `ornith-122b`, the Ornith lane's
+          # (--with-ornith-122b), and `flash-unsloth` and `flash-unsloth-iq3`, the Qwen3.8
+          # Flash-Next Unsloth GGUF lane's two quantizations (--with-flash-unsloth), and the MiniMax-H3-Image
+          # lane's `image-h3` (--with-image-h3), the NVIDIA Nemotron Transcribe lane's `transcribe`
+          # (--with-transcribe), the Liquid AI LFM2.5 24B-A2B lane's `lfm25` (--with-lfm25), the Liquid AI
+          # LFM3 lane's `lfm3` (--with-lfm3), the Inkling 2 Mini lane's `inkling` (--with-inkling) and the
+          # Qwen4 35B-A3B lane's `qwen4-35b` (--with-qwen4-35b), each switched to like any other, and none a
+          # MODEL_CHOICE (none has a recipe; Kolibri, the Nemotron lanes, Flash FP4-Local and Ornith serve
+          # text from vLLM, the Unsloth GGUF lane from llama.cpp, and the LFM2.5, Inkling and Qwen4 lanes
+          # from SGLang, under their own installers). Both sets are asserted, so a
           # target added to the switcher and forgotten in the cockpit's enum is
           # still caught.
-          FLAG_LANES = ["image", "image-turbo", "video", "kolibri", "kolibri-nvfp4", "nemotron", "nemotron-super",
-                        "flash-local", "flash-local-dflash2", "ornith-122b"]
+          # A third kind since the embeddings lane (v1.60): a target the lanes view can Load
+          # but the Switch never poses, because the lane runs beside every lane rather than
+          # taking the GPU in turn. `embeddings` sits in LANE_TARGETS (the Load button needs
+          # it) and in the prepare action's enum, in neither switch list. The Clipstral lane's and the OvisOCR3
+          # lane's (v1.62, on the GPU with a share of its own) are the same kind.
+          PREPARE_ONLY = ["embeddings", "clipstral", "ocr"]
+          FLAG_LANES = ["image", "image-turbo", "video", "kolibri", "kolibri-nvfp4", "nemotron", "nemotron-super", "flash-local",
+                        "flash-local-dflash2", "ornith-122b", "flash-unsloth", "flash-unsloth-iq3", "image-h3", "transcribe",
+                        "lfm25", "lfm3", "inkling", "qwen4-35b"]
           ref = choices
           switch_ref = sorted(ref + FLAG_LANES)
+          prepare_ref = sorted(switch_ref + PREPARE_ONLY)
           text_lists = {"install.sh MODEL_CHOICE": choices, "recipes BUILTIN_IDS": sorted(builtins)}
-          switch_lists = {"index.html select": sorted(ui), "cockpit switch enum": sorted(enum),
-                          "switch-model.sh guard": guard}
+          got_lists = {"index.html select": sorted(ui), "cockpit switch enum": sorted(enum),
+                       "switch-model.sh guard": guard}
+          switch_lists = {"index.html select": prepare_ref, "cockpit switch enum": switch_ref,
+                          "switch-model.sh guard": switch_ref}
           for name, got in text_lists.items():
               if got != ref:
                   fail(f"{name} is {got}, install.sh says {ref}")
-          for name, got in switch_lists.items():
-              if got != switch_ref:
-                  fail(f"{name} is {got}, the switch targets are {switch_ref}")
+          for name, want in switch_lists.items():
+              if got_lists[name] != want:
+                  fail(f"{name} is {got_lists[name]}, it must be {want}")
+          # the prepare action takes every switch target plus the prepare-only ones: the
+          # cockpit builds that enum from the switch's own, so the line is asserted as
+          # written, concatenation and all
+          want = 'ACTIONS["switch"]["params"]["target"] + [' + ", ".join(f'"{t}"' for t in PREPARE_ONLY) + "]"
+          m = re.search(r'ACTIONS\["prepare"\] = \{.*?"params": \{"target": (.*?)\},', cock, re.S)
+          if not m or m.group(1) != want:
+              fail(f"cockpit prepare enum must be {want}, it is "
+                   f"{m.group(1) if m else 'missing'}")
           for lane in FLAG_LANES:
               if lane in ref:
                   fail(f"{lane} is installed by a flag, not MODEL_CHOICE; install.sh must not list it")
@@ -522,8 +546,8 @@ jobs:
                                      or f"the {word} targets" in body
                                      or f"{word} switchable targets" in body):
                       fail(f"{path} still says {word} targets, there are {n}")
-          print(f"{len(ref)} text targets and {len(FLAG_LANES)} flag lane, five lists agree: "
-                f"{', '.join(switch_ref)}")
+          print(f"{len(ref)} text targets, {len(FLAG_LANES)} flag lanes and {len(PREPARE_ONLY)} "
+                f"prepare-only targets, six lists agree: {', '.join(prepare_ref)}")
           PYEOF
 
       - name: opencode limits, the one table and both callers
@@ -541,6 +565,12 @@ jobs:
           [ "$(l fp8 1m)" = "480000 160000 local, 1M" ] || { echo "fp8 1m limits drifted"; exit 1; }
           [ "$(l uncensored-fp8 1m)" = "480000 160000 local, 1M" ] || { echo "uncensored-fp8 1m drifted"; exit 1; }
           [ "$(l fp8 native)" = "173000 64000 local" ] || { echo "fp8 native drifted"; exit 1; }
+          # Arete's NVFP4 serves the NVFP4 pool (905,941 tokens at 0.76, measured 2026-11-14): the 27B's pair
+          [ "$(l arete 1m)" = "700000 200000 local, 1M" ] || { echo "arete 1m drifted"; exit 1; }
+          [ "$(l arete native)" = "173000 64000 local" ] || { echo "arete native drifted"; exit 1; }
+          # DaisyRose's NVFP4 is RadixArk's own recipe at RadixArk's size (21.95 GB, same pool as stock): the 27B's pair
+          [ "$(l daisyrose 1m)" = "700000 200000 local, 1M" ] || { echo "daisyrose 1m drifted"; exit 1; }
+          [ "$(l daisyrose native)" = "173000 64000 local" ] || { echo "daisyrose native drifted"; exit 1; }
           # Every flash target, every tier: the default tier was never asserted
           # before (the old gate fell through to the throughput arm).
           for t in flash flash-uncensored flash-nvda; do
@@ -560,6 +590,48 @@ jobs:
           [ $(( C + O )) -le "$LOW" ] || { echo "flash-local 1m: $C + $O passes $LOW, its pool less 10 %"; exit 1; }
           [ $(( C - 20000 + 43863 + O )) -le 1048576 ] || { echo "flash-local 1m: past its 1,048,576 window"; exit 1; }
           ! l flash-local nonsense 2>/dev/null || { echo "an unknown flash-local mode must be refused"; exit 1; }
+          # The Qwen3.8 Flash-Next Unsloth GGUF lane, at its native window for each of its two requests and at its 1M
+          # for one request (FLASH_UNSLOTH_CONTEXT=1m, decisions 1316 and 1318, 2026-11-12), by the same rule: a
+          # llama.cpp pool at one request is its window, held whole by its -c, and the pair fits it less 10 %, and the
+          # window the prompt at opencode's compaction point, one agent step and the answer.
+          [ "$(l flash-unsloth)" = "205000 32000 local, 262K" ] || { echo "flash-unsloth's default drifted"; exit 1; }
+          [ "$(l flash-unsloth native)" = "205000 32000 local, 262K" ] || { echo "flash-unsloth native drifted"; exit 1; }
+          [ "$(l flash-unsloth 1m)" = "830000 32000 local, 1M" ] || { echo "flash-unsloth 1m drifted"; exit 1; }
+          read -r C O _ <<<"$(l flash-unsloth 1m)"
+          LOW=$(( 1048576 * 92 / 100 * 90 / 100 ))
+          [ $(( C + O )) -le "$LOW" ] || { echo "flash-unsloth 1m: $C + $O passes $LOW, its pool less 10 %"; exit 1; }
+          [ $(( C - 20000 + 43863 + O )) -le 1048576 ] || { echo "flash-unsloth 1m: past its 1,048,576 window"; exit 1; }
+          ! l flash-unsloth nonsense 2>/dev/null || { echo "an unknown flash-unsloth mode must be refused"; exit 1; }
+          # its second target, UD-IQ3_XXS (v1.49): more requests at once, the same window for each, the same pairs
+          [ "$(l flash-unsloth-iq3)" = "$(l flash-unsloth)" ] || { echo "flash-unsloth-iq3's default drifted"; exit 1; }
+          [ "$(l flash-unsloth-iq3 1m)" = "$(l flash-unsloth 1m)" ] || { echo "flash-unsloth-iq3 1m drifted"; exit 1; }
+          # The Liquid AI LFM2.5 24B-A2B lane, at its one window (131,072 tokens), by the same rule, and the pair
+          # oc-fit-limits.py reaches from a pool far past it (its worst step rounded to 25,000)
+          [ "$(l lfm25)" = "74000 32000 local, 131K" ] || { echo "lfm25 drifted"; exit 1; }
+          read -r C O _ <<<"$(l lfm25)"
+          [ $(( C - 20000 + 43863 + O )) -le 131072 ] || { echo "lfm25: past its 131,072 window"; exit 1; }
+          [ $(( C + 25000 + O )) -le 131072 ] || { echo "lfm25: past its window by oc-fit-limits.py's rule"; exit 1; }
+          # The Liquid AI LFM3 lane, at its one window (262,144 tokens), by the same two rules
+          [ "$(l lfm3)" = "205000 32000 local, 262K" ] || { echo "lfm3 drifted"; exit 1; }
+          read -r C O _ <<<"$(l lfm3)"
+          [ $(( C - 20000 + 43863 + O )) -le 262144 ] || { echo "lfm3: past its 262,144 window"; exit 1; }
+          [ $(( C + 25000 + O )) -le 262144 ] || { echo "lfm3: past its window by oc-fit-limits.py's rule"; exit 1; }
+          # The Inkling 2 Mini lane, at its window of 1,048,576 tokens, which its pool decides (1,196,960 tokens measured at
+          # its share of 0.76): the pair fits that pool less the proxy's 8 % and 10 %, and the window the prompt at
+          # opencode's compaction point, one agent step and the answer
+          [ "$(l inkling)" = "959000 32000 local, 1M" ] || { echo "inkling drifted"; exit 1; }
+          read -r C O _ <<<"$(l inkling)"
+          LOW=$(( 1196960 * 92 / 100 * 90 / 100 ))
+          [ $(( C + O )) -le "$LOW" ] || { echo "inkling: $C + $O passes $LOW, its pool less 10 %"; exit 1; }
+          [ $(( C - 20000 + 43863 + O )) -le 1048576 ] || { echo "inkling: past its 1,048,576 window"; exit 1; }
+          # The Qwen4 35B-A3B lane, at its window of 1,048,576 tokens, its pair the fit of the least pool measured (1,278,336
+          # tokens at the unit's share): the pair fits that pool less the proxy's 8 % and 10 %, and the window the prompt
+          # at opencode's compaction point, one agent step and the answer
+          [ "$(l qwen4-35b)" = "823000 200000 local, 1M" ] || { echo "qwen4-35b drifted"; exit 1; }
+          read -r C O _ <<<"$(l qwen4-35b)"
+          LOW=$(( 1278336 * 92 / 100 * 90 / 100 ))
+          [ $(( C + O )) -le "$LOW" ] || { echo "qwen4-35b: $C + $O passes $LOW, its pool less 10 %"; exit 1; }
+          [ $(( C - 20000 + 43863 + O )) -le 1048576 ] || { echo "qwen4-35b: past its 1,048,576 window"; exit 1; }
           # Nonsense is refused rather than defaulted, or a typo silently serves
           # the wrong budget.
           ! l banana native 2>/dev/null || { echo "an unknown target must be refused"; exit 1; }
@@ -689,7 +761,7 @@ jobs:
               [ "$OUT" -le "$CAP" ] || { echo "$c/$t asks for $OUT, above the ceiling $CAP"; exit 1; }
             done
           done
-          for c in stock uncensored fp8 uncensored-fp8; do
+          for c in stock uncensored fp8 uncensored-fp8 arete daisyrose; do
             for t in native 1m; do
               read -r _ OUT _ <<<"$(l "$c" "$t")"
               [ "$OUT" -le "$CAP" ] || { echo "$c/$t asks for $OUT, above the ceiling $CAP"; exit 1; }
@@ -705,14 +777,17 @@ jobs:
           # silently keeps the previous target's name. The table lives in
           # oc-point-default.py (install.sh and switch-model.sh both call it).
           python3 - <<'PYEOF'
-          import re, pathlib, sys
+          import ast, re, pathlib, sys
           inst = pathlib.Path("install.sh").read_text()
           m = re.search(r'^case "\$MODEL_CHOICE" in\n(.*?)^esac', inst, re.M | re.S)
           arms = re.findall(r'^\s{2}([a-z0-9|-]+)\)', m.group(1), re.M)
           choices = sorted({c for a in arms for c in a.split("|")} - {"*"})
-          helper = pathlib.Path("oc-point-default.py").read_text()
-          # not anchored: the first entry sits on the same line as "LABEL = {"
-          labels = set(re.findall(r'"([a-z0-9-]+)":\s*"Qwen', helper))
+          # the LABEL table itself, read as Python: a label need not start with "Qwen"
+          # (Arete-27B, v1.49.0), and an entry outside it is no label
+          tree = ast.parse(pathlib.Path("oc-point-default.py").read_text())
+          labels = {k for n in tree.body if isinstance(n, ast.Assign)
+                    and any(getattr(t, "id", None) == "LABEL" for t in n.targets)
+                    for k in ast.literal_eval(n.value)}
           missing = [c for c in choices if c not in labels]
           if missing:
               print("oc-point-default.py has no picker label for:", missing); sys.exit(1)
@@ -828,9 +903,13 @@ jobs:
           # 2026-09-10. This lane grew from an experiment into the one in production,
           # so the flag is a gate now, not a habit.
           for f in qwen38-sglang.service.template qwen38-sglang-1m.service.template \
-                   qwen38-flash-launch.sh.template run.sh; do
+                   qwen38-flash-launch.sh.template run.sh qwen38-image-h3.service.template \
+                   qwen38-lfm25.service.template qwen38-inkling.service.template qwen38-qwen4-35b.service.template; do
             grep -q -- '--sleep-on-idle' "$f" || { echo "$f does not park its scheduler when idle"; exit 1; }
           done
+          # The image and video lanes' runtime (v0.5.21) has no such flag: their scheduler-idle-poll
+          # patch is their gate, in the step that checks each patch against its pin. The
+          # MiniMax-H3-Image lane's runtime has it (SGLang main, PR 46007), off by default.
 
       - name: Every serving lane exports its Prometheus metrics
         run: |
@@ -841,7 +920,8 @@ jobs:
           # unnoticed, and its exposure is stated (unauthenticated on a port whose
           # whole surface already assumes a trusted network: SECURITY.md).
           for f in qwen38-sglang.service.template qwen38-sglang-1m.service.template \
-                   qwen38-flash-launch.sh.template run.sh; do
+                   qwen38-flash-launch.sh.template run.sh qwen38-lfm25.service.template \
+                   qwen38-inkling.service.template qwen38-qwen4-35b.service.template; do
             grep -q -- '--enable-metrics' "$f" || { echo "$f exports no metrics"; exit 1; }
           done
 
@@ -871,6 +951,15 @@ jobs:
 
       - name: get.sh guards (git fixture, stubbed installer)
         run: python3 tests/test_get_sh.py
+
+      - name: get.sh channels (stable by default, N-1 updated to N, edge and back)
+        run: |
+          # The one command installs the stable channel now: the latest published release,
+          # not main (decision 1529, 2026-11-19). The fixture is a bare origin with two
+          # tagged releases, a box cloned at N-1, and a curl shim standing in for GitHub's
+          # release API: the update from N-1 to N, the switch to edge and back, and the
+          # fallbacks when the API answers nothing. No step here reaches the network.
+          python3 tests/test_get_sh_channels.py
 
       - name: bench.sh names the lane it measures (fake engine)
         run: python3 tests/test_bench_lane.py
@@ -987,10 +1076,12 @@ jobs:
           script = pathlib.Path("switch-model.sh").read_text()
           alw = pathlib.Path("dashboard/sudoers-cockpit.template").read_text()
           allowed = {m.strip() for m in re.findall(r"NOPASSWD:\s*(.+)$", alw, re.M)}
-          stage = dict(re.findall(r'^(STAGE_UNIT|STAGE_CEIL|IMG_STAGE|KOL_STAGE|NEM_STAGE|NSV_STAGE|FLL_STAGE|ORN_STAGE)="\$CONFIG_DIR/([^"]+)"', script, re.M))
+          stage = dict(re.findall(r'^(STAGE_UNIT|STAGE_CEIL|IMG_STAGE|KOL_STAGE|NEM_STAGE|NSV_STAGE|FLL_STAGE|ORN_STAGE|FLU_STAGE|VID_STAGE|H3_STAGE|TRANSCRIBE_STAGE|LFM25_STAGE|LFM3_STAGE|INKLING_STAGE|QWEN4_35B_STAGE)="\$CONFIG_DIR/([^"]+)"', script, re.M))
           units = {"qwen38-sglang.service", "qwen38-flash.service"}
           engines = units | {"qwen38-image.service", "qwen38-video.service", "qwen38-kolibri.service", "qwen38-nemotron.service",
-                             "qwen38-nemotron-super.service", "qwen38-flash-local.service", "qwen38-ornith-122b.service"}
+                             "qwen38-nemotron-super.service", "qwen38-flash-local.service", "qwen38-ornith-122b.service",
+                             "qwen38-flash-unsloth.service", "qwen38-image-h3.service", "qwen38-transcribe.service",
+                             "qwen38-lfm25.service", "qwen38-lfm3.service", "qwen38-inkling.service", "qwen38-qwen4-35b.service"}
           values = {
               "TEXT_UNIT_NAME": engines, "TARGET_UNIT_NAME": units, "OTHER_UNIT_NAME": engines,
               "IMAGE_UNIT_NAME": {"qwen38-image.service"},
@@ -1000,13 +1091,28 @@ jobs:
               "NEMOTRON_SUPER_UNIT_NAME": {"qwen38-nemotron-super.service"},
               "FLASH_LOCAL_UNIT_NAME": {"qwen38-flash-local.service"},
               "ORNITH_122B_UNIT_NAME": {"qwen38-ornith-122b.service"},
+              "FLASH_UNSLOTH_UNIT_NAME": {"qwen38-flash-unsloth.service"},
+              "IMAGE_H3_UNIT_NAME": {"qwen38-image-h3.service"},
+              "TRANSCRIBE_UNIT_NAME": {"qwen38-transcribe.service"},
+              "LFM25_UNIT_NAME": {"qwen38-lfm25.service"},
+              "LFM3_UNIT_NAME": {"qwen38-lfm3.service"},
+              "INKLING_UNIT_NAME": {"qwen38-inkling.service"},
+              "QWEN4_35B_UNIT_NAME": {"qwen38-qwen4-35b.service"},
               "TARGET_UNIT": {re.search(r'^SGL_UNIT="([^"]+)"', script, re.M).group(1)},
               "IMAGE_UNIT": {re.search(r'^IMAGE_UNIT="([^"]+)"', script, re.M).group(1)},
+              "VIDEO_UNIT": {re.search(r'^VIDEO_UNIT="([^"]+)"', script, re.M).group(1)},
+              "IMAGE_H3_UNIT": {re.search(r'^IMAGE_H3_UNIT="([^"]+)"', script, re.M).group(1)},
               "KOLIBRI_UNIT": {re.search(r'^KOLIBRI_UNIT="([^"]+)"', script, re.M).group(1)},
               "NEMOTRON_UNIT": {re.search(r'^NEMOTRON_UNIT="([^"]+)"', script, re.M).group(1)},
               "NEMOTRON_SUPER_UNIT": {re.search(r'^NEMOTRON_SUPER_UNIT="([^"]+)"', script, re.M).group(1)},
               "FLASH_LOCAL_UNIT": {re.search(r'^FLASH_LOCAL_UNIT="([^"]+)"', script, re.M).group(1)},
               "ORNITH_122B_UNIT": {re.search(r'^ORNITH_122B_UNIT="([^"]+)"', script, re.M).group(1)},
+              "FLASH_UNSLOTH_UNIT": {re.search(r'^FLASH_UNSLOTH_UNIT="([^"]+)"', script, re.M).group(1)},
+              "TRANSCRIBE_UNIT": {re.search(r'^TRANSCRIBE_UNIT="([^"]+)"', script, re.M).group(1)},
+              "LFM25_UNIT": {re.search(r'^LFM25_UNIT="([^"]+)"', script, re.M).group(1)},
+              "LFM3_UNIT": {re.search(r'^LFM3_UNIT="([^"]+)"', script, re.M).group(1)},
+              "INKLING_UNIT": {re.search(r'^INKLING_UNIT="([^"]+)"', script, re.M).group(1)},
+              "QWEN4_35B_UNIT": {re.search(r'^QWEN4_35B_UNIT="([^"]+)"', script, re.M).group(1)},
               "STAGE_UNIT": {"__HOME__/.config/qwen38/" + stage["STAGE_UNIT"]},
               "STAGE_CEIL": {"__HOME__/.config/qwen38/" + stage["STAGE_CEIL"]},
               "IMG_STAGE": {"__HOME__/.config/qwen38/" + stage["IMG_STAGE"]},
@@ -1015,6 +1121,14 @@ jobs:
               "NSV_STAGE": {"__HOME__/.config/qwen38/" + stage["NSV_STAGE"]},
               "FLL_STAGE": {"__HOME__/.config/qwen38/" + stage["FLL_STAGE"]},
               "ORN_STAGE": {"__HOME__/.config/qwen38/" + stage["ORN_STAGE"]},
+              "FLU_STAGE": {"__HOME__/.config/qwen38/" + stage["FLU_STAGE"]},
+              "VID_STAGE": {"__HOME__/.config/qwen38/" + stage["VID_STAGE"]},
+              "H3_STAGE": {"__HOME__/.config/qwen38/" + stage["H3_STAGE"]},
+              "TRANSCRIBE_STAGE": {"__HOME__/.config/qwen38/" + stage["TRANSCRIBE_STAGE"]},
+              "LFM25_STAGE": {"__HOME__/.config/qwen38/" + stage["LFM25_STAGE"]},
+              "LFM3_STAGE": {"__HOME__/.config/qwen38/" + stage["LFM3_STAGE"]},
+              "INKLING_STAGE": {"__HOME__/.config/qwen38/" + stage["INKLING_STAGE"]},
+              "QWEN4_35B_STAGE": {"__HOME__/.config/qwen38/" + stage["QWEN4_35B_STAGE"]},
           }
           seen, bad = 0, []
           for raw in script.splitlines():
@@ -1056,14 +1170,17 @@ jobs:
           # privileged argv there must appear here character for character, and
           # no line may hide a wildcard (a glob on install sources once allowed
           # any file; a glob on sed arguments is still root, its w command
-          # writes any file, so the ceiling edit is a drop-in now).
+          # writes any file, so the ceiling edit is a drop-in now). sudoers
+          # globs with ? and [...] as with *, and since sudo 1.9.10 reads an
+          # argument from ^ to $ as a regular expression (^.+$ allows any):
+          # a line with any of the four fails.
           python3 - <<'PY'
           import pathlib, re, sys
           alw = pathlib.Path("dashboard/sudoers-cockpit.template").read_text()
           bad = [ln for ln in alw.splitlines()
-                 if ln.strip().startswith("__USER__") and "*" in ln]
+                 if ln.strip().startswith("__USER__") and any(c in ln for c in "*?[^")]
           if bad:
-              print("wildcard in sudoers allowlist:")
+              print("wildcard or regular expression in sudoers allowlist:")
               print("\n".join("  " + b for b in bad)); sys.exit(1)
           sw = pathlib.Path("switch-model.sh").read_text()
           for var, tail in (("STAGE_UNIT", "qwen38-sglang.service.switch-stage"),
@@ -1132,7 +1249,7 @@ jobs:
                       return line[len(pre):-2]
               return None
 
-          for var in ("STOCK_REPO", "UNC_REPO", "FP8_REPO", "UNCFP8_REPO",
+          for var in ("STOCK_REPO", "UNC_REPO", "FP8_REPO", "UNCFP8_REPO", "ARETE_REPO", "DAISYROSE_REPO",
                       "FLASH_REPO", "FLASH_NVDA_REPO", "FLASH_UNC_REPO", "DRAFT2_REPO"):
               val = pin_repo(var)
               if not val or val not in un:
@@ -1150,6 +1267,38 @@ jobs:
           m = re.search(r'^IMAGE_TURBO_PIN="([^"]+)"', pathlib.Path("install-image.sh").read_text(), re.M)
           if not m or m.group(1) not in un.split('HF_REPOS="', 1)[-1].split('"', 1)[0].split():
               bad.append("install-image.sh IMAGE_TURBO_PIN")
+          # and the MiniMax-H3-Image lane's (its text encoder is MiniMax-H3's, the video lane's, above)
+          m = re.search(r'^IMAGE_H3_MODEL_PIN="([^"]+)"', pathlib.Path("install-image-h3.sh").read_text(), re.M)
+          if not m or m.group(1) not in un.split('HF_REPOS="', 1)[-1].split('"', 1)[0].split():
+              bad.append("install-image-h3.sh IMAGE_H3_MODEL_PIN")
+          # and the Liquid AI LFM2.5 24B-A2B lane's checkpoint and draft
+          for var in ("LFM25_REPO", "LFM25_DRAFT_REPO"):
+              m = re.search(rf'^{var}="([^"]+)"', pathlib.Path("install-lfm25.sh").read_text(), re.M)
+              if not m or m.group(1) not in un.split('HF_REPOS="', 1)[-1].split('"', 1)[0].split():
+                  bad.append(f"install-lfm25.sh {var}")
+          # and the Liquid AI LFM3 lane's checkpoint, and its image, vLLM's nightly, by its digest
+          m = re.search(r'^LFM3_REPO="([^"]+)"', pathlib.Path("install-lfm3.sh").read_text(), re.M)
+          if not m or m.group(1) not in un.split('HF_REPOS="', 1)[-1].split('"', 1)[0].split():
+              bad.append("install-lfm3.sh LFM3_REPO")
+          m = re.search(r'^LFM3_IMAGE="([^"]+)"', pathlib.Path("install-lfm3.sh").read_text(), re.M)
+          if not m or m.group(1) not in un.split('BASE_IMAGES="', 1)[-1].split('"', 1)[0].split():
+              bad.append("install-lfm3.sh LFM3_IMAGE")
+          # and the Inkling 2 Mini lane's checkpoint, and its image, SGLang's own for it, by its digest
+          m = re.search(r'^INKLING_REPO="([^"]+)"', pathlib.Path("install-inkling.sh").read_text(), re.M)
+          if not m or m.group(1) not in un.split('HF_REPOS="', 1)[-1].split('"', 1)[0].split():
+              bad.append("install-inkling.sh INKLING_REPO")
+          m = re.search(r'^INKLING_IMAGE="([^"]+)"', pathlib.Path("install-inkling.sh").read_text(), re.M)
+          if not m or m.group(1) not in un.split('BASE_IMAGES="', 1)[-1].split('"', 1)[0].split():
+              bad.append("install-inkling.sh INKLING_IMAGE")
+          # and the Qwen4 35B-A3B lane's checkpoint, and its image, SGLang's own for Qwen4, by its digest
+          for var, key in (("QWEN4_35B_REPO", "HF_REPOS"), ("QWEN4_35B_IMAGE", "BASE_IMAGES")):
+              m = re.search(rf'^{var}="([^"]+)"', pathlib.Path("install-qwen4-35b.sh").read_text(), re.M)
+              if not m or m.group(1) not in un.split(f'{key}="', 1)[-1].split('"', 1)[0].split():
+                  bad.append(f"install-qwen4-35b.sh {var}")
+          # and the NVIDIA Nemotron Transcribe lane's GGUF repository
+          m = re.search(r'^TRANSCRIBE_REPO="([^"]+)"', pathlib.Path("install-transcribe.sh").read_text(), re.M)
+          if not m or m.group(1) not in un.split('HF_REPOS="', 1)[-1].split('"', 1)[0].split():
+              bad.append("install-transcribe.sh TRANSCRIBE_REPO")
           if bad:
               print("install.sh pins missing from uninstall.sh inventory:")
               print("\n".join("  " + b for b in bad)); sys.exit(1)
@@ -1165,14 +1314,16 @@ jobs:
                     -e "s|__BIND__|127.0.0.1|g" -e "s|__REPO_DIR__|/r|g" -e "s|__AGENT_PORT__|30091|g" \
                     -e "s|__AGENT_BIND__|tailscale|g" -e "s|__AGENT_UPSTREAM__|http://127.0.0.1:4096|g" \
                     -e "s|__OPENCODE_BIN__|/home/u/.opencode/bin/opencode|g" -e "s|__OPENCODE_PORT__|4096|g" \
-                    -e "s|__PATH__|/usr/bin:/bin|g" -e "s|__OUTPUT_TOKEN_MAX__|160000|g" \
+                    -e "s|__PATH__|/usr/bin:/bin|g" \
+                    -e "s|__CAP_LINE__|# Same cap as the oc launcher\\n# and the turn ends silently.\\nEnvironment=OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=160000|g" \
+                    -e "s|__SERVE_FLAGS__|--print-logs --log-level INFO|g" \
                     -e "s|__AUTO_LINE__|$auto|g" "$1"; }
           for t in dashboard/qwen38-dashboard.service.template dashboard/opencode-web.service.template; do
             r "$t" > "$scratch/u.rendered"
             if grep -q '__[A-Z][A-Z0-9_]*__' "$scratch/u.rendered"; then echo "unsubstituted placeholder in $t:"; grep '__[A-Z][A-Z0-9_]*__' "$scratch/u.rendered"; exit 1; fi
           done
           # opencode stays on loopback: the relay is the one way in
-          r dashboard/opencode-web.service.template | grep -q -- 'serve --hostname 127.0.0.1 --port 4096'
+          r dashboard/opencode-web.service.template | grep -q -- 'serve --hostname 127.0.0.1 --port 4096 --print-logs --log-level INFO'
           r dashboard/opencode-web.service.template | grep -q 'EnvironmentFile=/home/u/.config/qwen38/opencode-web.env'
           r dashboard/opencode-web.service.template | grep -q 'OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=160000'
           # AGENT_AUTO=1 renders a single-quoted assignment so the JSON's double quotes survive systemd's parser
@@ -1196,11 +1347,20 @@ jobs:
           sys.path.insert(0, ".")
           import cockpit
           allowed = set(re.findall(r"NOPASSWD:\s*(/usr/bin/systemctl \S+ \S+)", pathlib.Path("sudoers-cockpit.template").read_text()))
-          bad = sorted(f"/usr/bin/systemctl {v} {u}" for u in cockpit.SERVING_UNITS for v in cockpit.UNIT_VERBS
+          # enable and disable are offered for the lanes beside alone (ENABLE_UNITS): an engine
+          # lane takes the boot by its switch, and the server refuses either verb for any other
+          # unit (cockpit.py, "invalid verb"), so their sudoers lines are not ones the cockpit
+          # can ask for
+          bad = sorted(f"/usr/bin/systemctl {v} {u}"
+                       for u in cockpit.SERVING_UNITS
+                       for v in (cockpit.UNIT_VERBS if u in cockpit.ENABLE_UNITS
+                                 else cockpit.UNIT_VERBS - {"enable", "disable"})
                        if f"/usr/bin/systemctl {v} {u}" not in allowed)
           if bad:
               print("not in dashboard/sudoers-cockpit.template:", *bad, sep="\n  "); sys.exit(1)
-          print(f"cockpit unit actions: all {len(cockpit.SERVING_UNITS) * len(cockpit.UNIT_VERBS)} covered")
+          n = sum(len(cockpit.UNIT_VERBS if u in cockpit.ENABLE_UNITS else cockpit.UNIT_VERBS - {"enable", "disable"})
+                  for u in cockpit.SERVING_UNITS)
+          print(f"cockpit unit actions: all {n} covered")
           PY
 
       - name: Every SGLang patch of the image and video lanes applies to its pinned commit
@@ -1247,20 +1407,24 @@ jobs:
           pip install 'jinja2==3.1.6'
           "$(./tests/testpy.sh jinja2)" tests/lane-templates-check.py
 
-      - name: The pinned opencode release is the one its sha256 names
-        # install.sh installs this exact asset on every box that has no opencode or an
-        # older one, and refuses a download that does not match. A pin bumped without
-        # its checksum, or a release asset replaced upstream, fails here instead of on a
-        # user's box. The asset itself is checked, not the API's word for it.
+      - name: The pinned opencode releases are the ones their sha256 name
+        # install.sh installs these exact assets, and refuses a download that does not match:
+        # 1.x is the pin of every box, the --opencode 2 choice (opt-in, decision 1386) is pinned
+        # the same way on the same repo. A pin bumped without its checksum, or a release asset
+        # replaced upstream, fails here instead of on a user's box. The asset itself is checked,
+        # not the API's word for it.
         run: |
-          v=$(grep -oE '^OPENCODE_VERSION="\$\{OPENCODE_VERSION:-[0-9.]+\}"' install.sh | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          sha=$(grep -oE '^OPENCODE_SHA256="\$\{OPENCODE_SHA256:-[0-9a-f]{64}\}"' install.sh | grep -oE '[0-9a-f]{64}')
-          test -n "$v" && test -n "$sha" || { echo "install.sh no longer declares OPENCODE_VERSION and OPENCODE_SHA256 the way this step reads them"; exit 1; }
-          d=$(mktemp -d)
-          curl -fsSL --retry 3 -o "$d/oc.tar.gz" "https://github.com/anomalyco/opencode/releases/download/v$v/opencode-linux-arm64.tar.gz"
-          echo "$sha  $d/oc.tar.gz" | sha256sum -c --quiet -
-          tar -tzf "$d/oc.tar.gz" | grep -qx opencode || { echo "the asset no longer holds an opencode binary at its top"; exit 1; }
-          echo "opencode $v: the release asset matches its pinned sha256"
+          for pair in "OPENCODE_VERSION OPENCODE_SHA256" "OPENCODE2_VERSION OPENCODE2_SHA256"; do
+            set -- $pair
+            v=$(grep -oE "^$1=\"\\$\\{$1:-[0-9.]+\\}\"" install.sh | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+            sha=$(grep -oE "^$2=\"\\$\\{$2:-[0-9a-f]{64}\\}\"" install.sh | grep -oE '[0-9a-f]{64}')
+            test -n "$v" && test -n "$sha" || { echo "install.sh no longer declares $1 and $2 the way this step reads them"; exit 1; }
+            d=$(mktemp -d)
+            curl -fsSL --retry 3 -o "$d/oc.tar.gz" "https://github.com/anomalyco/opencode/releases/download/v$v/opencode-linux-arm64.tar.gz"
+            echo "$sha  $d/oc.tar.gz" | sha256sum -c --quiet -
+            tar -tzf "$d/oc.tar.gz" | grep -qx opencode || { echo "the asset of $1 no longer holds an opencode binary at its top"; exit 1; }
+            echo "opencode $v ($1): the release asset matches its pinned sha256"
+          done
 
       - name: House typography (no em/en dashes in tracked files)
         run: |
@@ -1288,6 +1452,12 @@ jobs:
 
       - name: The offline suite touches nothing outside itself
         run: |
+          # tests/test_ocr_server.py draws a two-frame TIFF with Pillow, as the OCR lane's drawing container does in
+          # SGLang 1.0.0's image, whose Pillow this is: the runner has none (v1.62.0's pull request, 2026-12-04). Into
+          # a folder of its own on PYTHONPATH, which tests/run_suite.py hands each file on: this step moves HOME into
+          # the witness below, where a user install is not seen.
+          pip install --target "$RUNNER_TEMP/pillow" 'pillow==13.0.0'
+          [ -z "${RUNNER_TEMP:-}" ] || export PYTHONPATH="$RUNNER_TEMP/pillow${PYTHONPATH:+:$PYTHONPATH}"
           # This repo's tests are run on the box that serves production, so
           # "offline" has to be a checked property and not an intention. The
           # suite gets a witness tree, runs, and the tree must be identical
@@ -1306,7 +1476,7 @@ jobs:
           probe="$(mktemp -d)"
           # tests/run_suite.py loads the same hook into every python it starts (its sitecustomize.py),
           # beside the one that compares each file's environment at its start and at its exit.
-          export QWEN38_CONTACT_LOG="$probe/contacts" QWEN38_SERVING_PORTS=30000,30001,30002,30020,30022,30024,30025,30090,30091,4096
+          export QWEN38_CONTACT_LOG="$probe/contacts" QWEN38_SERVING_PORTS=30000,30001,30002,30020,30022,30024,30025,30026,30028,30030,30032,30034,30036,30090,30091,4096
           before="$(find "$witness" -type f -exec sha256sum {} + | sort)"
           ports_before="$(ss -Htln 2>/dev/null | awk '{print $4}' | sort || true)"
           # The suite runs under tests/suite_reaper.py, a child subreaper: every process it
@@ -1373,6 +1543,7 @@ jobs:
           # bench.sh, needle.sh and the tools), which unittest cannot discover,
           # so each of those has to be named by a step of its own.
           pip install 'jinja2==3.1.6'     # tests/test_lean_level.py renders with it
+          pip install 'pillow==13.0.0'    # tests/test_ocr_server.py draws a TIFF with it (the OCR image's Pillow)
           # tests/test_proxy_systemone.py's round trip through TypeSafe's own SDK. A failed
           # install is refused below on the runner, where the SDK is not optional.
           pip install 'typesafe-sdk==0.7.0' 2>/dev/null || echo "typesafe-sdk unavailable: the SDK round trip will skip"
@@ -1441,8 +1612,9 @@ jobs:
                  tests/test_proxy_score_guard.py tests/test_proxy_uncountable_shapes.py \
                  tests/test_proxy_unknown_vocab.py tests/test_proxy_video_guard.py \
                  tests/test_proxy_override_headers.py tests/test_proxy_floor_stop.py \
+                 tests/test_proxy_embeddings.py tests/test_proxy_ocr.py \
                  tests/test_proxy_tool_targets.py tests/test_tools.py tests/test_oc_fit_limits.py \
-                 tests/test_oc_merge_limits.py"
+                 tests/test_oc_merge_limits.py tests/test_patch_kv.py"
           echo $files | tr ' ' '\n' | xargs -P 4 -n 1 sh -c \
             '"$0" -m coverage run --branch --parallel-mode --source=. --omit="dashboard/*,tests/*,.venv-test/*" "$1" >/dev/null 2>&1 || true' "$PY"
           "$PY" -m coverage combine -q
@@ -1466,8 +1638,18 @@ jobs:
           # 2026-11-02: role 10 (v6.50, the pair) read as untested, 80%, until test_proxy_pair.py ran its
           # entry in-process too and joined the list (its in-process cases are two files of their own
           # since 2026-11-10: test_proxy_pair_inprocess.py and test_proxy_pair_one_model_inprocess.py).
-          FLOORS = {"keepalive-proxy.py": 85, "patch-yarn.py": 90,
-                    "oc-fit-limits.py": 37, "build-token-map.py": 35}
+          # 2026-12-01: the embeddings relay (v6.64 to v6.66) read as untested, 84%, until its suite ran the proxy
+          # in its own process and joined the list.
+          # 2026-12-03: the OCR relay (v6.69, POST /v1/ocr) read as untested, 84%, until tests/test_proxy_ocr.py
+          # joined the list; its refusals (no body, over the cap, the front unreachable, the client gone before
+          # any answer) got their own tests at the same time.
+          # 2026-11-14: patch-kv.py, which writes the Arete target's fp8 KV declaration into the
+          # config the engine reads, gets patch-yarn.py's floor for patch-yarn.py's reason (98% measured).
+          # 2026-11-20: oc-permissions.py, the OpenCode 2 matcher, lives at the root and is measured
+          # here (test_oc_merge_limits.py and test_oc_fit_limits.py load it in-process, 100%); its
+          # floor sat in the cockpit job, which measures only dashboard/, so it read "not measured".
+          FLOORS = {"keepalive-proxy.py": 85, "patch-yarn.py": 90, "patch-kv.py": 90,
+                    "oc-fit-limits.py": 37, "build-token-map.py": 35, "oc-permissions.py": 88}
           got, bad = {}, []
           for line in open(sys.argv[1]):
               m = re.match(r"^(\S+\.py)\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)%", line)
@@ -1576,6 +1758,12 @@ jobs:
           node-version: '24'
 
       - name: Google Chrome for arm64 (the arm64 runner has none)
+        # On 2026-11-11 this step hung four times in apt-get, on a name the runner could not resolve
+        # (ports.ubuntu.com), until each attempt was cancelled by hand. It now ends by itself after 10
+        # minutes, and the download of Google's key has a deadline and three tries. apt's own tries and
+        # timeouts (3, and 30 s) are the runner's already and bound no name that does not resolve, so
+        # none is set here. tests/test_chrome_step.py holds the two guards.
+        timeout-minutes: 10
         run: |
           # The headless browser steps read CHROME, or the first of google-chrome, chromium and
           # chromium-browser. GitHub's arm64 image ships none: Chrome comes from Google's own arm64
@@ -1588,7 +1776,7 @@ jobs:
             || browser="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
           if [ -z "$browser" ]; then
             key="${RUNNER_TEMP:-${TMPDIR:-.}}/google-linux-signing-key.pub"
-            curl -fsSL https://dl.google.com/linux/linux_signing_key.pub -o "$key"
+            curl -fsSL --retry 3 --max-time 60 https://dl.google.com/linux/linux_signing_key.pub -o "$key"
             fpr=$(gpg --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')
             [ "$fpr" = EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 ] || { echo "Google's signing key is $fpr, not the one the box trusts"; exit 1; }
             sudo gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg < "$key"
@@ -1603,7 +1791,7 @@ jobs:
       - name: The cockpit page survives losing its server (headless browser, a cockpit of its own)
         run: |
           # The browser checks in dashboard/tests/*.mjs ran nowhere (found in review,
-          # 2026-09-24). This one and the three below own what they drive: a dry-run
+          # 2026-09-24). This one and the four below own what they drive: a dry-run
           # cockpit on loopback with a key of its own, a PATH whose box commands answer
           # nothing and no network, and a browser that resolves no name. The other two
           # drive the live cockpit of a box and stay manual; they are parsed here. Parsing
@@ -1628,6 +1816,20 @@ jobs:
           # lands, on five touch screens and a laptop, and reads what the page did.
           node dashboard/tests/touch-check.mjs
 
+      - name: The Transcription view records a microphone (headless browser and its fake microphone, a cockpit of its own)
+        run: |
+          # The page re-encodes a recording with browser APIs the node tests can only fake: one fake had a
+          # method no browser has, and the button failed at every recording from v1.54.0 to v1.59.0 under
+          # green tests (found 2026-11-30). The microphone is Chrome's own fake device: no sound card.
+          node dashboard/tests/record-check.mjs
+
+      - name: Nothing on the cockpit page moves as its values change (headless browser, a cockpit of its own)
+        run: |
+          # A capsule sized to its text moved the whole head with each percent, and a banner pushed what was being read
+          # by 122 to 418 px (Hasan, 2026-11-30). This one feeds the page the life of a box and reads its boxes after
+          # each snapshot, at four widths and in the three themes: none may move by more than half a pixel.
+          node dashboard/tests/stability-check.mjs
+
       - name: The Agent tab against a real opencode (headless browser, a cockpit and an opencode of its own)
         timeout-minutes: 15
         run: |
@@ -1638,6 +1840,14 @@ jobs:
           # through a dry-run cockpit whose relay answers on 127.0.0.2: the relay's gate, the Agent tab,
           # the phone layer in the page opencode sends, and a terminal with a command run in it.
           node dashboard/tests/agent-bench.mjs
+
+      - name: The Agent tab against the default OpenCode 2 (headless browser, a cockpit and an opencode of its own)
+        timeout-minutes: 15
+        run: |
+          # v1.56.0 installs OpenCode 2 by default, and the step above benches the 1.x pin a box keeps with
+          # --opencode 1: the page 2.3.2 compresses with Brotli passed the relay without the phone layer, and no
+          # step saw it (2026-11-22). The same bench on the 2.x pin install.sh names, checked against its sha256.
+          AGENT_BENCH_PIN=2 node dashboard/tests/agent-bench.mjs
 
       - name: Cockpit unit tests (every tests/test_*.py, discovered)
         run: |

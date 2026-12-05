@@ -138,8 +138,8 @@ class TheMirrorPins(unittest.TestCase):
         rc, out = self.run_mirror()
         self.assertEqual(rc, 0, out)
         models = re.findall(r"^\s+mirror: (\S+) @ upstream-", out, re.M)
-        self.assertEqual(len(models), 13, out)       # nine text checkpoints, the diffusion lanes' three and the video Turbo adapter
-        self.assertEqual(len(set(models)), 13, models)
+        self.assertEqual(len(models), 16, out)       # eleven text checkpoints, the diffusion lanes' four and the video Turbo adapter
+        self.assertEqual(len(set(models)), 16, models)   # each once (v1.50.0: MiniMax-H3-Image's own)
         # every checkpoint has its license row, and every row names a checkpoint the script copies
         labels = re.findall(r"^  model\s+(\S+)$", out, re.M)
         rows = [r for r in re.findall(r"^\| ([a-z0-9-]+) \| [^|]+ \| [^|]+ \|$", self.mirror_md.read_text(), re.M)

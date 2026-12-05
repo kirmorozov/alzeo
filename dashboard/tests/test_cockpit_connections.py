@@ -14,6 +14,7 @@ throwaway config dir, as test_cockpit_http.py does."""
 import http.client
 import http.server
 import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -237,7 +238,7 @@ class NoBodyIsReadBeforeTheSession(Base):
         port = self.serve(self.cp.Server, type("LongHandler", (self.cp.Handler,), {"timeout": 30}))
         for path, length in (("/api/action", 60000), ("/api/csrf", 60000), ("/api/systemone", 60000),
                              ("/nowhere", 60000), ("/api/image/generate", 30_000_000),
-                             ("/api/image/edit", 30_000_000)):
+                             ("/api/image/edit", 30_000_000), ("/api/transcribe", 30_000_000)):
             s = socket.create_connection(("127.0.0.1", port), timeout=3)
             self.addCleanup(s.close)
             s.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n".encode())
@@ -278,6 +279,38 @@ class InputsThatEndedTheHandler(Base):
                         b"Content-Length: %d\r\n\r\n" % len(body) + body)
         self.assertTrue(head.startswith(b"HTTP/1.1 403"), head[:60])
         self.assertEqual(sum(len(v) for v in self.cp.LOGIN_FAILS.values()), 1, "the attempt was not counted")
+
+    def test_a_body_nothing_reads_is_never_the_next_request(self):
+        """A GET's body was read as a request of its own by the same connection, with a proxy in front (found in review,
+        2026-11-30)."""
+        port = self.serve(self.cp.Server, self.cp.Handler)
+        hidden = b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n"
+        for head in (b"GET /api/health HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(hidden),
+                     b"GET /api/health HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+                     b"POST /api/login HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"):
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            self.addCleanup(s.close)
+            s.sendall(head + hidden)
+            got = b""
+            while True:
+                try:
+                    c = s.recv(4096)
+                except ConnectionResetError:
+                    break
+                if not c:
+                    break
+                got += c
+            self.assertEqual(got.count(b"HTTP/1.1 "), 1, head[:40])
+            if head.startswith(b"POST"):
+                self.assertIn(b" 411 ", got[:20])
+        # and a plain GET keeps its connection
+        s = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.addCleanup(s.close)
+        for _ in range(2):
+            s.sendall(hidden)
+            r = http.client.HTTPResponse(s)
+            r.begin()
+            self.assertEqual((r.status, json.loads(r.read())["ok"]), (200, True))
 
     def test_a_nul_in_a_static_path_is_a_404(self):
         port = self.serve(self.cp.Server, self.cp.Handler)

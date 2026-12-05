@@ -31,6 +31,9 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from declared import declared as declared_tests  # noqa: E402 (its own folder, which python -I leaves out)
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 
 # The pair's four files, each a process of its own, the longest first (seconds measured on the
@@ -102,7 +105,7 @@ def groups(mods, own=OWN, rest=REST):
 
 
 def declared(mods, repo=REPO):
-    return sum((repo / (m.replace(".", "/") + ".py")).read_text().count(TEST_DEF) for m in mods)
+    return sum(declared_tests(repo / (m.replace(".", "/") + ".py")) for m in mods)
 
 
 def run_group(mods, repo=REPO):

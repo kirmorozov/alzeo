@@ -21,6 +21,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve()
 DASH = HERE.parents[1]
@@ -111,10 +112,24 @@ class Base(unittest.TestCase):
         cls.ck.video_base = lambda: "http://127.0.0.1:30022"
         cls.ck.VIDEO_POLL_S = 0
         cls.ck.VIDEO_TIMEOUT = 30
+        # The lane's own folder and the unit that names it, both throwaway. Left real, the unit is the
+        # reference box's (installed there), and a keyframe call would stage in its lane's folder.
+        cls.lane = Path(tempfile.mkdtemp(prefix="cockpit-video-lane-"))
+        unit = cls.lane / "qwen38-video.service"
+        unit.write_text(f"[Service]\nWorkingDirectory={cls.lane}\n"
+                        "ExecStart=/x/sglang serve --model-path MiniMaxAI/MiniMax-H3 \\\n"
+                        "  --model-variant fl2va --host 127.0.0.1 --port 30022\n")
+        cls.ck.VIDEO_UNIT_PATH = unit
+        cls.ck.VIDEO_UNIT_CACHE.clear()
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
+        shutil.rmtree(cls.lane, ignore_errors=True)
+
+    def staged(self):
+        """Every keyframe left staged, in the lane's folder or (as up to v1.59.0) in the config dir."""
+        return sorted(p for d in (self.lane, self.tmp) for p in d.rglob("*-frame-*.png"))
 
     def setUp(self):
         self.spy = VideoSent()
@@ -130,12 +145,14 @@ class Base(unittest.TestCase):
             self.ck.VIDEO_LOCK.release()
         self.ck.VIDEO_LAST.clear()
 
+    def created_bodies(self):
+        """The JSON of each create POST: polls and downloads come after it."""
+        return [json.loads(body.decode()) for url, body in self.spy.calls if url.endswith("/v1/videos") and body]
+
     def created_body(self):
-        """The JSON of the create POST: polls and downloads come after it."""
-        for url, body in self.spy.calls:
-            if url.endswith("/v1/videos") and body:
-                return json.loads(body.decode())
-        self.fail("the call never created a video")
+        bodies = self.created_bodies()
+        self.assertTrue(bodies, "the call never created a video")
+        return bodies[0]
 
     def call(self, payload):
         return self.ck.video_call(payload)
@@ -208,8 +225,7 @@ class TheRefusals(Base):
         self.assertTrue(self.ck.VIDEO_LOCK.acquire(blocking=False))  # stand in for the running call
         code, out = self.call({"prompt": "continue", "first_frame": PNG, "last_frame": PNG})
         self.assertEqual(code, 409, out)
-        left = [p for p in self.tmp.iterdir() if p.name.startswith("qwen38-")]
-        self.assertEqual([], left, "the refused call staged keyframes it never cleaned")
+        self.assertEqual([], self.staged(), "the refused call staged keyframes it never cleaned")
 
     def test_ratio_and_canvas_outside_what_was_measured_are_refused(self):
         """The lane was served and costed at 16:9 and 9:16 canvases up to 1280x720
@@ -259,7 +275,7 @@ class TheEstimateParity(Base):
     the constants parsed out of the page's video.js must answer like video_call does."""
 
     JS_SIZES = ("864x480", "480x864", "1280x720", "720x1280")
-    JS_COMBO = ((50, 4), (50, 15), (100, 15), (100, 4), (100, 9), (1, 15), (100, 7))
+    JS_COMBO = ((50, 4), (50, 15), (100, 15), (100, 4), (100, 9), (2, 15), (100, 7))
 
     def js_numbers(self):
         js = (Path(__file__).resolve().parents[1] / "static" / "js" / "video.js").read_text()
@@ -327,12 +343,11 @@ class TheEstimateParity(Base):
         self.assertEqual(body["conditions"][1]["frame_index"], -1)
 
     def test_keyframes_are_staged_as_files_then_removed(self):
-        """The lane reads keyframes by URI: staged under the config dir for the call,
+        """The lane reads keyframes by URI: staged in its own folder for the call,
         gone after it, whatever way the call ends."""
         code, _ = self.call({"prompt": "continue", "first_frame": PNG})
         self.assertEqual(code, 200)
-        left = [p for p in self.tmp.iterdir() if p.name.startswith("qwen38-")]
-        self.assertEqual(left, [], f"keyframe files left behind: {left}")
+        self.assertEqual(self.staged(), [], "keyframe files left behind")
 
     def test_a_malformed_keyframe_is_refused_not_staged(self):
         for bad in ("not-a-data-url", "data:image/png;base64,!!!", "data:image/png,"):
@@ -525,7 +540,7 @@ class TheKeyframesOfAHandOff(Base):
         self.addCleanup(setattr, self.ck, "VIDEO_TIMEOUT", 30)
         code, out = self.call({"prompt": "a cat", "first_frame": PNG})
         self.assertEqual(code, 504, out)
-        staged = [p for p in self.tmp.iterdir() if "-frame-" in p.name]
+        staged = self.staged()
         self.assertEqual(1, len(staged), "the hand-off deleted a keyframe a queued job still names")
         for _ in range(80):
             if not staged[0].exists():
@@ -550,7 +565,64 @@ class AFullDiskStagesNothing(Base):
         self.assertEqual(code, 503, out)
         self.assertIn("stage", out["error"])
         self.assertEqual([], self.spy.calls, "a call that could not stage reached the lane")
-        self.assertEqual([], [p for p in self.tmp.iterdir() if "-frame-" in p.name])
+        self.assertEqual([], self.staged())
+
+
+class TheLaneReadsTheKeyframesItIsNamed(Base):
+    """The lane opens a file:// keyframe in its own mount namespace, where its unit hides parts of the
+    home. From v1.35.1 to v1.59.0 the frames were staged in ~/.config/qwen38, which the unit shows the
+    lane as an empty tmpfs (TemporaryFileSystem=, the serving key kept out of its reach): each half was
+    tested on its own, and every keyframe call ended in the lane's 500 (issue #76, 2026-11-26)."""
+
+    def seen_by_the_lane(self, payload):
+        """What the lane is named at the POST: (path, its bytes, its mode, its folder's mode)."""
+        seen, answer = [], self.spy.urlopen
+
+        def urlopen(req, timeout=None):
+            if req.full_url.endswith("/v1/videos") and req.data:
+                for c in json.loads(req.data.decode())["conditions"]:
+                    p = Path(c["uri"].removeprefix("file://"))
+                    seen.append((p, p.read_bytes(), p.stat().st_mode & 0o777, p.parent.stat().st_mode & 0o777))
+            return answer(req, timeout)
+        self.ck.urllib.request.urlopen = urlopen
+        code, out = self.call(payload)
+        self.assertEqual(code, 200, out)
+        return seen
+
+    def test_no_mask_of_the_units_hides_a_staged_frame(self):
+        spec = importlib.util.spec_from_file_location(
+            "side_lanes_masks", REPO / "tests" / "test_side_lanes_config_read_only.py")
+        masks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(masks)
+        lines = masks.service_section((REPO / "qwen38-video.service.template").read_text())
+        seen = self.seen_by_the_lane({"prompt": "continue", "first_frame": PNG, "last_frame": PNG})
+        self.assertEqual(2, len(seen))
+        for path, *_ in seen:
+            # the box's folders, as the template names them
+            named = str(path).replace(str(self.lane), "__VIDEO_LANE_DIR__").replace(str(self.tmp), masks.CONFIG)
+            with self.subTest(staged=named):
+                # nowhere else: the cockpit's own unit has a private /tmp
+                self.assertTrue(named.startswith(("__VIDEO_LANE_DIR__/", masks.CONFIG + "/")), named)
+                self.assertFalse(masks.hidden(lines, named), f"the lane cannot see {named}")
+
+    def test_the_frames_are_whole_at_the_call_and_this_users_alone(self):
+        import base64
+        raw = base64.b64decode(PNG.split(",", 1)[1])
+        seen = self.seen_by_the_lane({"prompt": "continue", "first_frame": PNG, "last_frame": PNG})
+        self.assertEqual([raw, raw], [b for _p, b, _m, _d in seen])
+        self.assertEqual([0o600, 0o600], [m for _p, _b, m, _d in seen])
+        self.assertEqual({0o700}, {d for _p, _b, _m, d in seen})
+        self.assertEqual([], self.staged())
+
+    def test_a_lane_that_is_not_installed_is_said_and_stages_nothing(self):
+        orig = self.ck._video_unit_text
+        self.ck._video_unit_text = lambda: ""
+        self.addCleanup(setattr, self.ck, "_video_unit_text", orig)
+        code, out = self.call({"prompt": "continue", "first_frame": PNG})
+        self.assertEqual(code, 503, out)
+        self.assertIn("not installed", out["error"])
+        self.assertEqual([], self.spy.calls, "a call with nowhere to stage reached the lane")
+        self.assertEqual([], self.staged())
 
 
 class TheBootSweep(Base):
@@ -560,23 +632,39 @@ class TheBootSweep(Base):
     def test_stale_frames_go_at_boot_and_the_rest_of_the_dir_stays(self):
         # An idle lane holds nothing: declare it, the sweep asks the lane now.
         self.spy.statuses = ["completed"]
-        (self.tmp / "qwen38-first-frame-dead.png").write_bytes(b"x")
-        (self.tmp / "qwen38-last-frame-dead.png").write_bytes(b"x")
+        frames = self.lane / "frames"
+        frames.mkdir(exist_ok=True)
+        (frames / "qwen38-first-frame-dead.png").write_bytes(b"x")
+        (frames / "qwen38-last-frame-dead.png").write_bytes(b"x")
+        (frames / "mine.png").write_bytes(b"x")
+        self.addCleanup((frames / "mine.png").unlink)
+        # staged there up to v1.59.0
+        (self.tmp / "qwen38-first-frame-old.png").write_bytes(b"x")
         self.ck._sweep_staged_frames()
-        self.assertEqual([], [p for p in self.tmp.iterdir() if "-frame-" in p.name])
+        self.assertEqual([], self.staged())
         self.assertTrue((self.tmp / "api-key").exists())
+        self.assertTrue((frames / "mine.png").exists(), "the sweep took a file no call staged")
 
     def test_a_live_lane_keeps_its_staged_frames(self):
         """The lane outlives a cockpit restart: sweeping blind would fail a job
         still queued there, so the sweep stands down while the lane shows one
         (found in review, 2026-09-29)."""
         self.spy.statuses = ["processing"]
-        (self.tmp / "qwen38-first-frame-live.png").write_bytes(b"x")
+        live = self.lane / "frames" / "qwen38-first-frame-live.png"
+        live.parent.mkdir(exist_ok=True)
+        live.write_bytes(b"x")
         self.ck._sweep_staged_frames()
-        self.assertTrue((self.tmp / "qwen38-first-frame-live.png").exists())
+        self.assertTrue(live.exists())
         self.spy.statuses = ["completed"]
         self.ck._sweep_staged_frames()
-        self.assertFalse((self.tmp / "qwen38-first-frame-live.png").exists())
+        self.assertFalse(live.exists())
+
+    def test_a_box_without_the_lane_sweeps_nothing_and_says_nothing(self):
+        orig = self.ck._video_unit_text
+        self.ck._video_unit_text = lambda: ""
+        self.addCleanup(setattr, self.ck, "_video_unit_text", orig)
+        self.spy.statuses = ["completed"]
+        self.ck._sweep_staged_frames()
 
 
 class WhatTheTabIsTold(Base):
@@ -620,6 +708,31 @@ class WhatTheTabIsTold(Base):
         self.assertEqual(code, 200)
         self.assertGreater(len(body), 100000)
         self.assertTrue(ctype.startswith("video/"))
+
+    def test_content_the_lane_no_longer_lists_is_read_from_its_file(self):
+        """The lane's list lives in its memory: after a Cancel, which restarts it, or another lane's Load, every video of
+        the page was a 404 with its MP4 still in the lane's outputs folder (found 2026-11-30)."""
+        import io
+        import urllib.error
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "outputs").mkdir()
+            (Path(d) / "outputs" / "vid-gone-1.mp4").write_bytes(b"mp4 bytes")
+
+            def gone(req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, 404, "not found", {}, io.BytesIO(b""))
+
+            def down(req, timeout=None):
+                raise urllib.error.URLError("refused")
+            for lane in (gone, down):
+                with mock.patch.object(self.ck, "_video_lane_dir", lambda: d), mock.patch.object(self.ck.urllib.request, "urlopen", lane):
+                    self.assertEqual(self.ck.video_content("vid-gone-1"), (200, b"mp4 bytes", "video/mp4"))
+                    self.assertEqual(self.ck.video_content("vid-other")[0], 404 if lane is gone else 502)
+            with mock.patch.object(self.ck, "_video_lane_dir", lambda: ""), mock.patch.object(self.ck.urllib.request, "urlopen", gone):
+                self.assertEqual(self.ck.video_content("vid-gone-1")[0], 404)
+
+    def test_one_step_is_refused_before_the_lane_fails_on_it(self):
+        code, out = self.ck.video_call({"prompt": "x", "seconds": 4, "num_inference_steps": 1})
+        self.assertEqual((code, out["error"]), (400, "num_inference_steps is a number from 2 to 100"))
 
     def test_content_over_the_cap_is_refused_before_the_read(self):
         """A lane answering a gigabyte would park it whole in this process's
@@ -674,7 +787,7 @@ class TheLaneIsAskedBeforeItIsBooked(Base):
         posts = [u for u, b in self.spy.calls if u.endswith("/v1/videos") and b]
         self.assertEqual(posts, [], "nothing was created on a busy lane")
         self.assertFalse(self.ck.VIDEO_LOCK.locked())
-        self.assertEqual([p for p in self.tmp.iterdir() if "-frame-" in p.name], [])
+        self.assertEqual(self.staged(), [])
 
     def test_a_quiet_lane_admits(self):
         self.spy.statuses = ["completed"]
@@ -769,9 +882,44 @@ class TheRefusalsGrow(Base):
                 self.spy.statuses = ["completed"]
                 code, out = self.call({"prompt": "a cat", "seed": good})
                 self.assertEqual(code, 200, out)
-        bodies = [json.loads(b.decode()) for u, b in self.spy.calls
-                  if u.endswith("/v1/videos") and b]
-        self.assertNotIn("seed", bodies[-1], "an empty seed rides out omitted, like the page")
+
+    def test_no_seed_is_a_random_one_and_the_answer_says_it(self):
+        """The view says "empty is random", and the lane takes 42 at every call that names none
+        (MiniMaxH3SamplingParams.seed): the same video each time (issue #77, 2026-11-27)."""
+        for empty in ({}, {"seed": None}, {"seed": ""}):
+            sent = []
+            for _ in range(8):
+                self.spy.statuses = ["completed"]
+                code, out = self.call({"prompt": "a cat", **empty})
+                self.assertEqual(code, 200, out)
+                sent.append(self.created_bodies()[-1].get("seed"))
+                self.assertEqual(out["seed"], sent[-1])
+            with self.subTest(empty=empty):
+                self.assertTrue(all(isinstance(s, int) and 0 <= s < 2 ** 31 for s in sent), sent)
+                self.assertGreater(len(set(sent)), 1, sent)
+
+    def test_a_seed_asked_for_goes_as_it_is_and_is_said(self):
+        for asked, want in ((0, 0), (7, 7), ("42", 42)):
+            with self.subTest(seed=asked):
+                self.spy.statuses = ["completed"]
+                code, out = self.call({"prompt": "a cat", "seed": asked})
+                self.assertEqual(code, 200, out)
+                self.assertEqual((self.created_bodies()[-1]["seed"], out["seed"]), (want, want))
+
+    def test_a_video_handed_off_says_its_seed_too(self):
+        self.spy.statuses = ["completed"] + ["queued"] * 50
+        self.ck.VIDEO_TIMEOUT = 0.2
+        self.addCleanup(setattr, self.ck, "VIDEO_TIMEOUT", 30)
+        try:
+            code, out = self.call({"prompt": "a cat"})
+            self.assertEqual(code, 504, out)
+            self.assertEqual(out["seed"], self.created_body()["seed"])
+        finally:
+            # its watcher ends here, not in a cleanup: tearDown comes first and gives the lock back under it
+            for _ in range(80):
+                if not self.ck.VIDEO_LOCK.locked():
+                    break
+                time.sleep(0.05)
 
     def test_steps_stay_inside_1_to_100(self):
         for bad in (0, 101, -3, "x", True):

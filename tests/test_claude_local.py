@@ -20,6 +20,9 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import localports  # noqa: E402
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "claude-local.py"
 spec = importlib.util.spec_from_file_location("claude_local", SCRIPT)
@@ -255,6 +258,39 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("lists no model", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
+    def test_the_proxy_s_own_words_are_said(self):
+        """It knows a lane that starts from none at all; this said "a lane may be starting" of both, and of
+        an address given with /v1 (2026-11-30)."""
+        answers = {"/v1/models": (503, {"type": "error", "error": {"type": "engine_unavailable", "message":
+                                        "keepalive-proxy: No lane serves on this box: start one in the cockpit, Lanes"}})}
+
+        class Saying(Fake):
+            def do_GET(self):
+                code, doc = answers.get(self.path, (404, {"detail": "Not Found"}))
+                raw = json.dumps(doc).encode()
+                self.send_response(code); self.send_header("Content-Length", str(len(raw))); self.end_headers()
+                self.wfile.write(raw)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Saying)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        for given in (url, url + "/v1", url + "/v1/"):
+            r, _ = self.launch(env={"CLAUDE_LOCAL_URL": given})
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("answered HTTP 503: No lane serves on this box: start one in the cockpit, Lanes", r.stderr)
+            self.assertNotIn("may be starting", r.stderr)
+        r, _ = self.launch(env={"CLAUDE_LOCAL_URL": url + "/elsewhere"})
+        self.assertIn("answered HTTP 404: no proxy of this box there", r.stderr)
+        self.assertNotIn("may be starting", r.stderr)
+
+    def test_a_proxy_that_does_not_run_is_said_not_a_lane_missing(self):
+        port = localports.held(self)
+        r, _ = self.launch(env={"CLAUDE_LOCAL_URL": f"http://127.0.0.1:{port}"})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nothing of this box answers at", r.stderr)
+        self.assertIn("qwen38-keepalive", r.stderr)
+        self.assertNotIn("load one from the cockpit", r.stderr)
+
     def test_an_output_setting_that_is_not_a_number_is_said(self):
         r, saw = self.launch(env={"CLAUDE_CODE_MAX_OUTPUT_TOKENS": "32k"})
         self.assertEqual(r.returncode, 2)
@@ -285,11 +321,11 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("https://code.claude.com/docs/en/setup", r.stderr)
         self.assertIsNone(saw)
 
-    def test_no_lane_says_to_load_one(self):
+    def test_no_proxy_at_the_configured_address_is_said(self):
         (self.cfg / "opencode.json").write_text(json.dumps({"provider": {"x": {"options": {"baseURL": "http://127.0.0.1:1/v1"}}}}))
         r, saw = self.launch()
         self.assertEqual(r.returncode, 1)
-        self.assertIn("load one from the cockpit first", r.stderr)
+        self.assertIn("nothing of this box answers at http://127.0.0.1:1", r.stderr)
         self.assertIsNone(saw)
 
 

@@ -15,7 +15,8 @@ Environment=COCKPIT_BIND=__BIND__
 Environment=COCKPIT_REPO_DIR=__REPO_DIR__
 # Agent tab (dashboard/install-agent.sh): the relay to opencode's web interface,
 # gated by the cockpit session. Port 0 = no relay. The bind is "tailscale" (the
-# tailnet address, resolved when the interface is up) or an address literal.
+# tailnet address, resolved when the interface is up) or an address literal. The
+# cockpit and the relay answer on the box's own 127.0.0.1 too, whatever their binds.
 Environment=COCKPIT_AGENT_PORT=__AGENT_PORT__
 Environment=COCKPIT_AGENT_BIND=__AGENT_BIND__
 Environment=COCKPIT_AGENT_UPSTREAM=__AGENT_UPSTREAM__

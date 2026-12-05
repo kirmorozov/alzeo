@@ -58,7 +58,8 @@ GET for the fallback path. Actions are POST with JSON, CSRF-protected.**
   per-address limit on failed logins; there is no other rate limit, and no
   idempotency key.
 - Agent relay (v1.7.0): opencode's web server stays on loopback with a generated
-  Basic password (0600, never leaves the box). The relay binds one address (the
+  Basic password (0600, never leaves the box). The relay binds the box's loopback
+  (v1.59.1) and one address (the
   tailnet address by default), requires the cockpit session cookie, refuses any
   foreign Origin, never forwards the cookie, adds the credentials, and sets
   `frame-ancestors` to the cockpit. One host for cockpit and relay: the frame
@@ -69,7 +70,8 @@ GET for the fallback path. Actions are POST with JSON, CSRF-protected.**
 
 | panel | source | notes |
 |---|---|---|
-| GPU power/temp | `nvidia-smi --query-gpu=power.draw,temperature.gpu` | memory.used/total are [N/A] on GB10; utilization.gpu can freeze stale (documented trap) |
+| GPU power/temp/clock/use, what limits the clock, driver | one `nvidia-smi --query-gpu=power.draw,temperature.gpu,clocks.current.graphics,utilization.gpu,clocks_event_reasons.active,driver_version,clocks.max.graphics` | memory.used/total are [N/A] on GB10; utilization.gpu can freeze stale (documented trap); an nvidia-smi without the last three is asked the first four |
+| A start's own disk and memory | its cgroup's `io.stat` and `memory.current` (`docker-<id>.scope`, or the unit's) | none on cgroup v1 or another driver: then nothing is said to stand still |
 | GPU processes | `nvidia-smi --query-compute-apps=pid,used_memory` | works |
 | Unified memory | `/proc/meminfo` (MemTotal/MemAvailable) | the real GB10 gauge |
 | CPU | `/proc/stat` deltas, per-core | |
@@ -111,13 +113,32 @@ the last point below is real: one job at a time. The design, as written:
   a registry; the UI renders from the registry. New engines/models = registry
   entries, not new UI code.
 
-## Palette (own identity, light+dark)
+## Palette (three themes, one set of roles)
 
-- Ink `#0b1020` / Paper `#f6f7fb` bases; accent `#5b8cff` (actions),
-  `#22c58b` (healthy), `#f2a93b` (warnings), `#e5484d` (danger),
-  `#8b5cf6` (flash lane), `#0ea5e9` (27B lane). Lane colors used consistently
-  everywhere a lane appears. Typography: system stack, tabular numerals for
-  metrics. Motion: 150-250 ms ease-out, no gratuitous animation.
+The stylesheet names roles (`--surface`, `--surface-border`, `--primary-bg`,
+`--field-bg`, `--code-bg`, `--reservoir-bg`, state colours, lane hues) and three
+theme blocks fill them. `data-theme` on `<html>` is the only switch. The lane
+hues are the lanes' identity, not a theme role: they are the same in every
+theme.
+
+- **Deep indigo**, the default: `#130d28` ground, flat panels of faint lavender light, an
+  amethyst accent `#a78cf2`, ivory text, and the two WebGL halos, quieter. It was
+  `#170b38` and `#9a6bff` until 2026-11-30 (the still page, below). An unset preference
+  gets it.
+- **Graphite**, dark: `#09090b` ground, `#111113` surfaces, cyan accent `#22d3ee`,
+  emerald, amber and red states. Flat surfaces, tighter panel radii, and the
+  indigo's two moving halos in neutral greys (black into dark grey).
+- **Paper**, light: `#f6f7fb` ground, white surfaces, cyan and teal accent
+  `#0e7490`, darker state colours for contrast on white. The same geometry as
+  Graphite, with quieter shadows and the indigo's two moving halos in neutral
+  greys (white into light grey).
+
+The choice is stored in this browser as `cockpit.theme`, applied before the page
+renders, and reflected in the `theme-color` meta tag. Text and state pairs meet
+WCAG AA on their surface in every theme; `dashboard/tests/test_page_theme.py`
+holds the roles and the measured pairs. Typography stays Geist and IBM Plex
+Mono, served by the box. Motion stays 150 to 250 ms ease-out, with no
+gratuitous animation.
 
 ## Phases
 
@@ -143,6 +164,35 @@ the single home:
   template validation, auth check expecting 401.
 - HostAdapter naming for the future multi-node layer (matches the collector
   node_id groundwork).
+
+
+## Machine vitals (2026-11-12)
+
+The six machine vitals sit first on Now, above the pool: CPU load, GPU power,
+GPU temperature, disk free, swap in use, and driver refusals in the last hour.
+Each card keeps its number and its line of context, and adds a glyph at the
+right of the value. The glyph is a second reading, never the only one.
+
+- CPU: five horizontal bars, grey when inactive, filled from the bottom. The
+  first two are green, then amber, orange, and red at the top.
+- GPU power: a lightning bolt filled from the bottom against a 100 W visual
+  scale, in the same green to red bands.
+- GPU temperature: a thermometer filled from the bottom on a 0 to 100 °C
+  scale, green under 75 °C, amber from 75, orange from 80, red from 85.
+- Disk free: a disk drawn as a cylinder, filled from the bottom by free bytes over
+  total bytes. The card warns under the smaller of 60 GiB and a fifth of the
+  volume, and the glyph turns red under the smaller of 30 GiB and a tenth.
+- Swap: a memory stick filled by swap in use over swap total, with
+  the same green, amber, orange, red bands.
+- Driver refusals: an alert triangle, filled in levels for none, 1 to
+  10, 11 to 50, 51 to 200, and more than 200 refusals.
+
+Every glyph is drawn here, as the copy and check marks and the sign-out door are: none
+is taken from an icon set, whose paths would bring its licence and notice with them.
+
+A collector that has not answered leaves the glyph as an empty grey outline.
+The values keep their existing `n/a` and `…` words, so a silent nvidia-smi or
+kernel log is never painted as healthy.
 
 
 ## Lifecycle engine (etape 1, 2026-08-29)
@@ -284,3 +334,25 @@ What the phone taught the day after (2026-09-30), found with the reference box's
   ignores what covers the element; `touch-check.mjs` sends real touch events where a finger
   lands and audits every control of every view for anything covering it.
 
+
+
+## The still page (2026-11-30)
+
+Hasan: texts that change "font changer la taille des éléments [...] ça bouge et ça fait cheap", and the page should feel
+serious, simple, a little noble. Measured first (42 snapshots of a box's life, Chrome's own layout-shift score per view):
+0.57 to 3.0; what serves changed its width by 161 px, a job moved the pool's gauge by 276, a banner pushed every card by 122
+to 418. The score "good" for a page's load is 0.1; it is 0.005 to 0.067 for that whole life now, and what is left is the pool's
+gauge, whose parts are the reading. `tests/stability-check.mjs` holds it: no box moves by more than half a pixel.
+
+How it is held, and what a change must keep:
+
+- **A value has a place, sized for the longest it takes.** Figures are tabular on the whole page. A place is a fixed track
+  or a fixed height, never the width of its text; what is cut says itself whole under the mouse (one listener in base.js).
+- **What comes and goes has a slot.** A boot, a reason and a description share a lane card's slot; a job's button keeps its
+  place in the head while there is none; a panel whose engine is gone keeps its facts' place, its reason in it.
+- **Notices are one line, always there,** and their whole text a press away, over the page. No banner is in the flow.
+- **What serves has no box of its own.** It takes the room the head leaves; its state is an element that is never cut.
+- **One line of light** at the foot of the head is the only effect: the state of the lane, from any view.
+- **Colour is for what asks to be looked at.** A reading that is fine wears the accent, no card has a gradient or a drop
+  shadow, a control is a 9 px radius and not a pill, and a page has one solid button: a list of lanes wore sixteen.
+- **A card is short, and folds the rest.** Three facts at one pitch, one action, More for the rest; nothing was removed.

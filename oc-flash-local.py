@@ -12,8 +12,11 @@ import json
 import sys
 
 # The checkpoint's chat template is the Qwen3.8 one the flash lane serves, byte for byte, patched
-# the same way (patch-template.py), with the default its model card ships: xhigh, Hasan's choice
-# for this lane (2026-10-19). So the same four levels, the default first, as a picker lists it.
+# the same way (patch-template.py), so the same four levels. Their order is the one this lane's
+# provider has had since v1.37.0, xhigh first, its default then: the default is lean since v1.46.4
+# (install-flash-local.sh), and the order stays, as opencode sends no level when none is picked, so
+# it decides no request, and another one would have rewritten the generated config and restarted
+# the Agent view's server on every box at its update.
 LEVELS = ("xhigh", "lean", "low", "medium")
 
 

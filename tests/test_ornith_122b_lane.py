@@ -254,7 +254,7 @@ class TheUninstalls(unittest.TestCase):
     def run_block(self, lane, others=()):
         text = TEXT if lane == "ornith-122b" else FL_TEXT
         pins = [ln for ln in text.splitlines()
-                if ln.startswith(("ORNITH_122B_REPO=", "FLASH_LOCAL_REPO=", "FLASH_LOCAL_IMAGE=", "VLANE="))]
+                if ln.startswith(("ORNITH_122B_REPO=", "FLASH_LOCAL_REPO=", "FLASH_LOCAL_MTP_REPO=", "FLASH_LOCAL_IMAGE=", "VLANE="))]
         if lane == "ornith-122b":
             pins.append(f'FLASH_LOCAL_IMAGE="{FL_IMAGE}"')
         unit = self.sd / f"qwen38-{lane}.service"

@@ -25,6 +25,8 @@ happens to exist.
 | unc | edp1096/Huihui-...-abliterated-NVFP4 | not yet checked: derive of a derive, both layers must pass |
 | fp8 | Qwen/Qwen3.8-27B-FP8 | not yet checked |
 | uncfp8 | edp1096/Huihui-...-FP8 | not yet checked |
+| arete | atakans/Arete-27B-NVFP4 | not yet checked: Apache-2.0 on both layers (NousResearch/Arete-27B and this quantization), verify |
+| daisyrose | RadixArk/DaisyRose-27B-NVFP4 | not yet checked: Apache-2.0 on both layers (RadixArk's fine-tune of Qwen3.8-27B and this quantization, one owner), verify |
 | flash | RadixArk/Qwen3.8-Flash-Next-NVFP4 | not yet checked |
 | flash-nvda | nvidia/Qwen3.8-Flash-Next-NVFP4 | not yet checked |
 | flash-unc | dealignai/...-ABLITERATED-NVFP4 | not yet checked: verify both layers |
@@ -34,6 +36,7 @@ happens to exist.
 | qwen-image-turbo | Qwen/Qwen-Image-2.1-Turbo | not yet checked: same Qwen Research licence as the base |
 | minimax-h3 | MiniMaxAI/MiniMax-H3 | not yet checked: own licence, read it before any redistribution |
 | video-turbo | larryvrh/MiniMax-H3-Turbo-Lora | not yet checked: Apache-2.0 on its card |
+| minimax-h3-image | MiniMaxAI/MiniMax-H3-Image | not yet checked: own licence, not granted in the EU, the UK, South Korea or the US |
 | images (2) | lmsysorg/sglang@sha256:... | copied whole by digest: the Apache-2.0 SGLang images carry their license inside; keep it there |
 
 No row is a conclusion until this table says one, with a date.

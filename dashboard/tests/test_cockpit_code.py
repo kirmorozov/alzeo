@@ -123,7 +123,7 @@ class Fingerprint(unittest.TestCase):
         self.assertEqual({u: {k: v for k, v in row.items() if k not in ("pinned", "window")} for u, row in table.items()},
                          self.ck.en.page_table())
         self.assertTrue(all("pinned" in row and "window" in row for row in table.values()), table)
-        self.assertEqual(table["qwen38-sglang.service"]["label"], "SGLang 0.5.22")
+        self.assertEqual(table["qwen38-sglang.service"]["label"], "SGLang 1.0.0")
 
     def test_each_units_window_as_its_unit_starts_it(self):
         # FLASH_LOCAL_CONTEXT=1m (discussion #63): the page says the window the unit runs, read from the unit file
@@ -215,7 +215,7 @@ class TabsAgree(unittest.TestCase):
     def test_every_view_the_browser_checks_walk_is_a_view_that_exists(self):
         import re
         rail = re.findall(r'class="nav" data-view="([a-z-]+)"', self.html)
-        for name in ("monkey-check.mjs", "mobile-check.mjs"):
+        for name in ("monkey-check.mjs", "mobile-check.mjs", "touch-check.mjs"):
             src = (DASH / "tests" / name).read_text()
             m = re.search(r"const VIEWS = \[([^\]]+)\]", src)
             self.assertTrue(m, f"{name} no longer declares a VIEWS array")

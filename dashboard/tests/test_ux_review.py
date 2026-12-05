@@ -213,12 +213,29 @@ class LibrarysEngineImagesFitTheirPanel(unittest.TestCase):
         showView('library'); await __settle(); await __settle();
         report([...$('reg-images').tBodies[0].rows[0].cells].map(c => ({text: c.textContent, cls: c.className})));
         """ % json.dumps(reg))
-        self.assertEqual([c["text"] for c in r], [ref, "24.4GB", "bc7762f87a5e"])
+        # and its Delete, in a column of its own (storage, v1.51.0): the name keeps its cell to itself
+        self.assertEqual([c["text"] for c in r], [ref, "24.4GB", "bc7762f87a5e", "Delete"])
         name = r[0]["cls"].split()
         # a rule under no @media: the phone's stacked rows already break anywhere, the desk did not
         breaks = [sel for sel, media, decl in css_rules() if not media and re.search(r"overflow-wrap:\s*anywhere", decl)
                   and any(re.fullmatch(r"\.tbl\s+(td)?\.%s" % re.escape(c), s.strip()) for c in name for s in sel.split(","))]
         self.assertTrue(breaks, "no rule at every width lets the image's name break anywhere")
+
+
+class TheInventorysNamesFitTheirPanel(unittest.TestCase):
+    """An image's row of "What this repo installed" gives each of its names since v1.59.1 (discussion 78), a digest among
+    them: one word of 88 characters, which would push the table past its panel behind a scroll nothing shows."""
+
+    def test_the_names_of_an_image_break_anywhere(self):
+        what = "qwen38-pinned:27b-02dea624d027 lmsysorg/sglang@sha256:" + "e3" * 32 + " (36.5GB)"
+        r = run(self, r"""
+        __fetch = async (url, init) => url.startsWith('/api/inventory') ? __response(200, {items: [{kind: 'image', what: %s}]})
+          : new Promise(() => {});
+        await scanInventory();
+        report([...$('inv-table').tBodies[0].rows[0].cells].map(c => ({text: c.textContent, cls: c.className})));
+        """ % json.dumps(what))
+        self.assertEqual([c["text"] for c in r], ["image", what])
+        self.assertIn("brk", r[1]["cls"].split())
 
 
 class LibrarysSizesKeepTheirUnit(unittest.TestCase):

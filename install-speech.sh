@@ -18,10 +18,10 @@
 # small cores, with each engine on cores of its own, the flash lane did not move. So this
 # lane hides the GPU, takes the small cores only, and runs beside any other lane.
 #
-# NOT IN THE ONE COMMAND YET. ./install.sh does not run this: the lane is new, and is
-# installed on purpose, by this script. It is not started at boot unless SPEECH_BOOT=1:
-# running, it holds 2.5 to 2.7 GB of host memory (4.2 with the 1.7B) that a flash lane's
-# long prompts also want.
+# IN THE ONE COMMAND since v1.58.0: ./install.sh runs this (its speech_step; --no-speech
+# leaves it out of a run), whole on a box without the lane, with --no-smoke on one that has
+# it. It is not started at boot unless SPEECH_BOOT=1: running, it holds 2.5 to 2.7 GB of
+# host memory (4.2 with the 1.7B) that a flash lane's long prompts also want.
 set -euo pipefail
 # One spelling of the home, without a trailing slash, as install.sh says why: the cockpit's
 # exact-argv sudoers is rendered from it and has to match the cockpit's own calls (2026-10-22).
@@ -133,7 +133,8 @@ if [ "$ACTION" = uninstall ]; then
     sudo rm -f "$INSTALLED"; sudo systemctl daemon-reload
     echo "unit removed"
   fi
-  rm -f "$LAUNCHER"
+  # and install.sh's marker of a lane that had not proved it serves, beside the launcher
+  rm -f "$LAUNCHER" "${LAUNCHER%/*}/speech.unproved"
   # Only what this script put there: LANE_DIR can be shared with other work. The models
   # stay, as the image and video lanes keep their weights: the reclaim command is printed.
   if [ -d "$LANE_DIR" ]; then
@@ -173,7 +174,7 @@ python3 -c 'import venv, ensurepip' 2>/dev/null || die "python3-venv is missing 
 existing(){ local p="$1"; while [ ! -e "$p" ]; do p="$(dirname "$p")"; done; printf '%s\n' "$p"; }
 free_gb(){ { df -BG --output=avail "$(existing "$1")" 2>/dev/null || true; } | tail -1 | tr -dc '0-9'; }
 FREE="$(free_gb "$LANE_DIR")"; WANT=$((MODELS_GB + RUNTIME_GB + 1))
-[ "${FREE:-0}" -ge "$WANT" ] || die "${FREE:-?} GB free under $LANE_DIR, this lane needs about $WANT GB. Free some space, or point SPEECH_LANE_DIR at a bigger disk."
+[ "${FREE:-0}" -ge "$WANT" ] || die "${FREE:-?} GiB free under $LANE_DIR, this lane needs about $WANT GiB. Free some space, or point SPEECH_LANE_DIR at a bigger disk."
 # The ports must be ours or free: another service on them would answer the proof.
 for p in "$PORT" "$ASR_PORT"; do
   if ss -ltnH "sport = :$p" 2>/dev/null | grep -q . && ! systemctl is-active --quiet "$UNIT" 2>/dev/null; then
@@ -204,8 +205,15 @@ else
   # memory edge is the one place a compile could hurt it.
   JOBS=$(( $(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo) / 3 ))
   [ "$JOBS" -ge 1 ] || JOBS=1; [ "$JOBS" -le "${#CORE_LIST[@]}" ] || JOBS=${#CORE_LIST[@]}
+  # And no web UI: llama.cpp's build downloads a prebuilt one from a Hugging Face bucket by build number,
+  # and a shallow fetch has build number 1, which is not there, so it took "latest". The day upstream's
+  # UI changed its files, this commit's own check refused them ("UI: missing required asset(s)") and
+  # every new install failed (issue #75, 2026-11-22). The lane serves an API, never that page. A build
+  # directory that failed that way keeps the downloaded files and would embed them again: they go first.
+  rm -rf "$LLAMA_DIR/build/tools/ui"
   cmake -S "$LLAMA_DIR" -B "$LLAMA_DIR/build" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF \
-    -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF > "$BUILD_LOG" 2>&1 \
+    -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF > "$BUILD_LOG" 2>&1 \
     && taskset -c "$ASR_CPUS,$TTS_CPUS" cmake --build "$LLAMA_DIR/build" -j "$JOBS" --target llama-server \
        >> "$BUILD_LOG" 2>&1 \
     || { tail -20 "$BUILD_LOG"; die "the llama.cpp build failed; the lines above and $BUILD_LOG say why."; }
@@ -215,14 +223,32 @@ fi
 LLAMA_SERVER="$LLAMA_DIR/build/bin/llama-server"
 
 step "3/6 Python runtime ($VENV)"
+NEW_VENV=0
 if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -m pip --version >/dev/null 2>&1; then
   python3 -m venv --clear "$VENV" || die "could not make the venv at $VENV"
+  NEW_VENV=1
 fi
-"$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null
-# Wheels only: every pin has an aarch64 wheel, so nothing is compiled and no header or
-# compiler is needed (the image and video lanes learned that the hard way with python3-dev).
-"$VENV/bin/pip" install --quiet --only-binary :all: -r "$HERE/speech-requirements.txt" \
-  || die "the venv's packages did not install. Causes: no internet, or PyPI without a wheel for this Python (python3 --version should say 3.12)."
+# The pins this venv was filled from, by the sha256 of the requirements file: a venv already at them asks PyPI
+# nothing. install.sh runs this at every update since v1.58.0, and "pip install --upgrade pip" asked the index each
+# time, with nothing to say its failure: an update made while PyPI did not answer ended this installer on a lane
+# that was installed and serving (review of v1.58.0, 2026-11-23).
+REQ_SHA="$(sha256sum "$HERE/speech-requirements.txt" | cut -d' ' -f1)"; REQ_STAMP="$VENV/.qwen38-requirements"
+if [ "$NEW_VENV" -eq 0 ] && [ "$(cat "$REQ_STAMP" 2>/dev/null || true)" = "$REQ_SHA" ]; then
+  echo "packages already at this release's pins"
+else
+  # (a freeze that fails is an empty list, not the end of this script under pipefail)
+  pkgs(){ { "$VENV/bin/python" -m pip freeze 2>/dev/null || true; } | sha256sum; }
+  PKGS_BEFORE="$(pkgs)"
+  # pip's own upgrade is a convenience on a new venv, never a reason to stop
+  [ "$NEW_VENV" -eq 0 ] || "$VENV/bin/python" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
+  # Wheels only: every pin has an aarch64 wheel, so nothing is compiled and no header or
+  # compiler is needed (the image and video lanes learned that the hard way with python3-dev).
+  "$VENV/bin/pip" install --quiet --only-binary :all: -r "$HERE/speech-requirements.txt" \
+    || die "the venv's packages did not install. Causes: no internet, or PyPI without a wheel for this Python (python3 --version should say 3.12)."
+  printf '%s\n' "$REQ_SHA" > "$REQ_STAMP"
+  # a running lane serves the packages it loaded: restarted only when one moved
+  [ "$PKGS_BEFORE" = "$(pkgs)" ] || CHANGED=1
+fi
 cmp -s "$HERE/speech-server.py" "$LANE_DIR/speech-server.py" \
   || { install -m 644 "$HERE/speech-server.py" "$LANE_DIR/speech-server.py"; CHANGED=1; }
 echo "venv ready: kokoro-onnx $("$VENV/bin/python" -c 'import importlib.metadata as m; print(m.version("kokoro-onnx"))')"
@@ -348,6 +374,8 @@ if [ -r "$CG/cpu.stat" ]; then
   echo "   memory : $(awk -v k="$RSS_KB" 'BEGIN { printf "%.1f GiB", k / 1048576 }') resident"
 fi
 
+# proved: install.sh's marker of a lane that had not proved it serves goes (its speech_step)
+rm -f "$CONFIG_DIR/speech.unproved"
 step "Done: the speech lane is installed and proved it hears what it says, on $BIND:$PORT"
 echo "  transcribe : curl http://$BIND:$PORT/v1/audio/transcriptions -F file=@audio.wav -F language=en"
 echo "  speak      : curl http://$BIND:$PORT/v1/audio/speech -H 'Content-Type: application/json' \\"

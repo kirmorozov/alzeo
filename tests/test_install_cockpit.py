@@ -109,6 +109,16 @@ class TheWiring(unittest.TestCase):
         # when opencode is there, and its failure is caught either way.
         self.assertIn('command -v opencode >/dev/null 2>&1', self.src)
 
+    def test_the_summary_says_how_to_open_it_on_the_boxs_own_screen(self):
+        # the address the installer gives is the tailnet's, which the box's own screen has no need of (2026-11-30)
+        start = self.src.index("    if [ -n \"$COCKPIT_URL\" ]; then\n")
+        block = self.src[start:self.src.index("      esac\n", start) + len("      esac\n")] + "    fi\n"
+        def summary(url):
+            return subprocess.run(["bash", "-c", f"set -euo pipefail\nCOCKPIT_URL={url}; CK_PORT=30090\n" + block],
+                                  capture_output=True, text=True, timeout=30).stdout
+        self.assertIn("on this box's own screen: http://localhost:30090", summary("http://100.64.0.7:30090"))
+        self.assertIn("ssh -N -L 30090:127.0.0.1:30090", summary("http://127.0.0.1:30090"))
+
     def test_the_summary_leads_with_the_cockpit_url(self):
         self.assertIn("OPEN THE COCKPIT", self.src)
         self.assertIn('COCKPIT_URL="http://$CK_HOST:${CK_PORT:-30090}"', self.src)
@@ -214,12 +224,12 @@ class TheSummaryComesOutOnce(unittest.TestCase):
     twice at the end of every install (reference box, 2026-09-23). The nested run says
     only what is new: the relay and, when it applies, the key warning."""
 
-    def summary(self, quiet):
+    def summary(self, quiet, bind="0.0.0.0", curl_rc=0):
         text = (REPO / "dashboard" / "install-dashboard.sh").read_text()
         start = text.index("# DASH_QUIET=1:")
         body = text[start:]
         home = tempfile.mkdtemp(prefix="dash-sum-")
-        script = ("set -euo pipefail\nPROBE=127.0.0.1; PORT=30090; BIND=0.0.0.0; AGENT_PORT=30091; "
+        script = (f"set -euo pipefail\ncurl(){{ return {curl_rc}; }}\nPROBE=127.0.0.1; PORT=30090; BIND={bind}; AGENT_PORT=30091; "
                   "AGENT_BIND=tailscale; AGENT_UPSTREAM=http://127.0.0.1:4096; UNIT=qwen38-dashboard.service; "
                   f"INSTALLED=/etc/systemd/system/qwen38-dashboard.service; HOME={home}\n" + body)
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
@@ -238,6 +248,17 @@ class TheSummaryComesOutOnce(unittest.TestCase):
         self.assertIn("WARNING:", out, "a missing key still has to be said")
         for line in ("Alzeo cockpit:", "Bound to", "Remove with:"):
             self.assertNotIn(line, out)
+
+    def test_a_cockpit_on_one_address_is_said_with_the_boxs_own_screen(self):
+        out = self.summary("0", bind="100.64.0.7")
+        self.assertIn("Alzeo cockpit: http://100.64.0.7:30090, and http://localhost:30090 on the box's own screen", out)
+        self.assertNotIn("does not answer on", out)
+        self.assertIn("tailscale:30091 and this box's 127.0.0.1", out)
+
+    def test_an_address_that_is_not_there_yet_is_a_note(self):
+        # Tailscale down at the install: the cockpit serves the box and takes the address when it comes
+        out = self.summary("0", bind="100.64.0.7", curl_rc=7)
+        self.assertIn("NOTE: it does not answer on 100.64.0.7 yet", out)
 
     def test_the_agent_installer_asks_for_the_quiet_run(self):
         self.assertIn("DASH_QUIET=1", (REPO / "dashboard" / "install-agent.sh").read_text())

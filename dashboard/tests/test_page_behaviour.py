@@ -34,6 +34,16 @@ const UNITS = {units: {'qwen38-sglang.service': {active: 'active', enabled: 'ena
                        'qwen38-nemotron-super.service': {active: 'inactive', enabled: 'disabled'},
                        'qwen38-flash-local.service': {active: 'inactive', enabled: 'disabled'},
                        'qwen38-ornith-122b.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-flash-unsloth.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-image-h3.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-transcribe.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-lfm25.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-lfm3.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-inkling.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-qwen4-35b.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-embed.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-clipstral.service': {active: 'inactive', enabled: 'disabled'},
+                       'qwen38-ocr.service': {active: 'inactive', enabled: 'disabled'},
                        'qwen38-keepalive.service': {active: 'active', enabled: 'enabled'}}};
 const life = (engines, extra) => Object.assign({engines, events: [], blocked: {}}, extra || {});
 const eng = (state, extra) => Object.assign({state, target: 'stock', elapsed: 600}, extra || {});
@@ -127,15 +137,24 @@ class TheKolibriLaneIsSaidAsItIs(unittest.TestCase):
 
     def test_what_its_vllm_has_no_route_for_is_refused_with_why(self):
         r = run(self, self.KOLIBRI + r"""
-        askAction('abort_all', {}, []);
-        report({toast: toastText(), flush: cannotWhy('flush_cache'), fit: cannotWhy('fit_opencode'),
+        askAction('flush_cache', {}, []);
+        report({toast: toastText(), fit: cannotWhy('fit_opencode'),
                 smoke: cannotWhy('smoke'), sheet: !$('scrim').hidden});
         """)
-        self.assertIn("no route that aborts", r["toast"])
-        self.assertIn("no cache flush route", r["flush"])
+        self.assertIn("no cache flush route", r["toast"])
         self.assertIn("nothing to fit", r["fit"])
         self.assertEqual(r["smoke"], "", "the smoke probe works there")
         self.assertFalse(r["sheet"], "no confirmation sheet opened for an action that can only fail")
+
+    def test_abort_all_is_offered_there_through_the_proxy(self):
+        # refused "has no route that aborts its generations" since the proxy stops vLLM's too (v1.40.3), while the Machine
+        # view said so of the memory floor's stop (found 2026-11-30)
+        r = run(self, self.KOLIBRI + r"""
+        askAction('abort_all', {}, []);
+        report({sheet: !$('scrim').hidden, toast: toastText(), why: cannotWhy('abort_all'), lede: txt('sh-lede')});
+        """)
+        self.assertEqual((r["sheet"], r["toast"], r["why"]), (True, "", ""))
+        self.assertIn("vLLM, the proxy closes each connection it relays", r["lede"])
 
     def test_traffic_says_kolibri_serves_and_reads_its_own_cache(self):
         r = run(self, self.KOLIBRI + r"""
@@ -240,7 +259,8 @@ class TheKolibriLaneIsSaidAsItIs(unittest.TestCase):
         """)
         self.assertNotIn("proxy ceiling", r["kol"], "the switch to Kolibri never touches it")
         self.assertIn("makes Kolibri-1 opencode's default model", r["kol"])
-        self.assertIn("proxy ceiling", r["q"])
+        self.assertNotIn("proxy ceiling", r["q"], "nor any other, since v1.18.7")
+        self.assertIn("rewrites its unit and the opencode default model", r["q"])
 
     def test_on_a_qwen_lane_nothing_is_refused(self):
         r = run(self, r"""
@@ -254,7 +274,8 @@ class EachVllmLaneIsSaidByItsOwnName(unittest.TestCase):
     """The page said "the Nemotron lanes" and "The Nemotron lane" for Bolt and for Super VL, one sentence for the two,
     and "the Kolibri lane" and "the Ornith lane" beside the official names of every other view: the probe's lines, the
     request id override, the pool guard and the actions their vLLM has no route for (found 2026-11-10). Each says the
-    lane that serves, by its official name (Hasan, 2026-11-10)."""
+    lane that serves, by its official name (Hasan, 2026-11-10), and its engine: the llama.cpp lane's pool guard read
+    "armed at 60 % held" while that guard cannot flush it (v1.48, found by this test)."""
 
     SERVES = r"""
     const U = JSON.parse(JSON.stringify(UNITS));
@@ -272,7 +293,9 @@ class EachVllmLaneIsSaidByItsOwnName(unittest.TestCase):
              ("qwen38-nemotron.service", "nemotron", "Nemotron 3.5 Bolt"),
              ("qwen38-nemotron-super.service", "nemotron-super", "Nemotron 3.5 Super VL"),
              ("qwen38-flash-local.service", "flash-local", "Qwen3.8 Flash-Next FP4-Local"),
-             ("qwen38-ornith-122b.service", "ornith-122b", "Ornith 1.5 122B"))
+             ("qwen38-ornith-122b.service", "ornith-122b", "Ornith 1.5 122B"),
+             ("qwen38-flash-unsloth.service", "flash-unsloth", "Qwen3.8 Flash-Next Unsloth GGUF"),
+             ("qwen38-lfm3.service", "lfm3", "Liquid AI LFM3"))
 
     def test_each_says_the_lane_that_serves(self):
         for unit, target, name in self.LANES:
@@ -281,12 +304,373 @@ class EachVllmLaneIsSaidByItsOwnName(unittest.TestCase):
                 self.assertEqual(r["probe"], f"not run: the {name} lane is checked by its own /health")
                 self.assertEqual(r["last"], f"none on the {name} lane")
                 self.assertEqual(r["override"], f"not on the {name} lane (an SGLang setting)")
-                self.assertEqual(r["guard"], f"not on the {name} lane: vLLM has no cache flush route, and evicts its "
-                                             "prefix cache by itself")
-                for k in ("flush", "abort", "fit"):
+                engine, cache = ("llama.cpp", "prompt") if unit == "qwen38-flash-unsloth.service" else ("vLLM", "prefix")
+                self.assertEqual(r["guard"], f"not on the {name} lane: {engine} has no cache flush route, and evicts its "
+                                             f"{cache} cache by itself")
+                for k in ("flush", "fit"):
                     self.assertTrue(r[k].startswith(f"The {name} lane"), r[k])
+                self.assertEqual(r["abort"], "", "the proxy stops its generations")
                 said = json.dumps(r)
                 self.assertEqual([x for _, _, x in self.LANES if x != name and x in said], [])
+
+
+class TheLfm3LaneReadsAsAVllmLane(unittest.TestCase):
+    """The Liquid AI LFM3 lane runs vLLM's own nightly, no drafter: the Traffic view reads its counters as the other vLLM
+    lanes', says it serves on vLLM in its own name and that it runs no draft model, and Logs opens its container."""
+
+    SERVES = r"""
+    const U = JSON.parse(JSON.stringify(UNITS));
+    U.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
+    U.units['qwen38-lfm3.service'] = {active: 'active', enabled: 'enabled'};
+    feed({config: CONFIG, units: U, lifecycle: life({'qwen38-lfm3.service': eng('ready', {target: 'lfm3'})})});
+    """
+
+    def test_traffic_says_it_serves_on_vllm_with_no_draft_model(self):
+        r = run(self, self.SERVES + r"""
+        feed({engine_fast: {load: [{num_reqs: 1, num_waiting_reqs: 0, num_tokens: 2000000, num_used_tokens: 500000,
+                                    accept_len: 3.5}]}});
+        feed({metrics: {lane: null}, decode: {lane: null}});    // what the server sends on a vLLM lane
+        report({verdict: txt('wm-verdict'), cap: txt('wm-cap'), acc: txt('tr-acc'), kv: txt('tr-kv')});
+        """)
+        self.assertEqual(r["verdict"], "The Liquid AI LFM3 lane serves on vLLM: its counters come with the next read.")
+        self.assertEqual(r["cap"], "Liquid AI LFM3: vLLM")
+        self.assertEqual((r["acc"], r["kv"]), ("no draft model", "25.0 %"))
+
+    def test_logs_opens_its_container(self):
+        r = run(self, self.SERVES + r"""
+        __fetch = async () => __response(200, {lines: []});
+        showView('logs'); await __settle();
+        report($('log-src').value);
+        """)
+        self.assertEqual(r, "qwen38-lfm3")
+
+    def test_logs_offers_its_container_and_its_journal(self):
+        r = run(self, r"""report([...$('log-src').options].map(o => o.value));""")
+        self.assertIn("qwen38-lfm3", r)
+        self.assertIn("qwen38-lfm3.service", r)
+
+
+class TheTranscribeLaneServesNoText(unittest.TestCase):
+    """The NVIDIA Nemotron Transcribe lane holds the GPU but serves no text, on its own port: the
+    text engine's panel stays closed, Smoke, Flush and Abort are refused with the reason, and Now
+    says no text lane serves. textReady() counted it before (review of 2026-11-19): the actions
+    stayed allowed against the closed :30000 and Now read "reading the lane that serves…"."""
+
+    SERVES = r"""
+    const U = JSON.parse(JSON.stringify(UNITS));
+    U.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
+    U.units['qwen38-transcribe.service'] = {active: 'active', enabled: 'enabled'};
+    feed({config: CONFIG, units: U, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+    """
+
+    WHY = "The NVIDIA Nemotron Transcribe lane is serving: this talks to the text engine, which is not running."
+
+    def test_text_ready_is_false_the_reason_names_the_lane_and_the_traffic_caption_says_it(self):
+        r = run(self, self.SERVES + r"""
+        report({ready: textReady(), why: noEngineWhy(), trCap: txt('tr-cap')});
+        """)
+        self.assertEqual(r, {"ready": False, "why": self.WHY,
+                             "trCap": "no text engine: the NVIDIA Nemotron Transcribe lane serves"})
+
+    def test_smoke_flush_and_abort_are_disabled_with_that_reason(self):
+        r = run(self, self.SERVES + r"""
+        openMenu(); applyBusy();
+        report([...document.querySelectorAll('#menu-list [data-act]')]
+          .filter(b => ['smoke', 'flush_cache', 'abort_all'].includes(b.dataset.act))
+          .map(b => [b.dataset.act, b.disabled, b.title]));
+        """)
+        self.assertEqual([x[0] for x in r], ["smoke", "flush_cache", "abort_all"])
+        for act, disabled, title in r:
+            self.assertEqual((disabled, title), (True, self.WHY), r)
+
+    def test_the_engine_facts_panel_stays_closed_and_says_why(self):
+        r = run(self, self.SERVES + r"""
+        renderEngineFacts();
+        report({factsHidden: $('eng-facts').hidden, down: txt('eng-down')});
+        """)
+        self.assertEqual(r, {"factsHidden": True,
+                             "down": "The NVIDIA Nemotron Transcribe lane is serving, so there is no text engine: it answers on its own port."})
+
+    def test_now_says_no_text_lane_serves(self):
+        r = run(self, self.SERVES + r"""
+        location.hostname = '127.0.0.1';
+        feed({engine_info: {served_target: 'transcribe', info: {served_model_name: ''}},
+              api: {known: true, port: 30001, bind: '127.0.0.1', tls: false, client_keys: false,
+                    key_file: '/home/u/.config/qwen38/api-key', addresses: []}});
+        report(txt('api-facts'));
+        """)
+        self.assertIn("Modelno text lane serves now", r)
+
+    def test_logs_opens_its_container(self):
+        """defaultLogSource() had no branch for the transcribe lane: with it serving, Logs opened
+        qwen38-sglang's container (review of 2026-11-19)."""
+        r = run(self, self.SERVES + r"""
+        __fetch = async () => __response(200, {lines: []});
+        showView('logs'); await __settle();
+        report($('log-src').value);
+        """)
+        self.assertEqual(r, "qwen38-transcribe")
+
+
+
+class EveryLanesLogsOpenItsContainer(unittest.TestCase):
+    def test_each_lane_that_serves_opens_its_own_container(self):
+        """defaultLogSource() names each lane's container by a branch of its own, and a lane added without one fell back
+        to the 27B's container: the transcribe lane (review of 2026-11-19), then the Qwen4 35B-A3B lane (code review of
+        v1.62.0). Every lane of the rack that runs in a container, serving alone: Logs opens that container."""
+        r = run(self, r"""
+        __fetch = async () => __response(200, {lines: []});
+        const out = {};
+        for (const u of LANE_UNITS) {
+          if (isImageLane(u) || u === VIDEO_UNIT) continue;          // no container of their own: their journal
+          if (BESIDE_UNITS.has(u)) continue;                         // beside the lane that serves, never it: a branch of their own
+          const U = JSON.parse(JSON.stringify(UNITS));
+          for (const k of Object.keys(U.units)) if (k !== 'qwen38-keepalive.service') U.units[k] = {active: 'inactive', enabled: 'disabled'};
+          U.units[u] = {active: 'active', enabled: 'enabled'};
+          feed({config: CONFIG, units: U, lifecycle: life({[u]: eng('ready', {target: (LANE_TARGETS[u] || ['stock'])[0]})})});
+          out[u] = defaultLogSource();
+        }
+        report(out);
+        """)
+        self.assertGreaterEqual(len(r), 12, r)
+        for unit, src in r.items():
+            with self.subTest(unit=unit):
+                self.assertEqual(src, unit[:-len(".service")])
+
+class TheTranscribeLaneOnNow(unittest.TestCase):
+    """The lane that serves speech to text was treated as a text lane by the Now view: the capsule
+    said ready while the Activity panel said "Requests: 0, nothing running" and "KV pool held:
+    waiting for the engine", and nothing on the screen showed the lane transcribing (review of
+    v1.53.0, 2026-11-19, finding 1). The engine reads stay on the text port, which this lane's
+    Conflicts= close: its own port is the one to show."""
+
+    SERVES = r"""
+    const U = JSON.parse(JSON.stringify(UNITS));
+    U.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
+    U.units['qwen38-transcribe.service'] = {active: 'active', enabled: 'enabled'};
+    const api = {known: true, port: 30001, bind: '127.0.0.1', tls: false, client_keys: false,
+                 key_file: '/home/u/.config/qwen38/box.key', addresses: [],
+                 transcribe: {installed: true, base: 'http://127.0.0.1:30036', port: 30036}};
+    feed({config: CONFIG, units: U, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})}),
+          api: api, engine_info: {served_target: 'transcribe', info: {served_model_name: ''}}});
+    """
+    BOOT = SERVES.replace("eng('ready', {target: 'transcribe'})", "eng('loading-weights', {target: 'transcribe'})")
+    DEGRADED = SERVES.replace("eng('ready', {target: 'transcribe'})", "eng('degraded', {target: 'transcribe'})")
+
+    def test_the_activity_panel_says_speech_to_text_and_where_it_listens(self):
+        r = run(self, self.SERVES + r"""
+        report({title: txt('act-title'), v: txt('act-v'), k: txt('act-k'), facts: txt('act-facts')});
+        """)
+        self.assertEqual(r["title"], "Speech to text")
+        self.assertEqual(r["v"], "on its own port")
+        self.assertIn("does not relay it", r["k"])
+        self.assertIn("http://127.0.0.1:30036", r["facts"])
+        self.assertNotIn("waiting for the engine", r["facts"])
+        self.assertNotIn("nothing running", r["facts"])
+
+    def test_the_capsule_says_speech_to_text_not_a_kv_pool(self):
+        r = run(self, self.SERVES + r"""report(txt('serving-sub'));""")
+        self.assertIn("speech to text, on its own port", r)
+        self.assertNotIn("KV pool", r)
+        self.assertIn("up 10 min", r)
+
+    def test_connect_a_client_offers_its_own_address_routes_and_a_copyable_test(self):
+        r = run(self, self.SERVES + r"""
+        let copied = null; navigator.clipboard.writeText = async t => { copied = t; };
+        const icons = [...$('api-facts').querySelectorAll('.copy-icon')];
+        const labels = icons.map(b => b.getAttribute('aria-label'));
+        const b = icons.find(x => x.getAttribute('aria-label') === 'Copy a transcribe test');
+        b.click(); await __settle();
+        report({facts: txt('api-facts'), labels, copied});
+        """)
+        self.assertIn("http://127.0.0.1:30036", r["facts"])
+        self.assertIn("/v1/audio/transcriptions", r["facts"])
+        self.assertIn("does not relay this lane", r["facts"])
+        self.assertIn("503", r["facts"])
+        self.assertIn("Copy a transcribe test", r["labels"])
+        self.assertNotIn("Copy a test", r["labels"])
+        self.assertIn("curl -s http://127.0.0.1:30036/v1/audio/transcriptions -H @-", r["copied"])
+        self.assertIn("-F file=@meeting.wav -F language=fr", r["copied"])
+        self.assertIn("$(cat /home/u/.config/qwen38/box.key)", r["copied"])
+
+    def test_while_a_text_lane_serves_no_transcribe_rows(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready', {target: 'stock'})}),
+              api: {known: true, port: 30001, bind: '127.0.0.1', tls: false, client_keys: false,
+                    key_file: '/home/u/.config/qwen38/box.key', addresses: [],
+                    transcribe: {installed: true, base: 'http://127.0.0.1:30036', port: 30036}},
+              engine_info: {served_target: 'stock', info: {served_model_name: 'qwen3.8-27b'}}});
+        const labels = [...$('api-facts').querySelectorAll('.copy-icon')].map(b => b.getAttribute('aria-label'));
+        report({facts: txt('api-facts'), labels});
+        """)
+        self.assertNotIn("30036", r["facts"])
+        self.assertNotIn("Copy a transcribe test", r["labels"])
+        self.assertIn("Copy a test call", r["labels"])
+
+    def test_while_the_lane_boots_no_transcribe_test_is_offered(self):
+        """"Copy a transcribe test" was offered as soon as the lane was not stopped, so during its boot
+        the copied curl failed, connection refused on its port: it is offered only at ready or degraded,
+        like the capsule (second review of v1.53.0, 2026-11-19)."""
+        r = run(self, self.BOOT + r"""
+        const labels = [...$('api-facts').querySelectorAll('.copy-icon')].map(b => b.getAttribute('aria-label'));
+        report({facts: txt('api-facts'), labels});
+        """)
+        self.assertNotIn("Copy a transcribe test", r["labels"])
+        self.assertNotIn("30036", r["facts"])
+
+    def test_at_degraded_the_transcribe_test_is_offered(self):
+        r = run(self, self.DEGRADED + r"""
+        report([...$('api-facts').querySelectorAll('.copy-icon')].map(b => b.getAttribute('aria-label')));
+        """)
+        self.assertIn("Copy a transcribe test", r)
+
+
+
+class ThePoolLegendNamesNoLaneWhenNoneServes(unittest.TestCase):
+    """The reservoir's legend named a "lane" segment while no lane served: its first item read
+    "lane, GPU allocations: 0.0 GiB" of nothing (review of v1.53.0, 2026-11-19)."""
+
+    def test_the_legend_says_gpu_allocations_alone(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('stopped')}),
+              machine: {mem: {MemTotal: 128e9, MemAvailable: 100e9, Cached: 5e9, SwapTotal: 0, SwapFree: 0}},
+              gpu: {procs: []}});
+        report(txt('pool-legend'));
+        """)
+        self.assertIn("GPU allocations", r)
+        self.assertNotIn("lane, GPU allocations", r)
+
+    def test_a_serving_lane_keeps_its_name_in_the_legend(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')}),
+              machine: {mem: {MemTotal: 128e9, MemAvailable: 100e9, Cached: 5e9, SwapTotal: 0, SwapFree: 0}},
+              gpu: {procs: [{mem: '40000 MiB'}]}});
+        report(txt('pool-legend'));
+        """)
+        self.assertIn("RadixArk, GPU allocations", r)
+
+
+class CopyATestIsOfferedOnlyWhenAModelIsKnown(unittest.TestCase):
+    """"Copy a test" copied a curl with "model":"MODEL" while no text lane served, and the proxy
+    answers 503 then (review of v1.53.0, 2026-11-19): the button was built in every case."""
+
+    API = r"""
+    const api = {known: true, port: 30001, bind: '127.0.0.1', tls: false, client_keys: false,
+                 key_file: '/home/u/.config/qwen38/api-key', addresses: []};
+    const buttons = () => [...$('api-facts').querySelectorAll('.copy-icon')].map(b => b.getAttribute('aria-label'));
+    let copied = null; navigator.clipboard.writeText = async t => { copied = t; };
+    """
+
+    def test_nothing_serving_no_test_button(self):
+        r = run(self, self.API + r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('stopped')}), api: api});
+        report(buttons());
+        """)
+        self.assertNotIn("Copy a test call", r)
+        self.assertIn("Copy the OpenAI API address", r)
+
+    def test_a_text_lane_serving_the_test_names_its_model(self):
+        r = run(self, self.API + r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready', {target: 'stock'})}),
+              engine_info: {served_target: 'stock', info: {served_model_name: 'qwen3.8-27b'}}, api: api});
+        const labels = buttons();
+        const b = [...$('api-facts').querySelectorAll('.copy-icon')].find(b => b.getAttribute('aria-label') === 'Copy a test call');
+        b.click(); await __settle();
+        report({labels, copied});
+        """)
+        self.assertIn("Copy a test call", r["labels"])
+        self.assertIn('"model":"qwen3.8-27b"', r["copied"])
+        self.assertNotIn("MODEL", r["copied"])
+        self.assertIn("$(cat /home/u/.config/qwen38/api-key)", r["copied"])
+
+
+class TheGpuProcsTableStacksOnAPhone(unittest.TestCase):
+    """The Machine view's GPU processes table kept its three columns on a phone, where every other
+    table of the page becomes cards or scrolls (review of v1.53.0, 2026-11-19): it had neither
+    .stack nor a .scroll-x, and its cells carried no column name. (The Traffic view's orphan table
+    is another task's, feat/traffic-hors-proxy.)"""
+
+    def test_it_carries_the_stack_class(self):
+        r = run(self, r"""report($('gpu-procs').className);""")
+        self.assertIn("stack", r.split())
+
+    def test_its_cells_carry_their_column_names(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({}),
+              gpu: {procs: [{pid: 42, mem: '1024 MiB', name: 'sglang'}]}});
+        report([...$('gpu-procs').tBodies[0].rows[0].cells].map(c => c.dataset.label || null));
+        """)
+        self.assertEqual(r, ["Process", "PID", "Memory"])
+
+
+
+class TheFitButtonRefusesBeforeTheClick(unittest.TestCase):
+    """Settings' "Fit the limits to this engine" stayed active on the lanes whose opencode limits
+    are their own (LFM3, Kolibri, the vLLM and llama.cpp lanes) and learned the reason only from a
+    toast after the click, where the actions menu pre-disables the same action (review of v1.53.0,
+    2026-11-19)."""
+
+    OC = r"""
+    const oc = {enabled: true, real: {present: true, default: %s, limits: {}},
+                launcher: {present: true, ours: true, cap: 200000}, follows: true, why: '', fit: null};
+    feed({config: CONFIG, units: UNITS, opencode: oc,
+          lifecycle: life(%s)});
+    const b = $('oc-fitbtn');
+    report({disabled: b.disabled, title: b.title});
+    """
+
+    def test_on_lfm3_the_button_is_disabled_with_the_reason(self):
+        r = run(self, self.OC % ("'lfm3/lfm3-1.7b'", "{'qwen38-lfm3.service': eng('ready', {target: 'lfm3'})}"))
+        self.assertTrue(r["disabled"], r)
+        self.assertIn("The Liquid AI LFM3 lane's opencode limits are its own", r["title"])
+
+    def test_on_a_qwen_lane_it_stays_active(self):
+        r = run(self, self.OC % ("'qwen38/qwen3.8-27b'", "{'qwen38-sglang.service': eng('ready', {target: 'stock'})}"))
+        self.assertFalse(r["disabled"], r)
+
+
+
+class TheLogsListRefusesTheSourcesTheBoxDoesNotHave(unittest.TestCase):
+    """The Logs selector offered every lane's container and journal, and choosing one the box does
+    not have failed on read (review of v1.53.0, 2026-11-19). The page already knows what is
+    installed (installed(), the Lanes cards use it); the absent sources are now disabled, with the
+    reason as the title."""
+
+    def test_absent_lanes_are_disabled_installed_ones_are_not(self):
+        r = run(self, r"""
+        const u = JSON.parse(JSON.stringify(UNITS));
+        for (const n of ['qwen38-kolibri.service', 'qwen38-ornith-122b.service', 'qwen38-transcribe.service', 'qwen38-lfm3.service'])
+          u.units[n] = {active: 'inactive', enabled: ''};
+        feed({config: CONFIG, units: u, lifecycle: life({})});
+        report([...$('log-src').options]
+          .filter(o => /kolibri|transcribe|sglang/.test(o.value))
+          .map(o => [o.value, o.disabled, o.title || null]));
+        """)
+        self.assertIn(['qwen38-kolibri', True, 'Kolibri-1 is not installed on this box'], r)
+        self.assertIn(['qwen38-kolibri.service', True, 'Kolibri-1 is not installed on this box'], r)
+        self.assertIn(['qwen38-transcribe', True, 'NVIDIA Nemotron Transcribe is not installed on this box'], r)
+        self.assertIn(['qwen38-sglang', False, None], r)
+        self.assertIn(['qwen38-sglang.service', False, None], r)
+
+    def test_every_source_stays_offered_on_a_box_that_has_them(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({}), speech: {installed: true, active: 'inactive', host: '127.0.0.1', port: 30024}});
+        report([...$('log-src').options].filter(o => o.disabled).length);
+        """)
+        self.assertEqual(r, 0)
+
+    def test_the_speech_lanes_journal_follows_its_own_collector(self):
+        """The speech lane (v1.58.0) is no unit of the units collector: its option is offered when its own
+        collector says the lane is here, and refused with its reason until then."""
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({})});
+        const o = $('log-opt-speech'), before = [o.disabled, o.title];
+        feed({config: CONFIG, units: UNITS, lifecycle: life({}), speech: {installed: true, active: 'active', host: '127.0.0.1', port: 30024}});
+        report({before, after: [o.disabled, o.title || '']});
+        """)
+        self.assertEqual(r["before"], [True, "The speech lane is not installed on this box"])
+        self.assertEqual(r["after"], [False, ""])
+
 
 
 class TheProbeLineIsNotAStaleOk(unittest.TestCase):
@@ -791,27 +1175,6 @@ class TheEditCommandCannotRunAFileName(unittest.TestCase):
         self.assertEqual(args[args.index("-F") + 1], 'image[]=@"it\'s \\"a\\"; b.png";type=image/png')
 
 
-class AnEditLeavesOutWhatTheEditsEndpointDropsUnread(unittest.TestCase):
-    """The editing endpoint has no flow_shift field: the page sent the Shift box's value with
-    an edit, and showed it in the edit's curl, and the lane dropped it unread."""
-
-    def payload(self, mode):
-        return run(self, r"""
-        IS.mode = MODE; $('img-shift').value = '3.5';
-        report({payload: imgPayload(), curl: (imgCurl(), txt('img-curl'))});
-        """.replace("MODE", json.dumps(mode)))
-
-    def test_a_generation_keeps_the_shift(self):
-        r = self.payload("t2i")
-        self.assertEqual(r["payload"].get("flow_shift"), 3.5)
-        self.assertIn("flow_shift", r["curl"])
-
-    def test_an_edit_leaves_it_out(self):
-        r = self.payload("edit")
-        self.assertNotIn("flow_shift", r["payload"])
-        self.assertNotIn("flow_shift", r["curl"])
-
-
 class TheCollapsedRailIsADesktopThing(unittest.TestCase):
     """A rail collapsed in a wide window stayed collapsed on a narrow one, where the rail is
     a drawer: 64 px of unlabelled icons, measured at 390 and 800 px."""
@@ -903,6 +1266,74 @@ class TheDrawerAndTheDialogsHandTheFocusBack(unittest.TestCase):
         self.assertEqual(out["hidden"], True)
         self.assertEqual(out["back"], True)
         self.assertTrue(out["first"], "the first action has the focus while the menu is open")
+
+
+class TheTopBarCanEndTheSession(unittest.TestCase):
+    """The login lasts as long as the cookie does. A red button at the right of the head
+    asks the server to expire it and returns to /, which is the login page once it is gone."""
+
+    def test_the_button_is_red_and_leaves_after_the_server_expired_the_cookie(self):
+        r = run(self, r"""
+        __fetch = async (url, init) => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/logout' ? __response(200, {ok: true}) : new Promise(() => {});
+        const b = $('logoutbtn');
+        const before = {label: b.getAttribute('aria-label'), danger: b.classList.contains('danger')};
+        b.click(); await __settle();
+        report({before, asked: __fetches.filter(f => f.url === '/api/logout').map(f => JSON.parse(f.init.body)),
+                href: location.href});
+        """)
+        self.assertEqual(r["before"], {"label": "Sign out", "danger": True})
+        self.assertEqual(r["asked"], [{"csrf": "t"}])
+        self.assertEqual(r["href"], "/")
+
+    def test_the_button_is_disabled_while_a_load_runs_and_enabled_after(self):
+        r = run(self, r"""
+        __fetch = async (url) => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/logout' ? __response(200, {ok: true}) : new Promise(() => {});
+        const b = $('logoutbtn');
+        SHEET = {mode: 'journey', target: 'stock', steps: [{name: 'switch'}], idx: 0, running: true, hidden: true};
+        journeyChanged();
+        const during = {disabled: b.disabled, title: b.title};
+        SHEET.running = false; journeyChanged();
+        const after = {disabled: b.disabled, title: b.title};
+        b.click(); await __settle();
+        report({during, after, asked: __fetches.filter(f => f.url === '/api/logout').length, href: location.href});
+        """)
+        self.assertTrue(r["during"]["disabled"], "a running load disables sign out instead of opening a toast")
+        self.assertIn("A load is running", r["during"]["title"])
+        self.assertFalse(r["after"]["disabled"], "the button comes back when the load ends")
+        self.assertEqual(r["after"]["title"], "Sign out")
+        self.assertEqual(r["asked"], 1, "a click after the load ends still signs out")
+        self.assertEqual(r["href"], "/")
+
+    def test_a_refused_or_failed_logout_stays_on_the_page_and_says_so(self):
+        r = run(self, r"""
+        const out = {};
+        for (const [name, answer] of [['refused', () => __response(403, {error: 'csrf'})],
+                                      ['down', () => { throw new Error('network down'); }]]){
+          __fetch = async (url) => url === '/api/csrf' ? __response(200, {token: 't'}) : answer();
+          $('logoutbtn').click(); await __settle();
+          out[name] = {href: location.href, toast: [...$('toasts').children].map(t => t.textContent).pop()};
+        }
+        report(out);
+        """)
+        for name in ("refused", "down"):
+            with self.subTest(answer=name):
+                self.assertNotEqual(r[name]["href"], "/", "the session is still open: do not open the dashboard")
+                self.assertIn("Could not sign out", r[name]["toast"])
+
+
+class TheCopyIconsAreAFingerTarget(unittest.TestCase):
+    """The inline copy icon (28 px) out-ranked the coarse-pointer rule of .icon-btn, so under a
+    finger it stayed under the 44 px the cockpit asks for."""
+
+    def test_every_copy_icon_is_44_px_under_a_coarse_pointer(self):
+        coarse = [(s, d) for s, m, d in css_rules() if any("pointer:coarse" in c.replace(" ", "") for c in m)]
+        for sel in (".copy-icon", ".copy-icon.copy-inline"):
+            with self.subTest(sel=sel):
+                decl = next((d for s, d in coarse if sel in [p.strip() for p in s.split(",")]
+                             and "width:44px" in d and "height:44px" in d), None)
+                self.assertIsNotNone(decl, sel)
 
 
 class ATableCellCarriesItsColumnName(unittest.TestCase):
@@ -1108,7 +1539,8 @@ class RunningIsWhatTheEngineRuns(unittest.TestCase):
 class TheNowViewStartsWithThePool(unittest.TestCase):
     """Hasan, 2026-11-08 (capture, MacBook): "Now" in 40 px over a sentence that said the capsule again (« 27B stock
     holds the box and has served for 22 h 22. No request is running. ») took 100 px above the memory pool for
-    nothing: the rail already says Now, the capsule says what serves, its state, its load and how long it has been up."""
+    nothing: the rail already says Now, the capsule says what serves, its state, its load and how long it has been up.
+    The machine vitals then moved to the top (2026-11-12): the box's own numbers answer before the pool does."""
 
     def test_its_title_is_for_screen_readers_and_no_sentence_repeats_the_capsule(self):
         r = run(self, r"""
@@ -1122,10 +1554,145 @@ class TheNowViewStartsWithThePool(unittest.TestCase):
         self.assertEqual(r["labelled"], "h-now")
         self.assertFalse(r["head"], r)
         self.assertFalse(r["lede"], r)
-        self.assertEqual(r["kids"][:2], ["h-now", "pool"], "the pool comes first on screen")
+        self.assertEqual(r["kids"][:3], ["h-now", "vitals", "pool"], "the vitals come first on screen, then the pool")
         # what the sentence said, the capsule says: idle, up 10 min
         self.assertIn("idle", r["sub"])
         self.assertIn("up 10 min", r["sub"])
+
+
+class TheStreamSendsWhatChanged(unittest.TestCase):
+    """The state came whole 2.6 times a second, 77 KB/s a tab left open (found in the audit of 2026-11-30). The page asks for
+    what changed, and shows the same: a collector not read again keeps its data and ages, one read again with the same
+    data keeps it and is fresh, and a new stream starts from its own whole state."""
+
+    def test_what_is_not_sent_again_stays(self):
+        r = run(self, r"""
+        const now = Date.now() / 1000;
+        connect();
+        const es1 = __eventsources.at(-1), say = f => es1.onmessage({data: JSON.stringify(f)});
+        const gpu = (w, ts) => ({data: {power_w: w, temp_c: 50, use_pct: 7, procs: [], clock: {mhz: 900}}, ts});
+        say({config: {data: CONFIG, ts: now}, gpu: gpu(60, now), machine: {data: {cpu_pct: 5}, ts: now}});
+        const first = txt('vt-gpu');
+        say({machine: {data: {cpu_pct: 6}, ts: now + 60}});          // the GPU was not read again: its data stays, and ages
+        const kept = txt('vt-gpu'), aged = lastAges.gpu;
+        say({gpu: {ts: now + 60}});                                  // read again, the same data
+        const same = txt('vt-gpu'), fresh = lastAges.gpu;
+        say({gpu: gpu(90, now + 61)});
+        const changed = txt('vt-gpu');
+        connect();                                                   // a new stream, its own whole state
+        __eventsources.at(-1).onmessage({data: JSON.stringify({gpu: gpu(5, now + 70)})});
+        report({url: es1.url, first, kept, aged, same, fresh, changed, after: txt('vt-gpu'), machine: 'machine' in lastState,
+                closed: es1.closed});
+        """)
+        self.assertEqual(r["url"], "/api/stream?changes=1")
+        self.assertIn("60 W", r["first"])
+        self.assertIn("60 W", r["kept"])
+        self.assertAlmostEqual(r["aged"], 60, delta=0.01)
+        self.assertIn("60 W", r["same"])
+        self.assertEqual(r["fresh"], 0)
+        self.assertIn("90 W", r["changed"])
+        self.assertIn("5 W", r["after"])
+        self.assertFalse(r["machine"])
+        self.assertTrue(r["closed"])
+
+
+class NowSaysTheGpusUse(unittest.TestCase):
+    """Hasan, 2026-11-30: the GPU's use in Now, in percent, with something that fills."""
+
+    def test_the_percent_its_glyph_and_the_clock(self):
+        r = run(self, r"""
+        const read = () => ({v: $('vt-use').children[1].textContent, s: $('vt-use').children[2].textContent,
+          h: $('vt-use-glyph').querySelector('.gauge-fill-rect').getAttribute('height'), kind: $('vt-use-glyph').dataset.kind});
+        const before = read();
+        feed({gpu: {power_w: 72, temp_c: 71, use_pct: 96, procs: [{pid: 1, mem: '1 MiB', name: 'x'}], clock: {mhz: 2535}}});
+        const busy = read();
+        feed({gpu: {power_w: 5, temp_c: 40, use_pct: 0, procs: [], clock: {mhz: 208}}});
+        const idle = read();
+        feed({gpu: {power_w: null, temp_c: null, use_pct: null, procs: null, clock: {mhz: null}}});
+        const silent = read();
+        feed({gpu: {power_w: 5, temp_c: 40, procs: []}});          // a cockpit that has not read it yet
+        report({before, busy, idle, silent, none: read(), tiles: $('vitals').children.length});
+        """)
+        self.assertEqual(r["before"]["v"], "…")
+        self.assertEqual(r["busy"], {"v": "96 %", "s": "2,535 MHz", "h": "9.6", "kind": "ok"})
+        self.assertEqual(r["idle"], {"v": "0 %", "s": "208 MHz", "h": "0", "kind": "ok"})
+        for k in ("silent", "none"):
+            self.assertEqual((r[k]["v"], r[k]["s"], r[k]["kind"]), ("n/a", "", "none"), k)
+        self.assertEqual(r["tiles"], 7)
+
+
+class TheVitalsWearTheirReading(unittest.TestCase):
+    """Each vital carries a glyph at the right of its value: five bars for the CPU, and a
+    fill icon for power, temperature, disk, swap and driver refusals. The glyph follows
+    the reading, and a collector that did not answer leaves an empty outline, never a
+    plausible green."""
+
+    def test_the_glyphs_follow_value_thresholds_and_unread_is_empty(self):
+        r = run(self, r"""
+        const glyph = id => { const g = $(id); return {kind: g.dataset.kind, pct: g.dataset.pct,
+          lit: g.querySelectorAll('i.on').length}; };
+        const clip = id => { const r = $(id).querySelector('.gauge-fill-rect');
+          return {y: r.getAttribute('y'), h: r.getAttribute('height')}; };
+        feed({machine: {cpu_pct: {cpu: 60}, load: [0.5], disks: {home: {total: 1000 * GIB, free: 5 * GIB}},
+                        mem: {SwapTotal: 10 * GIB, SwapFree: 1 * GIB}},
+              gpu: {power_w: 95, temp_c: 90, procs: []},
+              kernel: {nvrm_oom_1h: 250, nvrm_last: '2026-11-12T10:00:00Z'}});
+        const read = {cpu: glyph('vt-cpu-glyph'), gpu: glyph('vt-gpu-glyph'), temp: glyph('vt-temp-glyph'),
+                      disk: glyph('vt-disk-glyph'), swap: glyph('vt-swap-glyph'), nvrm: glyph('vt-nvrm-glyph')};
+        const cards = {temp: $('vt-temp').className, nvrm: $('vt-nvrm').className};
+        feed({machine: {cpu_pct: {cpu: 60}, load: [0.5], disks: {}, mem: {}},
+              gpu: {power_w: 95, temp_c: 85, procs: []}, kernel: {nvrm_oom_1h: 250, nvrm_last: null}});
+        const at85 = {kind: glyph('vt-temp-glyph').kind, card: $('vt-temp').className, word: $('vt-temp').children[2].textContent};
+        feed({machine: {cpu_pct: {cpu: 60}, load: [0.5], disks: {}, mem: {}},
+              gpu: {power_w: 95, temp_c: 75, procs: []}, kernel: {nvrm_oom_1h: 250, nvrm_last: null}});
+        const at75 = {kind: glyph('vt-temp-glyph').kind, word: $('vt-temp').children[2].textContent};
+        feed({machine: {cpu_pct: {cpu: 0}, load: [], disks: {}, mem: {SwapTotal: 10 * GIB, SwapFree: 5 * GIB}},
+              gpu: {}, kernel: {}});
+        const half = clip('vt-swap-glyph');
+        feed({machine: {cpu_pct: {cpu: 10}, load: [0], disks: {home: {total: 31 * GIB, free: 28 * GIB}},
+                        mem: {SwapTotal: 8 * GIB, SwapFree: 8 * GIB}}, gpu: {}, kernel: {}});
+        const small = glyph('vt-disk-glyph');
+        feed({machine: {cpu_pct: {cpu: null}, load: [], disks: {}, mem: {SwapTotal: 0, SwapFree: 0}},
+              gpu: {power_w: null, temp_c: null, procs: null}, kernel: {nvrm_oom_1h: null, nvrm_last: null}});
+        const silent = {cpu: glyph('vt-cpu-glyph'), gpu: glyph('vt-gpu-glyph'), temp: glyph('vt-temp-glyph'),
+                        disk: glyph('vt-disk-glyph'), swap: glyph('vt-swap-glyph'), nvrm: glyph('vt-nvrm-glyph')};
+        report({read, cards, at85, at75, half, small, silent});
+        """)
+        self.assertEqual(r["read"]["cpu"], {"kind": "bars", "pct": "60", "lit": 3})
+        self.assertEqual(r["read"]["gpu"], {"kind": "bad", "pct": "95", "lit": 0})
+        self.assertEqual(r["read"]["temp"], {"kind": "bad", "pct": "90", "lit": 0})
+        self.assertEqual(r["read"]["disk"], {"kind": "bad", "pct": "1", "lit": 0})
+        self.assertEqual(r["small"], {"kind": "ok", "pct": "90", "lit": 0}, "a small volume that is 90 % free stays green")
+        self.assertEqual(r["read"]["swap"], {"kind": "bad", "pct": "90", "lit": 0})
+        self.assertEqual(r["read"]["nvrm"], {"kind": "bad", "pct": "100", "lit": 0})
+        self.assertEqual(r["cards"], {"temp": "vital err", "nvrm": "vital err"})
+        self.assertEqual(r["at85"], {"kind": "bad", "card": "vital err", "word": "hot: give it air"},
+                         "the words change at the same degrees as the glyph and the card")
+        self.assertEqual(r["at75"], {"kind": "warn", "word": "warm"})
+        self.assertEqual(r["half"], {"y": "9", "h": "4"}, "half swap fills half of the memory stick body")
+        for name in ("cpu", "gpu", "temp", "disk", "swap", "nvrm"):
+            with self.subTest(glyph=name):
+                self.assertEqual(r["silent"][name]["pct"], "none")
+                self.assertEqual(r["silent"][name]["lit"], 0)
+        for name in ("gpu", "temp", "disk", "swap", "nvrm"):
+            with self.subTest(glyph=name):
+                self.assertEqual(r["silent"][name]["kind"], "none")
+
+
+class TheLaneCalloutKeepsItsDistance(unittest.TestCase):
+    """Decide, Image and Video each say which lane they need just above their studio.
+    The banner or boot card sat flush against the block below it, so the sentence that told
+    someone what to load ran into the form it belonged to (2026-11-12)."""
+
+    def test_each_callout_adds_the_same_step_below_itself(self):
+        rule = next(((sel, decl) for sel, media, decl in css_rules()
+                     if not media and "#s1-note:not([hidden])" in sel), None)
+        self.assertIsNotNone(rule, "the lane callout spacing rule is gone")
+        selectors, decl = rule
+        for wanted in ("#s1-note:not([hidden])", "#img-lane:not(:empty)", "#vid-lane:not(:empty)"):
+            with self.subTest(selector=wanted):
+                self.assertIn(wanted, selectors)
+        self.assertIn("margin-bottom:var(--s-5)", decl.replace(" ", ""))
 
 
 class EachVersionIsNamedOnce(unittest.TestCase):
@@ -1292,7 +1859,7 @@ class TheStartGuardAndALostSchedulerAreSaidAsTheyAre(unittest.TestCase):
         r = self.page("eng('degraded', {zombie: true, zombie_in: 0})", "{zombie_restart: true}")
         self.assertIn("The cockpit restarts it now.", r["banner"])
         r = self.page("eng('degraded', {zombie: true, zombie_in: 0})", "{zombie_restart: false}")
-        self.assertIn("Restart it from Lanes", r["banner"])
+        self.assertIn("Stop it and start it again from Lanes", r["banner"])
         self.assertNotIn("The cockpit restarts it", r["banner"])
 
     def test_a_plain_degraded_engine_keeps_its_own_words(self):
@@ -1346,12 +1913,13 @@ class AnEmptyStateIsSaidNotPending(unittest.TestCase):
                 kolibri: installed('qwen38-kolibri.service'), nemotron: installed('qwen38-nemotron.service'),
                 nsuper: installed('qwen38-nemotron-super.service'), flocal: installed('qwen38-flash-local.service'),
                 ornith: installed('qwen38-ornith-122b.service'),
-                u27: installed('qwen38-sglang.service'), flash: installed('qwen38-flash.service')});
+                u27: installed('qwen38-sglang.service'), flash: installed('qwen38-flash.service'),
+                embed: installed('qwen38-embed.service')});
         """)
         self.assertNotIn("…", r["cps"], r)
-        self.assertEqual(sorted(r["cps"]), ["not installed"] * 7 + ["unknown"] * 2, r)
+        self.assertEqual(sorted(r["cps"]), ["not installed"] * 17 + ["unknown"] * 2, r)
         self.assertEqual((r["image"], r["video"], r["kolibri"], r["nemotron"], r["nsuper"], r["flocal"], r["ornith"], r["u27"],
-                          r["flash"]), (False, False, False, False, False, False, False, True, True), r)
+                          r["flash"], r["embed"]), (False, False, False, False, False, False, False, True, True, False), r)
 
     def test_a_gpu_that_did_not_answer_reads_no_reading_and_nothing_made_up(self):
         r = run(self, r"""
@@ -1390,7 +1958,9 @@ class TheBootLaneIsSaidOnlyWhenOneIs(unittest.TestCase):
     const units = JSON.parse(JSON.stringify(UNITS));
     for (const u of ['qwen38-sglang.service', 'qwen38-flash.service', 'qwen38-image.service', 'qwen38-video.service', 'qwen38-kolibri.service',
                      'qwen38-nemotron.service', 'qwen38-nemotron-super.service', 'qwen38-flash-local.service',
-                     'qwen38-ornith-122b.service'])
+                     'qwen38-ornith-122b.service', 'qwen38-flash-unsloth.service', 'qwen38-image-h3.service',
+                     'qwen38-transcribe.service', 'qwen38-lfm25.service', 'qwen38-lfm3.service', 'qwen38-inkling.service',
+                     'qwen38-qwen4-35b.service', 'qwen38-embed.service', 'qwen38-clipstral.service', 'qwen38-ocr.service'])
       if (%s !== null) units.units[u].enabled = %s;
     feed({config: CONFIG, units, lifecycle: life({'qwen38-sglang.service': eng('stopped', {target: 'uncensored'}),
                                                  'qwen38-flash.service': eng('stopped', {target: 'flash'})})});
@@ -1400,7 +1970,8 @@ class TheBootLaneIsSaidOnlyWhenOneIs(unittest.TestCase):
     showView('lanes');
     const atBoot = [...document.querySelectorAll('#view-lanes dt')].filter(d => d.textContent === 'At boot').map(d => d.nextSibling.textContent);
     const notes = [...BAYS.values()].map(b => b.note.textContent);
-    report({sub: txt('serving-sub'), facts: txt('act-facts'), steps, atBoot, notes});
+    const noteOf = Object.fromEntries([...BAYS].map(([u, b]) => [u, b.note.textContent]));
+    report({sub: txt('serving-sub'), facts: txt('act-facts'), steps, atBoot, notes, noteOf});
     """
 
     def page(self, enabled):
@@ -1410,7 +1981,7 @@ class TheBootLaneIsSaidOnlyWhenOneIs(unittest.TestCase):
         r = self.page("'disabled'")
         self.assertEqual(r["sub"], "no lane starts at boot; load one from Lanes", r)
         self.assertTrue(r["atBoot"] and all(a == "manual start" for a in r["atBoot"]), r["atBoot"])
-        self.assertEqual(r["notes"], ["manual start"] * 9, r["notes"])
+        self.assertEqual(r["notes"], ["manual start"] * 19, r["notes"])   # each of the nineteen lanes
         self.assertIn("Boot lanenone", r["facts"])
         self.assertEqual(len(r["steps"]), 2, r["steps"])
         self.assertIn("switch-model.sh uncensored", r["steps"][0])
@@ -1421,9 +1992,8 @@ class TheBootLaneIsSaidOnlyWhenOneIs(unittest.TestCase):
         self.assertEqual(r["sub"], "load a lane from Lanes", r)
         self.assertIn("Boot laneunknown", r["facts"])
         self.assertTrue(r["atBoot"] and all(a == "unknown" for a in r["atBoot"]), r["atBoot"])
-        # the text lanes say nothing of the boot; the diffusion lanes, which this lifecycle
-        # does not list, say how to install them
-        self.assertEqual(r["notes"][:2], ["", ""], r["notes"])
+        # the two lanes this lifecycle lists say nothing of the boot; the others say how to install them
+        self.assertEqual([r["noteOf"][u] for u in ("qwen38-sglang.service", "qwen38-flash.service")], ["", ""], r["noteOf"])
         self.assertNotIn("manual start", r["notes"], r["notes"])
 
     def test_the_lane_enabled_at_boot_is_named_and_not_switched_to_again(self):
@@ -1479,6 +2049,168 @@ class TheTrafficBadgeCountsEveryRequestInFlight(unittest.TestCase):
         """)
         self.assertEqual(r["badge"], "2", r)
         self.assertEqual((r["live"], r["rows"]), (2, 27), r)
+
+
+class TheEngineCountsWhatTheProxyDidNotRelay(unittest.TestCase):
+    """A client that talks to the engine on :30000 directly (a vllm bench serve) is counted by the
+    engine's load (tr-run/tr-wait, read every second) and never appears in the Requests table,
+    whose only source is the proxy's journal, read every 5 s: the table kept saying \"No request
+    has gone through the proxy yet\" and the badge stayed dark while requests ran (review
+    2026-11-19). The engine and the journal are read at different paces, so the gap between the
+    two counts is said \"direct\" only once it outlived a journal read: never while the journal
+    may simply not have been read yet (review 2026-11-19, D1)."""
+
+    SERVES = r"""
+    feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+    feed({feed: {rows: []}});
+    feed({engine_fast: {load: [{num_reqs: 12, num_waiting_reqs: 4, num_tokens: 1000, num_used_tokens: 10}]}});
+    feed({engine_fast: {load: [{num_reqs: 12, num_waiting_reqs: 4, num_tokens: 1000, num_used_tokens: 10}]}});
+    """
+
+    def test_an_empty_table_says_the_requests_are_on_the_engine_directly(self):
+        r = run(self, self.SERVES + r"""
+        feed({feed: {rows: []}});
+        report({empty: txt('feed-empty'), badge: txt('bdg-traffic'), title: $('bdg-traffic').title,
+                run: txt('tr-run'), wait: txt('tr-wait')});
+        """)
+        self.assertEqual((r["run"], r["wait"]), ("8", "4"), r)
+        self.assertEqual(r["badge"], "12", "the badge follows the engine's count, not the empty table's")
+        self.assertIn("12 requests are running on the engine, sent to :30000 directly, not through the proxy", r["empty"])
+        self.assertIn("their details are not in this table", r["empty"])
+        self.assertIn("counted by the engine on :30000", r["title"])
+
+    def test_with_rows_present_the_note_says_how_many_went_direct(self):
+        r = run(self, self.SERVES + r"""
+        feed({feed: {rows: [{ts: '2026-11-19T21:00:00', peer: '127.0.0.1:50001', path: '/v1/chat/completions', bytes: 900,
+                             secs: null, age: 3.0, kind: 'live', outcome: 'in flight', detail: null}]}});
+        report({note: txt('feed-note'), shown: !$('feed-note').hidden, badge: txt('bdg-traffic')});
+        """)
+        self.assertEqual(r["badge"], "12", r)
+        self.assertTrue(r["shown"], r)
+        self.assertIn("11 of the 12 in flight on the engine were sent to :30000 directly, not through the proxy", r["note"])
+
+    def test_a_proxy_request_not_yet_in_the_journal_is_not_said_direct(self):
+        """Replayed (review 2026-11-19, D1): the engine counts a proxy-relayed request at once,
+        its line reaches the table at the next journal read, up to 5 s later. Between the two,
+        nothing may be said \"direct\"; the badge still counts the request."""
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+        feed({feed: {rows: []}});
+        feed({engine_fast: {load: [{num_reqs: 1, num_waiting_reqs: 0}]}});
+        feed({engine_fast: {load: [{num_reqs: 1, num_waiting_reqs: 0}]}});
+        const before = {empty: txt('feed-empty'), note: txt('feed-note'), badge: txt('bdg-traffic')};
+        feed({feed: {rows: [{ts: '2026-11-19T21:00:00', peer: '127.0.0.1:50001', path: '/v1/chat/completions', bytes: 900,
+                             secs: null, age: 3.0, kind: 'live', outcome: 'in flight', detail: null}]}});
+        report({before, after: {empty: txt('feed-empty'), note: txt('feed-note'), badge: txt('bdg-traffic')}});
+        """)
+        for phase in (r["before"], r["after"]):
+            self.assertNotIn("directly", phase["empty"] or "", phase)
+            self.assertNotIn("directly", phase["note"] or "", phase)
+        self.assertEqual(r["before"]["badge"], "1", "the badge counts the request, only the claim waits")
+        self.assertEqual(r["after"]["badge"], "1", r)
+
+    def test_direct_is_said_once_the_gap_outlived_a_journal_read(self):
+        """The real direct case: the engine counts requests on every read, and a journal read
+        lands while the gap is already there and does not absorb it, so they never went through
+        the proxy. Before that journal read, nothing is said."""
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+        feed({feed: {rows: []}});
+        feed({engine_fast: {load: [{num_reqs: 2, num_waiting_reqs: 0}]}});
+        feed({engine_fast: {load: [{num_reqs: 2, num_waiting_reqs: 0}]}});
+        const early = txt('feed-empty');
+        feed({feed: {rows: []}});
+        report({early, empty: txt('feed-empty'), badge: txt('bdg-traffic')});
+        """)
+        self.assertNotIn("directly", r["early"], "no journal read has landed since the gap began")
+        self.assertIn("2 requests are running on the engine, sent to :30000 directly, not through the proxy", r["empty"])
+        self.assertEqual(r["badge"], "2", r)
+
+    def test_the_cockpits_own_canary_is_not_said_direct(self):
+        """The canary is a real two-token request to :30000 every 90 s, counted by the engine
+        like a client's; the server says when one is in flight (canary_inflight) and the page
+        takes it out of the engine's count (review 2026-11-19, D2)."""
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+        feed({feed: {rows: []}});
+        feed({engine_fast: {load: [{num_reqs: 1, num_waiting_reqs: 0}], canary_inflight: true}});
+        feed({engine_fast: {load: [{num_reqs: 1, num_waiting_reqs: 0}], canary_inflight: true}});
+        feed({feed: {rows: []}});
+        report({empty: txt('feed-empty'), note: txt('feed-note'), badge: txt('bdg-traffic')});
+        """)
+        self.assertNotIn("directly", r["empty"], r)
+        self.assertEqual(r["note"], "", r)
+        self.assertEqual(r["badge"], "", "the canary is the cockpit's own probe, not traffic")
+
+    def test_a_real_direct_request_beside_the_canary_is_still_said(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+        feed({feed: {rows: []}});
+        feed({engine_fast: {load: [{num_reqs: 2, num_waiting_reqs: 0}], canary_inflight: true}});
+        feed({engine_fast: {load: [{num_reqs: 2, num_waiting_reqs: 0}], canary_inflight: true}});
+        feed({feed: {rows: []}});
+        report({empty: txt('feed-empty'), badge: txt('bdg-traffic')});
+        """)
+        self.assertIn("1 request is running on the engine, sent to :30000 directly, not through the proxy", r["empty"])
+        self.assertEqual(r["badge"], "1", r)
+
+    def test_an_engine_that_said_nothing_keeps_the_old_message_and_a_dark_badge(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+        feed({engine_fast: {load: null}});
+        feed({feed: {rows: []}});
+        report({empty: txt('feed-empty'), badge: txt('bdg-traffic'), note: txt('feed-note')});
+        """)
+        self.assertIn("No request has gone through the proxy yet", r["empty"])
+        self.assertEqual(r["badge"], "")
+        self.assertEqual(r["note"], "")
+
+
+class TheTranscribeLaneRequestsShowInTraffic(unittest.TestCase):
+    """The lane serves on its own port, which the proxy never relays: its in-flight requests are
+    read there by the cockpit (collect_transcribe: counts and port, the key server-side only) and
+    shown in Traffic while it serves (review 2026-11-19)."""
+
+    SERVES = r"""
+    const U = JSON.parse(JSON.stringify(UNITS));
+    U.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
+    U.units['qwen38-transcribe.service'] = {active: 'active', enabled: 'enabled'};
+    feed({config: CONFIG, units: U, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+    feed({engine_fast: {load: null}});
+    feed({feed: {rows: []}});
+    """
+
+    def test_its_running_and_waiting_are_shown_with_the_port_and_counted_in_the_badge(self):
+        r = run(self, self.SERVES + r"""
+        feed({transcribe: {serving: true, read: true, port: 30036, running: 2, waiting: 1}});
+        report({note: txt('feed-note'), shown: !$('feed-note').hidden, badge: txt('bdg-traffic'),
+                title: $('bdg-traffic').title, empty: txt('feed-empty')});
+        """)
+        self.assertEqual(r["badge"], "3", r)
+        self.assertTrue(r["shown"], r)
+        self.assertIn("2 running, 1 waiting", r["note"])
+        self.assertIn("own port :30036", r["note"])
+        self.assertIn("not through the proxy", r["note"])
+        self.assertIn("Transcribe lane, on :30036", r["title"])
+        self.assertIn("No request has gone through the proxy yet", r["empty"], "the table's own message stays true")
+
+    def test_a_failed_read_is_said_and_no_count_is_invented(self):
+        r = run(self, self.SERVES + r"""
+        feed({transcribe: {serving: true, read: false, port: 30036, why: 'HTTP 503'}});
+        report({note: txt('feed-note'), shown: !$('feed-note').hidden, badge: txt('bdg-traffic')});
+        """)
+        self.assertTrue(r["shown"], r)
+        self.assertIn("serves on :30036, but its counters did not answer (HTTP 503)", r["note"])
+        self.assertEqual(r["badge"], "")
+
+    def test_not_serving_nothing_is_shown(self):
+        r = run(self, self.SERVES + r"""
+        feed({transcribe: {serving: false}});
+        report({note: txt('feed-note'), shown: !$('feed-note').hidden, badge: txt('bdg-traffic')});
+        """)
+        self.assertFalse(r["shown"], r)
+        self.assertEqual(r["note"], "")
+        self.assertEqual(r["badge"], "")
 
 
 FLASH_REPO = "RadixArk/Qwen3.8-Flash-Next-NVFP4"
@@ -1791,6 +2523,38 @@ class TheLoadWindowFollowsAStepToItsEnd(unittest.TestCase):
         self.assertEqual(r["after"]["actions"], ["switch"], r["after"])
 
 
+class ALoadThatEndsOnARestartEndsWithIt(unittest.TestCase):
+    """After a step of a unit whose verb was not "start", the Load waited for its lane to read down, the wait a
+    stop needs before another lane may start: a restart brings its lane back up, so the Load that applies an
+    update, one restart, stayed "running" its whole 90 s after the restart had run, every other action held
+    meanwhile (code review of v1.60.0)."""
+
+    def test_the_load_is_done_once_its_restart_ran(self):
+        r = run(self, r"""
+        let jobs = 0;
+        __fetch = async url => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/action' ? __response(202, {job: 'j' + (++jobs)})
+          : new Promise(() => {});
+        const units = JSON.parse(JSON.stringify(UNITS));
+        units.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
+        units.units['qwen38-nemotron.service'] = {active: 'active', enabled: 'enabled'};
+        feed({config: CONFIG, units,
+              update: {installed: 'v1.35.0', stale_engines: {'qwen38-nemotron.service': 'Its unit changed (what it runs and how)'}},
+              lifecycle: life({'qwen38-nemotron.service': eng('ready', {target: 'nemotron'}),
+                               'qwen38-sglang.service': eng('stopped', {target: 'stock'})})});
+        askJourney('nemotron');
+        const steps = [...$('sh-journey').children].map(li => li.textContent);
+        $('sh-go').click(); await __settle(); await __advance(1000);
+        feed({job: {current: null, recent: [{id: 'j1', action: 'unit', status: 'done', rc: 0, elapsed: 3}]}});
+        await __advance(2000); await __settle(); await __advance(2000);
+        report({steps, status: txt('sh-status'), running: loadRunning()});
+        """)
+        self.assertEqual(len(r["steps"]), 1, r["steps"])
+        self.assertIn("Restart", r["steps"][0])
+        self.assertFalse(r["running"], r)
+        self.assertTrue(r["status"].startswith("Done."), r)
+
+
 class TheLoadWindowCanBeHiddenWhileItsStepsRun(unittest.TestCase):
     """While a step ran, the load window could not be closed: Cancel was disabled, a click
     outside it and Escape did nothing, and a 20-minute download held the whole page until it
@@ -2070,8 +2834,88 @@ class ALoadBringsBackWhatALaneLacks(unittest.TestCase):
         self.assertIn("Fetches what its checkpoint lacks and copies its n-gram table again", r["desc"])
         self.assertNotIn("Verifies", r["desc"])
 
-    def test_a_whole_boot_lane_is_only_started(self):
-        self.assertEqual(self.steps(True), ["unit:start"])
+    def test_a_whole_boot_lane_has_its_clients_set_then_is_started(self):
+        # its clients follow the window its unit starts with: set first (TheLoadOfABootLaneSetsTheClientsForItsWindow)
+        self.assertEqual(self.steps(True), ["switch", "unit:start"])
+
+
+class TheLoadOfABootLaneSetsTheClientsForItsWindow(unittest.TestCase):
+    """The FP4-Local and Unsloth GGUF lanes' clients follow the window their unit starts with (FLASH_LOCAL_CONTEXT=1m,
+    FLASH_UNSLOTH_CONTEXT=1m), which switch-model.sh alone sets. The Load of such a lane as the boot lane started or
+    restarted its unit alone, so a window chosen with --units-only reached the engine and not opencode, pi or
+    claude-local: back from 1M they kept 830,000 tokens where the proxy refuses a prompt past 250,000 (code review of
+    v1.48.0, 2026-11-12; the FP4-Local lane's since v1.45.2). Its Load sets them first; a Load that starts nothing adds
+    nothing, and the other lanes' Loads are as they were."""
+
+    def steps(self, unit, target, active, state, owed=False, sglang="stopped"):
+        body = r"""
+        const U = JSON.parse(JSON.stringify(UNITS));
+        U.units['qwen38-sglang.service'] = {active: '@SA@', enabled: 'disabled'};
+        U.units['@U@'] = {active: '@A@', enabled: 'enabled'};
+        feed({units: U, lanes_ready: {'@T@': true}, lanes_startable: {'@T@': true},
+              lifecycle: life({'qwen38-sglang.service': eng('@SS@'), '@U@': eng('@S@', {target: '@T@'})}),
+              update: @UP@});
+        report(laneJourneySteps('@T@').map(s => [s.name + (s.params.verb ? ':' + s.params.verb + ' ' + s.params.unit : ''), s.title]));
+        """
+        up = "{stale_engines: {'%s': 'Its unit changed (what it runs and how)'}}" % unit if owed else "{}"
+        for k, v in (("@SA@", "active" if sglang == "ready" else "inactive"), ("@SS@", sglang), ("@U@", unit),
+                     ("@A@", active), ("@T@", target), ("@S@", state), ("@UP@", up)):
+            body = body.replace(k, v)
+        return run(self, body)
+
+    LANES = (("qwen38-flash-local.service", "flash-local", "Qwen3.8 Flash-Next FP4-Local"),
+             ("qwen38-flash-unsloth.service", "flash-unsloth", "Qwen3.8 Flash-Next Unsloth GGUF"))
+
+    def test_its_unit_changed_while_it_serves_sets_the_clients_then_restarts_it(self):
+        for unit, target, name in self.LANES:
+            with self.subTest(target=target):
+                r = self.steps(unit, target, "active", "ready", owed=True)
+                self.assertEqual([s for s, _ in r], ["switch", "unit:restart " + unit])
+                self.assertEqual(r[0][1], f"Set the clients for {name}’s window")
+                self.assertEqual(r[1][1], f"Restart {name} on what the update installed")
+
+    def test_stopped_it_sets_the_clients_then_starts_it(self):
+        for unit, target, _ in self.LANES:
+            with self.subTest(target=target):
+                self.assertEqual([s for s, _ in self.steps(unit, target, "inactive", "stopped")],
+                                 ["switch", "unit:start " + unit])
+
+    def test_another_lane_serving_is_stopped_after_the_clients_are_set(self):
+        for unit, target, _ in self.LANES:
+            with self.subTest(target=target):
+                self.assertEqual([s for s, _ in self.steps(unit, target, "inactive", "stopped", sglang="ready")],
+                                 ["switch", "unit:stop qwen38-sglang.service", "unit:start " + unit])
+
+    def test_serving_with_nothing_owed_it_adds_nothing(self):
+        # no restart for nothing: the Load of the lane that serves as installed starts no step
+        for unit, target, _ in self.LANES:
+            with self.subTest(target=target):
+                self.assertEqual(self.steps(unit, target, "active", "ready"), [])
+
+    def test_a_lane_whose_clients_do_not_follow_a_window_is_only_started(self):
+        self.assertEqual([s for s, _ in self.steps("qwen38-kolibri.service", "kolibri", "inactive", "stopped")],
+                         ["unit:start qwen38-kolibri.service"])
+
+    def test_serving_without_being_the_boot_lane_its_clients_are_set_and_the_boot_stays(self):
+        # the Load of an update never points the boot at the lane (2026-10-17), and so it set no client: a window
+        # chosen with --units-only reached the engine at the restart, and opencode, pi and claude-local kept the old
+        # pair (review of v1.48.0, 2026-11-13). switch-model.sh --clients sets them alone.
+        for unit, target, name in self.LANES:
+            with self.subTest(target=target):
+                r = run(self, r"""
+                const U = JSON.parse(JSON.stringify(UNITS));
+                U.units['@U@'] = {active: 'active', enabled: 'disabled'};
+                feed({units: U, lanes_ready: {'@T@': true}, lanes_startable: {'@T@': true},
+                      lifecycle: life({'qwen38-sglang.service': eng('stopped'), '@U@': eng('ready', {target: '@T@'})}),
+                      update: {stale_engines: {'@U@': 'Its unit changed (what it runs and how)'}}});
+                report({boot: bootUnit(), steps: laneJourneySteps('@T@').map(s => [s.name + (s.params.verb ? ':' + s.params.verb + ' ' + s.params.unit : ''),
+                                                                                    s.title, argvFor(s.name, s.params).join(' ')])});
+                """.replace("@U@", unit).replace("@T@", target))
+                self.assertEqual(r["boot"], "qwen38-sglang.service")
+                self.assertEqual([s[0] for s in r["steps"]], ["clients", "unit:restart " + unit])
+                self.assertEqual(r["steps"][0][1:], [f"Set the clients for {name}’s window",
+                                                     f"bash switch-model.sh {target} --clients"])
+                self.assertEqual(r["steps"][1][1], f"Restart {name} on what the update installed")
 
 
 class TheLastFiveMinutesSayTheEnginesCounters(unittest.TestCase):
@@ -2198,8 +3042,9 @@ class EveryVersionOfALaneIsInSight(unittest.TestCase):
                 roles: c.opts.map(b => b.getAttribute('role')), label: c.pickBox.querySelector('.pick-label').textContent,
                 selects: c.root.querySelectorAll('select').length});
         """)
-        self.assertEqual(r["names"], ["NVFP4 · RadixArk", "Abliterated NVFP4 · edp1096", "FP8 · Qwen", "Abliterated FP8 · edp1096"])
-        self.assertEqual(r["label"], "Version (4)")
+        self.assertEqual(r["names"], ["NVFP4 · RadixArk", "Abliterated NVFP4 · edp1096", "FP8 · Qwen", "Abliterated FP8 · edp1096",
+                                      "Arete NVFP4 · atakans", "DaisyRose NVFP4 · RadixArk"])
+        self.assertEqual(r["label"], "Version (6)")
         self.assertEqual((r["group"], set(r["roles"])), ("radiogroup", {"radio"}))
         self.assertEqual(r["selects"], 0, "the buttons are the control: no select behind them")
         self.assertEqual((r["before"]["checked"], r["before"]["tabbable"], r["before"]["value"]), (["stock"], ["stock"], "stock"))
@@ -2227,7 +3072,7 @@ class EveryVersionOfALaneIsInSight(unittest.TestCase):
         """)
         self.assertEqual([s[:2] for s in r["steps"]],
                          [["uncensored", "uncensored"], ["fp8", "fp8"], ["uncensored", "uncensored"],
-                          ["stock", "stock"], ["uncensored-fp8", "uncensored-fp8"], ["stock", "stock"]])
+                          ["stock", "stock"], ["daisyrose", "daisyrose"], ["stock", "stock"]])
         self.assertTrue(all(s[2] for s in r["steps"]), "an arrow moves the choice, not the page")
         self.assertFalse(r["other"], "any other key is left to the page")
         self.assertEqual(r["after"], "stock")
@@ -2264,13 +3109,37 @@ class EveryVersionOfALaneIsInSight(unittest.TestCase):
         self.assertEqual(missing, [], "a version declared halfway reads its long name on its segment and '. .' under it")
 
 
-class ALaneToComeOpensTheRack(unittest.TestCase):
-    """Hasan, 2026-10-25: a card says Qwen4 27B is coming. Since 2026-11-06 (Hasan: "en tout premier,
-    avant qwen3.8 27b") it opens the rack, once, before the 27B it will follow however often the rack
-    renders, says no date and no architecture (Qwen published neither), and loads nothing: a click only
-    says it is not out."""
+class TheLanesGoFromTheMostCapableDown(unittest.TestCase):
+    """Hasan, 2026-11-30: in Now and in Lanes, the models in an order that makes sense, the most capable first
+    ("Inkling 2 Mini est supérieur ou égal à Qwen3.8 27B"). It was the order the lanes came in: Inkling last of
+    the text lanes, after a 1.7B model. Since 2026-12-04 the newest lane, Qwen4 35B-A3B, opens both views (Hasan:
+    « tout en haut »)."""
 
-    def test_the_card_opens_the_rack_and_loads_nothing(self):
+    def test_the_same_order_in_both_views_every_lane_in_it(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({})});
+        report({rack: [...document.querySelectorAll('#rack .bay')].filter(b => !b.classList.contains('soon')).map(b => b.querySelector('h3').firstChild.textContent.trim()),
+                lanes: [...$('lanes-list').children].map(c => c.querySelector('h2, h3')).filter(Boolean).map(h => h.textContent.trim()),
+                titles: LANE_UNITS.map(u => LANE_META[u].title), units: LANE_UNITS, kinds: Object.keys(LANE_META)});
+        """)
+        self.assertEqual(len(r["units"]), len(set(r["units"])))
+        self.assertEqual(len(r["rack"]), len(r["units"]))
+        for seen in (r["rack"], r["lanes"]):
+            at = [next(i for i, s in enumerate(seen) if s.startswith(t)) for t in r["titles"]]
+            self.assertEqual(at, sorted(at), seen)
+        text = [u.removeprefix("qwen38-").removesuffix(".service") for u in r["units"]]
+        self.assertEqual(text[:12], ["qwen4-35b", "flash-local", "flash", "flash-unsloth", "inkling", "sglang", "ornith-122b",
+                                     "nemotron-super", "kolibri", "nemotron", "lfm25", "lfm3"])
+        self.assertEqual(text[12:], ["image", "image-h3", "video", "transcribe", "embed", "clipstral", "ocr"])
+
+
+class ALaneToComeFollowsTheNewLane(unittest.TestCase):
+    """Hasan, 2026-10-25: a card says Qwen4 27B is coming. From 2026-11-06 (Hasan: "en tout premier,
+    avant qwen3.8 27b") it opened the rack; since 2026-12-04 it follows the Qwen4 35B-A3B lane, which opens
+    it, once, however often the rack renders, says no date and no architecture (Qwen published neither),
+    and loads nothing: a click only says it is not out."""
+
+    def test_the_card_follows_the_new_lane_and_loads_nothing(self):
         r = run(self, r"""
         const mem = {MemTotal: 121.6 * GIB, MemAvailable: 16 * GIB, Cached: 12 * GIB, SwapTotal: 0, SwapFree: 0};
         feed({config: CONFIG, units: UNITS, machine: {mem, cpu_pct: {}, disks: {}}, lifecycle: life({})});
@@ -2280,15 +3149,17 @@ class ALaneToComeOpensTheRack(unittest.TestCase):
         const before = __fetches.length;
         clear($('toasts')); card.click(); await __settle();
         report({n: soon.length, at: rack.indexOf(card), next: rack[rack.indexOf(card) + 1].querySelector('h3').textContent,
+                before: rack[0].querySelector('h3').textContent,
                 bays: rack.length, title: card.querySelector('h3').textContent, cap: card.querySelector('.cap').textContent,
                 lamp: card.querySelectorAll('.cap .lamp').length, text: card.textContent, toast: toastText(),
                 fetched: __fetches.slice(before).map(x => x.url), aria: card.getAttribute('aria-label'),
                 room: [card.querySelector('.foot .act').style.visibility, card.querySelector('.foot .act').getAttribute('aria-hidden')]});
         """)
         self.assertEqual(r["n"], 1)
-        self.assertEqual(r["at"], 0)
-        self.assertTrue(r["next"].startswith("Qwen3.8 27B"), r["next"])
-        self.assertEqual(r["bays"], 10)   # the nine lanes and this card
+        self.assertEqual(r["at"], 1)
+        self.assertTrue(r["before"].startswith("Qwen4"), r["before"])
+        self.assertTrue(r["next"].startswith("Qwen3.8 Flash-Next FP4-Local"), r["next"])
+        self.assertEqual(r["bays"], 20)   # the nineteen lanes and this card
         self.assertEqual((r["title"], r["cap"], r["lamp"]), ("Qwen4 27B", "coming soon", 0))
         self.assertIn("not released yet", r["text"])
         self.assertIn("no date yet", r["text"])
@@ -2298,6 +3169,38 @@ class ALaneToComeOpensTheRack(unittest.TestCase):
         self.assertEqual(r["aria"], "Qwen4 27B: coming soon, not released yet.")
         # the foot keeps its neighbours' height with an action nobody sees or hears
         self.assertEqual(r["room"], ["hidden", "true"])
+
+
+class TheNewLaneOpensBothViews(unittest.TestCase):
+    """Hasan, 2026-12-04: Qwen4 35B-A3B "tout en haut" of Now and of Lanes, with "New" in a pill that shows, and the
+    crystal art made for Qwen4 behind it. It came fourth, after Flash-Next's three builds, and nothing said it was new."""
+
+    def test_first_in_both_views_with_its_pill_however_often_they_render(self):
+        r = run(self, r"""
+        const mem = {MemTotal: 121.6 * GIB, MemAvailable: 16 * GIB, Cached: 12 * GIB, SwapTotal: 0, SwapFree: 0};
+        feed({config: CONFIG, units: UNITS, machine: {mem, cpu_pct: {}, disks: {}}, lifecycle: life({})});
+        feed({lifecycle: life({'qwen38-flash.service': eng('ready', {target: 'flash'})})});
+        feed({lifecycle: life({})});
+        const rack = [...$('rack').children], cards = [...$('lanes-list').children], pill = x => (x.querySelector('.new-pill') || {}).textContent;
+        report({bay: rack[0].querySelector('h3').textContent, bayFresh: rack[0].classList.contains('fresh'), bayPill: pill(rack[0]),
+                aria: rack[0].getAttribute('aria-label'), card: cards[0].querySelector('h2').textContent,
+                cardFresh: cards[0].classList.contains('fresh'), cardPill: pill(cards[0]),
+                pills: document.querySelectorAll('.new-pill').length, fresh: document.querySelectorAll('.fresh').length});
+        """)
+        self.assertTrue(r["bay"].startswith("Qwen4"), r["bay"])
+        self.assertEqual((r["bayFresh"], r["bayPill"]), (True, "New"))
+        self.assertTrue(r["aria"].startswith("Qwen4 35B-A3B, new: "), r["aria"])
+        self.assertEqual((r["card"], r["cardFresh"], r["cardPill"]), ("Qwen4 35B-A3B", True, "New"))
+        self.assertEqual((r["pills"], r["fresh"]), (2, 2), "the pill and the art are the new lane's alone")
+
+    def test_its_art_is_the_crystal_one_made_for_qwen4(self):
+        ROOT = pathlib.Path(__file__).resolve().parent.parent
+        css = (ROOT / "static" / "css" / "cockpit.css").read_text()
+        for sel in (".bay.fresh, button.bay.fresh:hover{", ".lane-panel.fresh{"):
+            block = css[css.index(sel):css.index("}", css.index(sel))]
+            self.assertIn('url("/static/img/qwen4-27b.webp")', block, sel)
+        self.assertTrue((ROOT / "static" / "img" / "qwen4-27b.webp").is_file())
+        self.assertIn(".new-pill{", css)
 
 
 class EachLaneWearsItsMakersMark(unittest.TestCase):
@@ -2323,14 +3226,17 @@ class EachLaneWearsItsMakersMark(unittest.TestCase):
                 hidden: [...document.querySelectorAll('#rack .mark, #lanes-list .mark')].map(m => m.getAttribute('aria-hidden')),
                 none, flash, video});
         """)
-        lanes = ["qwen.svg", "qwen.svg", "nvidia.svg", "ornith.svg", "alephalpha.svg", "nvidia.svg", "nvidia.svg", "qwen.svg",
-                 "minimax.svg"]   # 27B, flash, Flash FP4-Local, Ornith, Kolibri, the Nemotron lanes, image, video
+        lanes = ["qwen.svg", "nvidia.svg", "qwen.svg", "unsloth.svg", "thinkingmachines.svg", "qwen.svg", "ornith.svg", "nvidia.svg",
+                 "alephalpha.svg", "nvidia.svg", "liquid.svg", "liquid.svg", "qwen.svg", "minimax.svg", "minimax.svg",
+                 "nvidia.svg", "perplexity.svg", "mistral.svg", "ovis.svg"]   # Qwen4 35B-A3B, Flash FP4-Local, flash, Unsloth GGUF, Inkling 2 Mini, the 27B, Ornith,
+        # Super VL, Kolibri, Bolt, Liquid AI's LFM2.5 and LFM3, the two image lanes (Qwen-Image 2.1, MiniMax-H3-Image), video, NVIDIA's
+        # speech recognizer (NVIDIA Nemotron Transcribe), Perplexity's embeddings model and Mistral's (both on the CPU), OvisOCR3
         self.assertEqual(r["bays"], lanes)
         self.assertEqual(r["cards"], lanes)
         # the mark is decoration beside the lane's name: no alt text to read twice
         self.assertEqual(set(r["alts"]), {""})
         self.assertEqual(set(r["hidden"]), {"true"})
-        self.assertEqual(r["none"], {"mark": None, "hue": "var(--brand)", "gauge": "var(--brand)"})
+        self.assertEqual(r["none"], {"mark": None, "hue": "var(--brand-lane)", "gauge": "var(--brand-lane)"})
         self.assertEqual(r["flash"], {"mark": "qwen.svg", "hue": "var(--lane-flash)", "gauge": "var(--lane-flash)"})
         self.assertEqual(r["video"], {"mark": "minimax.svg", "hue": "var(--lane-video)", "gauge": "var(--lane-video)"})
 
@@ -2338,7 +3244,8 @@ class EachLaneWearsItsMakersMark(unittest.TestCase):
         names = set()
         for f in (pagejs.STATIC / "js").glob("*.js"):
             names |= set(re.findall(r"maker: '([a-z]+)'", f.read_text()))
-        self.assertEqual(names, {"qwen", "minimax", "alephalpha", "nvidia", "ornith"})
+        self.assertEqual(names, {"qwen", "minimax", "alephalpha", "nvidia", "ornith", "unsloth", "liquid", "thinkingmachines", "perplexity",
+                                 "mistral", "ovis"})
         for n in names:
             self.assertTrue((pagejs.STATIC / "img" / "logos" / f"{n}.svg").is_file(), n)
         css = (pagejs.STATIC / "css" / "cockpit.css").read_text()
@@ -2346,7 +3253,8 @@ class EachLaneWearsItsMakersMark(unittest.TestCase):
         # unchecked (found when the Ornith lane came, 2026-10-21)
         lanes = set(re.findall(r"lane: '([a-z0-9-]+)'", (pagejs.STATIC / "js" / "base.js").read_text()))
         self.assertEqual(lanes, {"27b", "flash", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b",
-                                 "image", "video"})
+                                 "flash-unsloth", "image", "video", "image-h3", "transcribe", "lfm25", "lfm3", "inkling", "qwen4-35b",
+                                 "embeddings", "clipstral", "ocr"})
         for lane in lanes:
             self.assertRegex(css, r"--lane-%s:#[0-9a-f]{6};" % lane)
 
@@ -2463,10 +3371,11 @@ class TheBoxItIs(unittest.TestCase):
     BODY = r"""
     const units = JSON.parse(JSON.stringify(UNITS));
     const BIG = ['qwen38-flash.service', 'qwen38-image.service', 'qwen38-video.service', 'qwen38-kolibri.service',
-                 'qwen38-nemotron-super.service', 'qwen38-flash-local.service', 'qwen38-ornith-122b.service'];
+                 'qwen38-nemotron-super.service', 'qwen38-flash-local.service', 'qwen38-ornith-122b.service',
+                 'qwen38-flash-unsloth.service'];
     for (const u of BIG) units.units[u].enabled = '';
-    const fits = %s === '64' ? ['qwen38-nemotron.service', 'qwen38-sglang.service'] : Object.keys(units.units);
-    const targets = fits.length === 2 ? ['nemotron', 'stock', 'uncensored'] : Object.keys(TARGET_NAME);
+    const fits = %s === '64' ? ['qwen38-nemotron.service', 'qwen38-sglang.service', 'qwen38-embed.service'] : Object.keys(units.units);
+    const targets = fits.length === 3 ? ['arete', 'daisyrose', 'nemotron', 'stock', 'uncensored'] : Object.keys(TARGET_NAME);
     feed({config: CONFIG, units, lifecycle: life({'qwen38-sglang.service': eng('ready')}),
           machine: {mem: {MemTotal: %s * GIB, MemAvailable: 20 * GIB, Cached: 2 * GIB, SwapTotal: 0, SwapFree: 0},
                     box: {cls: %s, name: 'ASUS Ascent GX10', fits, targets}, cpu_pct: {cpu: 1}, load: [0, 0, 0], disks: {}}});
@@ -2494,8 +3403,8 @@ class TheBoxItIs(unittest.TestCase):
 
     def test_a_64_gb_box_says_what_it_cannot_hold_and_which_box_it_is(self):
         r = self.page("64", 57.6)
-        self.assertEqual(r["notes"], ["needs a 128 GB DGX Spark"] * 7, r)
-        self.assertEqual(r["install"], ["needs a 128 GB DGX Spark"] * 7, r)
+        self.assertEqual(r["notes"], ["needs a 128 GB DGX Spark"] * 8, r)
+        self.assertEqual(r["install"], ["needs a 128 GB DGX Spark"] * 8, r)   # the embed lane fits a 64 GB box
         self.assertEqual(r["pool"], "Unified memory of this ASUS Ascent GX10, 64 GB, shared by CPU and GPU")
         self.assertEqual(r["box"], "ASUS Ascent GX10, 64 GB: the lanes that fit it, the others say they need 128 GB")
         self.assertIn("is not installed on this box. It needs a 128 GB DGX Spark, and this box is a 64 GB one.", r["toast"])
@@ -2513,7 +3422,7 @@ class TheBoxItIs(unittest.TestCase):
 
     MACHINE_64 = r"""{mem: {MemTotal: 57.6 * GIB, MemAvailable: 20 * GIB, Cached: 2 * GIB, SwapTotal: 0, SwapFree: 0},
         box: {cls: '64', name: 'ASUS Ascent GX10', fits: ['qwen38-nemotron.service', 'qwen38-sglang.service'],
-              targets: ['nemotron', 'stock', 'uncensored']}, cpu_pct: {cpu: 1}, load: [0, 0, 0], disks: {}}"""
+              targets: ['arete', 'daisyrose', 'nemotron', 'stock', 'uncensored']}, cpu_pct: {cpu: 1}, load: [0, 0, 0], disks: {}}"""
 
     def test_decide_offers_the_27b_on_a_64_gb_box(self):
         # it offered Load flash 176B whatever the box, and that ended on the toast that the flash lane
@@ -2551,7 +3460,8 @@ class TheBoxItIs(unittest.TestCase):
         """ % self.MACHINE_64)
         self.assertFalse(r["before"], "no class known is no refusal")
         self.assertEqual(r["after"], [True, True, False], r)
-        self.assertEqual(r["focus"], "stock", "the arrow passes over the versions this box cannot hold")
+        # Arete's NVFP4, which a 64 GB box holds, is the next version after the two FP8 ones
+        self.assertEqual(r["focus"], "arete", "the arrow passes over the versions this box cannot hold")
         self.assertIn("needs a 128 GB DGX Spark", r["title"])
 
     def test_a_version_picked_before_the_machine_panel_gives_way_to_one_the_box_holds(self):
@@ -2732,8 +3642,8 @@ class EachLaneSaysItsEngine(unittest.TestCase):
     spine's capsule, the rack's bays, the Lanes cards and the Library's recipes. The page named none of them."""
 
     BODY = r"""
-    const PIN = 'lmsysorg/sglang@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae';
-    const engines = {'qwen38-sglang.service': {engine: 'SGLang', version: '0.5.22', label: 'SGLang 0.5.22', pin: PIN},
+    const PIN = 'lmsysorg/sglang@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97';
+    const engines = {'qwen38-sglang.service': {engine: 'SGLang', version: '1.0.0', label: 'SGLang 1.0.0', pin: PIN},
                      'qwen38-kolibri.service': {engine: 'vLLM', version: '0.29.0 + Aleph Alpha plugin 1.0.0',
                                                 label: 'vLLM 0.29.0 + Aleph Alpha plugin 1.0.0', pin: 'vllm/vllm-openai@sha256:18'}};
     feed({config: CONFIG, engine_table: {table: engines}, units: UNITS,
@@ -2753,18 +3663,18 @@ class EachLaneSaysItsEngine(unittest.TestCase):
 
     def test_the_capsule_the_bays_the_cards_and_the_library_say_it(self):
         r = run(self, self.BODY)
-        self.assertTrue(r["sub"].startswith("SGLang 0.5.22 · "), r["sub"])
-        self.assertIn("EngineSGLang 0.5.22", r["card27"])
+        self.assertTrue(r["sub"].startswith("SGLang 1.0.0 · "), r["sub"])
+        self.assertIn("EngineSGLang 1.0.0", r["card27"])
         self.assertIn("EnginevLLM 0.29.0 + Aleph Alpha plugin 1.0.0", r["cardKol"])
-        self.assertTrue(r["bay27"].startswith("engine SGLang 0.5.22"), r["bay27"])
+        self.assertTrue(r["bay27"].startswith("engine SGLang 1.0.0"), r["bay27"])
         self.assertTrue(r["bayKol"].startswith("engine vLLM 0.29.0 + Aleph Alpha plugin 1.0.0"), r["bayKol"])
         self.assertNotIn("engine", r["bayImg"], "a lane the table lacks says no engine rather than a wrong one")
-        self.assertEqual(r["pinned"], "SGLang 0.5.22 lmsysorg/sglang@e3a4f06001a2…")
+        self.assertEqual(r["pinned"], "SGLang 1.0.0 lmsysorg/sglang@02dea624d027…")
         # an image of the operator's is not the pin: named by itself, never given the pin's version
         self.assertEqual(r["theirs"], "example.org/my-sglang@ffffffffffff…")
 
     LIVE = r"""
-    const engines = {'qwen38-sglang.service': {engine: 'SGLang', version: '0.5.22', label: 'SGLang 0.5.22', pin: 'p', reports: '0.5.22'},
+    const engines = {'qwen38-sglang.service': {engine: 'SGLang', version: '1.0.0', label: 'SGLang 1.0.0', pin: 'p', reports: '1.0.0'},
                      'qwen38-flash.service': {engine: 'SGLang', version: 'nightly 53295c6', label: 'SGLang nightly 53295c6',
                                               pin: 'q', reports: '0.0.0.dev1+g53295c697'}};
     const U = JSON.parse(JSON.stringify(UNITS));
@@ -2789,7 +3699,7 @@ class EachLaneSaysItsEngine(unittest.TestCase):
         self.assertTrue(r["sub"].startswith("SGLang 0.0.0.dev1+g043cfc4aa · "), r["sub"])
         self.assertIn("EngineSGLang 0.0.0.dev1+g043cfc4aa", r["card"])
         # a lane that does not serve keeps its pin's version
-        self.assertIn("EngineSGLang 0.5.22", r["other"])
+        self.assertIn("EngineSGLang 1.0.0", r["other"])
 
     def test_a_phone_capsule_keeps_the_lanes_state_and_a_bay_title_breaks_before_its_build(self):
         # 375 to 430 px: "Qwen3.8 27B NV..." left "ready" out of the capsule (captures of 2026-11-08), and a bay's title
@@ -2823,14 +3733,14 @@ class EachLaneSaysItsEngine(unittest.TestCase):
         r = run(self, self.BODY.replace("pin: 'vllm/vllm-openai@sha256:18'}", "pin: 'vllm/vllm-openai@sha256:18', pinned: false}"))
         self.assertTrue(r["bayKol"].startswith("engine vLLM, another image"), r["bayKol"])
         self.assertIn("EnginevLLM, another image", r["cardKol"])
-        self.assertIn("EngineSGLang 0.5.22", r["card27"])
+        self.assertIn("EngineSGLang 1.0.0", r["card27"])
 
     def test_the_table_read_again_wins_and_a_stopped_lane_drops_its_engines_word(self):
         # code review of v1.45.0: the config's table is read once at the cockpit's start (engine_table refreshes it
         # every 30 s), and the version an engine reported was kept after its lane stopped
         r = run(self, self.LIVE % "'0.0.0.dev1+g043cfc4aa'" + r"""
-        feed({engine_table: {table: Object.assign({}, engines, {'qwen38-sglang.service': {engine: 'SGLang', version: '0.5.22',
-              label: 'SGLang 0.5.22', pin: 'p', reports: '0.5.22', pinned: false}})}});
+        feed({engine_table: {table: Object.assign({}, engines, {'qwen38-sglang.service': {engine: 'SGLang', version: '1.0.0',
+              label: 'SGLang 1.0.0', pin: 'p', reports: '1.0.0', pinned: false}})}});
         const U2 = JSON.parse(JSON.stringify(U)); U2.units['qwen38-flash.service'] = {active: 'inactive', enabled: 'enabled'};
         feed({units: U2, lifecycle: life({'qwen38-flash.service': eng('stopped', {target: 'flash'})})});
         report({other: LCARDS.get('qwen38-sglang.service').right.textContent, stopped: engineLabel('qwen38-flash.service')});
@@ -2845,7 +3755,597 @@ class EachLaneSaysItsEngine(unittest.TestCase):
         self.assertFalse(r["sub"].startswith(" · "), r["sub"])
         self.assertNotIn("Engine", r["card27"])
         self.assertNotIn("undefined", r["card27"] + r["bay27"] + r["sub"])
-        self.assertEqual(r["pinned"], "lmsysorg/sglang@e3a4f06001a2…")
+        self.assertEqual(r["pinned"], "lmsysorg/sglang@02dea624d027…")
+
+
+class TheTranscriptionTab(unittest.TestCase):
+    """The Transcription tab (v1.54): the rail, the section and the router carry it together
+    (test_cockpit_code.TabsAgree sweeps the three lists), the lane card in the tab offers the
+    same Load journey as the Lanes view's card when the lane is not serving, and the lane's bay
+    in Now opens the tab once the lane serves."""
+
+    def test_the_rail_the_section_and_the_router_carry_the_tab(self):
+        r = run(self, r"""
+        showView('transcribe');
+        report({view: activeView, active: $('view-transcribe').classList.contains('active'),
+                nav: !!document.querySelector('.rail .nav[data-view="transcribe"]'),
+                label: (document.querySelector('.rail .nav[data-view="transcribe"] .lab') || {}).textContent,
+                inViews: VIEWS.includes('transcribe')});
+        """)
+        self.assertEqual(r, {"view": "transcribe", "active": True, "nav": True,
+                             "label": "Transcription", "inViews": True})
+
+    def test_the_lane_card_offers_load_when_the_lane_is_not_serving(self):
+        r = run(self, r"""
+        __fetch = async url => url === '/api/transcribe'
+          ? __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036,
+                             host: '127.0.0.1', state: 'stopped', available: false})
+          : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready', {target: 'stock'}),
+                                                            'qwen38-transcribe.service': eng('stopped', {target: 'transcribe'})})});
+        showView('transcribe'); await __settle();
+        const btns = [...$('tcr-lane').querySelectorAll('button')].map(b => b.textContent);
+        report({cap: txt('tcr-cap'), btns, box: txt('tcr-lane'), runDisabled: $('tcr-run').disabled, why: txt('tcr-why')});
+        """)
+        self.assertEqual(r["btns"], ["Load NVIDIA Nemotron Transcribe"], r)
+        self.assertIn("stopped", r["cap"])
+        self.assertIn("holds the box", r["box"])
+        self.assertTrue(r["runDisabled"])
+        self.assertIn("not serving", r["why"])
+
+    def test_the_lane_card_is_quiet_while_it_serves_and_the_run_needs_audio(self):
+        r = run(self, r"""
+        __fetch = async url => url === '/api/transcribe'
+          ? __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036,
+                             host: '127.0.0.1', state: 'ready', available: true})
+          : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+        showView('transcribe'); await __settle();
+        report({cap: txt('tcr-cap'), box: txt('tcr-lane'), runDisabled: $('tcr-run').disabled, why: txt('tcr-why'),
+                langs: [...$('tcr-lang').options].map(o => o.value)});
+        """)
+        self.assertEqual(r["cap"], "ready")
+        self.assertEqual(r["box"], "")
+        self.assertTrue(r["runDisabled"])
+        self.assertIn("Drop an audio file", r["why"])
+        self.assertEqual(r["langs"][0], "")
+        self.assertIn("fr", r["langs"])
+        self.assertIn("en", r["langs"])
+
+    def test_the_bay_in_now_opens_the_tab_once_the_lane_serves(self):
+        r = run(self, r"""
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+        BAYS.get('qwen38-transcribe.service').root.click();
+        report({view: activeView, act: BAYS.get('qwen38-transcribe.service').act.textContent});
+        """)
+        self.assertEqual(r, {"view": "transcribe", "act": "Open transcription"})
+
+    LANE_UP = r"""
+    __fetch = async (url, init) => url === '/api/csrf' ? __response(200, {token: 't'})
+      : url === '/api/transcribe' && init && init.method === 'POST' ? (window.__sent = JSON.parse(init.body), __response(200, {text: 'bonjour le monde', usage: {total_tokens: 43}, seconds: 1.4}))
+      : url === '/api/transcribe' ? __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036, host: '127.0.0.1', state: 'ready', available: true})
+      : new Promise(() => {});
+    feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+    showView('transcribe'); await __settle();
+    window.FileReader = class { readAsDataURL(f){ this.result = f.dataUrl; queueMicrotask(() => this.onload && this.onload()); } };
+    """
+
+    def test_a_picked_file_is_sent_and_the_transcript_shown_with_copy_and_txt(self):
+        r = run(self, self.LANE_UP + r"""
+        trPickFiles([{name: 'meeting.wav', size: 100, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,' + btoa('RIFF....WAVE')}]);
+        await __settle();
+        $('tcr-lang').value = 'fr';
+        await trRun(); await __settle();
+        report({sent: window.__sent, screen: txt('tcr-screen'), time: txt('tcr-time'),
+                copyHidden: $('tcr-copy').hidden, dlHidden: $('tcr-dl').hidden,
+                curl: txt('tcr-curl'), info: txt('tcr-audio-info'), name: trDownloadName(), url: trDownloadUrl().slice(0, 30)});
+        """)
+        sent = r["sent"]
+        self.assertEqual(sent["filename"], "meeting.wav")
+        self.assertEqual(sent["language"], "fr")
+        self.assertTrue(sent["audio"].startswith("data:audio/wav;base64,"))
+        self.assertIn("csrf", sent)
+        self.assertIn("bonjour le monde", r["screen"])
+        self.assertEqual(r["time"], "1.4 s")
+        self.assertFalse(r["copyHidden"])
+        self.assertFalse(r["dlHidden"])
+        self.assertIn("30036", r["curl"])
+        self.assertIn("file=@'meeting.wav'", r["curl"])
+        self.assertIn("language=fr", r["curl"])
+        self.assertNotIn("api-key)", r["curl"].replace("head -1 ~/.config/qwen38/api-key", ""))  # the key is read, never printed
+        self.assertIn("meeting.wav", r["info"])
+        self.assertEqual(r["name"], "meeting.txt")
+        self.assertTrue(r["url"].startswith("data:text/plain;charset=utf-8,"), r["url"])
+
+    def test_a_file_the_lane_cannot_read_is_refused_before_it_is_sent(self):
+        r = run(self, self.LANE_UP + r"""
+        trPickFiles([{name: 'call.m4a', size: 100, type: 'audio/mp4', dataUrl: 'data:audio/mp4;base64,AAAA'}]);
+        await __settle();
+        report({toast: toastText(), audio: !!TRS.audio, sent: !!window.__sent, runDisabled: $('tcr-run').disabled});
+        """)
+        self.assertIn("wav, mp3", r["toast"])
+        self.assertFalse(r["audio"])
+        self.assertFalse(r["sent"])
+        self.assertTrue(r["runDisabled"])
+
+    def test_a_file_past_the_cap_is_refused_with_the_number(self):
+        r = run(self, self.LANE_UP + r"""
+        trPickFiles([{name: 'long.wav', size: TR_MAX_AUDIO + 1, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]);
+        await __settle();
+        report({toast: toastText(), audio: !!TRS.audio, sent: !!window.__sent});
+        """)
+        self.assertIn("64", r["toast"])
+        self.assertFalse(r["audio"])
+        self.assertFalse(r["sent"])
+
+    def test_a_busy_lane_is_said_and_a_refusal_is_shown(self):
+        r = run(self, r"""
+        __fetch = async (url, init) => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/transcribe' && init && init.method === 'POST' ? __response(409, {error: 'this lane transcribes one file at a time'})
+          : url === '/api/transcribe' ? __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036, host: '127.0.0.1', state: 'ready', available: true})
+          : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+        showView('transcribe'); await __settle();
+        window.FileReader = class { readAsDataURL(f){ this.result = f.dataUrl; queueMicrotask(() => this.onload && this.onload()); } };
+        trPickFiles([{name: 'a.wav', size: 10, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]);
+        await __settle();
+        await trRun(); await __settle();
+        report(toastText());
+        """)
+        self.assertIn("one file at a time", r)
+
+    def test_a_busy_lane_disables_the_run_and_says_why(self):
+        # GET /api/transcribe reports the lane's lock ("busy"), and a 409 sets it too: the run
+        # button says someone else's file is being transcribed, until the next poll says the lane
+        # is free again
+        r = run(self, r"""
+        __fetch = async (url, init) => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/transcribe' && init && init.method === 'POST' ? __response(409, {error: 'this lane transcribes one file at a time'})
+          : url === '/api/transcribe' ? __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036, host: '127.0.0.1', state: 'ready', available: true, busy: true})
+          : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+        showView('transcribe'); await __settle();
+        window.FileReader = class { readAsDataURL(f){ this.result = f.dataUrl; queueMicrotask(() => this.onload && this.onload()); } };
+        trPickFiles([{name: 'a.wav', size: 10, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]);
+        await __settle();
+        const before = {busy: TRS.busy, why: txt('tcr-why'), runDisabled: $('tcr-run').disabled, cap: txt('tcr-cap')};
+        await trRun(); await __settle();
+        report({before, busyAfter409: TRS.busy, why: txt('tcr-why'), runDisabled: $('tcr-run').disabled, cap: txt('tcr-cap'), toast: toastText()});
+        """)
+        self.assertTrue(r["before"]["busy"], "the status route's busy never reached the page")
+        self.assertIn("Someone else", r["before"]["why"])
+        self.assertTrue(r["before"]["runDisabled"])
+        self.assertEqual(r["before"]["cap"], "transcribing")
+        self.assertTrue(r["busyAfter409"])
+        self.assertIn("Someone else", r["why"])
+        self.assertTrue(r["runDisabled"])
+        self.assertEqual(r["cap"], "transcribing")
+        self.assertIn("one file at a time", r["toast"])
+
+    def test_a_lane_said_busy_is_read_again_until_it_is_free(self):
+        # nothing read the lane's lock again after a 409: "Someone else's file is being transcribed" stayed for as long as
+        # the view was open (found 2026-11-30, 20 s later in a browser, the server saying busy: false)
+        r = run(self, r"""
+        let busy = true, asked = 0;
+        __fetch = async (url, init) => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/transcribe' && init && init.method === 'POST' ? __response(409, {error: 'this lane transcribes one file at a time'})
+          : url === '/api/transcribe' ? (asked++, __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036, host: '127.0.0.1', state: 'ready', available: true, busy}))
+          : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+        showView('transcribe'); await __settle();
+        window.FileReader = class { readAsDataURL(f){ this.result = f.dataUrl; queueMicrotask(() => this.onload && this.onload()); } };
+        trPickFiles([{name: 'a.wav', size: 10, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]);
+        await __settle();
+        TRS.busy = false; trSync();          // the lane read free, then another file taken before this one is sent
+        await trRun(); await __settle();
+        const at409 = {busy: TRS.busy, disabled: $('tcr-run').disabled};
+        await __advance(7000); await __settle();
+        const still = {busy: TRS.busy, disabled: $('tcr-run').disabled};
+        busy = false;
+        await __advance(4000); await __settle();
+        const free = {busy: TRS.busy, disabled: $('tcr-run').disabled, why: txt('tcr-why')};
+        // once it is free it is not read again, and neither is it from another view
+        const n = asked; await __advance(30000); await __settle(); const idle = asked - n;
+        busy = true; await trLane(); await __settle(); showView('now');
+        await __advance(4000); await __settle(); const m = asked; await __advance(30000); await __settle();
+        report({at409, still, free, idle, away: asked - m});
+        """)
+        self.assertEqual(r["at409"], {"busy": True, "disabled": True})
+        self.assertEqual(r["still"], {"busy": True, "disabled": True})
+        self.assertEqual((r["free"]["busy"], r["free"]["disabled"]), (False, False), r)
+        self.assertEqual((r["idle"], r["away"]), (0, 0))
+
+    def test_a_run_that_fails_gives_the_screen_back(self):
+        # the screen kept "Transcribing…" for good after a refusal or an unreachable cockpit (found 2026-11-30)
+        r = run(self, r"""
+        let answer = () => __response(502, {error: 'the transcribe lane did not answer'});
+        __fetch = async (url, init) => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/transcribe' && init && init.method === 'POST' ? answer()
+          : url === '/api/transcribe' ? __response(200, {unit: 'qwen38-transcribe.service', installed: true, port: 30036, host: '127.0.0.1', state: 'ready', available: true})
+          : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-transcribe.service': eng('ready', {target: 'transcribe'})})});
+        showView('transcribe'); await __settle();
+        window.FileReader = class { readAsDataURL(f){ this.result = f.dataUrl; queueMicrotask(() => this.onload && this.onload()); } };
+        trPickFiles([{name: 'a.wav', size: 10, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]);
+        await __settle();
+        await trRun(); await __settle();
+        const refused = {screen: txt('tcr-screen'), mode: $('tcr-screen').dataset.mode};
+        answer = () => __response(200, {text: 'bonjour le monde', seconds: 1.4});
+        await trRun(); await __settle();
+        answer = () => { throw new Error('Failed to fetch'); };
+        await trRun(); await __settle();
+        const gone = {screen: txt('tcr-screen'), mode: $('tcr-screen').dataset.mode, time: txt('tcr-time'), copy: !$('tcr-copy').hidden};
+        // a file picked while one is being transcribed clears the screen itself: the failure does not bring the old one back
+        answer = () => { trPickFiles([{name: 'b.wav', size: 10, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]); return __response(502, {error: 'no'}); };
+        await trRun(); await __settle();
+        report({refused, gone, picked: txt('tcr-screen'), toast: toastText()});
+        """)
+        self.assertEqual((r["refused"]["mode"], "Transcribing" in r["refused"]["screen"]), ("empty", False), r["refused"])
+        self.assertIn("Your transcript appears here", r["refused"]["screen"])
+        self.assertEqual(r["gone"], {"screen": "bonjour le monde", "mode": "show", "time": "1.4 s", "copy": True})
+        self.assertIn("Your transcript appears here", r["picked"])
+        self.assertIn("could not reach", r["toast"])
+
+    def test_a_file_known_by_its_extension_goes_with_a_type_the_server_takes(self):
+        # accepted by its extension, sent with the browser's own type (empty becomes application/octet-stream): the server,
+        # which reads the type alone, refused it with HTTP 400 (found 2026-11-30)
+        r = run(self, self.LANE_UP + r"""
+        const out = [];
+        for (const [name, type] of [['meeting.wav', ''], ['meeting.wav', 'audio/vnd.wave'], ['call.MP3', 'audio/x-mp3'], ['a.flac', ''],
+                                    ['take.wav', 'audio/x-wav'], ['song.mp3', 'audio/mpeg'], ['voice', 'audio/flac']]){
+          trPickFiles([{name, size: 10, type, dataUrl: `data:${type || 'application/octet-stream'};base64,UklGRg==`}]);
+          await __settle();
+          out.push(TRS.audio && [TRS.audio.type, TRS.audio.dataUrl]);
+        }
+        // a playlist's type holds "audio/mpeg" in its own name: it is no sound file, and the server refuses it
+        trPickFiles([{name: 'list.m3u', size: 10, type: 'audio/mpegurl', dataUrl: 'data:audio/mpegurl;base64,AAAA'}]);
+        await __settle();
+        report({out, playlist: !!TRS.audio});
+        """)
+        want = ["audio/wav", "audio/wav", "audio/mpeg", "audio/flac", "audio/x-wav", "audio/mpeg", "audio/flac"]
+        self.assertEqual(r["out"], [[m, f"data:{m};base64,UklGRg=="] for m in want])
+        self.assertFalse(r["playlist"])
+
+    def test_every_type_the_page_sends_is_one_the_server_takes(self):
+        cockpit = (pagejs.DASH / "cockpit.py").read_text()
+        server = set(re.findall(r'"([a-z]+/[a-z0-9.-]+)"', re.search(r"TRANSCRIBE_MIME_OK = frozenset\(\((.*?)\)\)", cockpit, re.S).group(1)))
+        self.assertGreaterEqual(server, {"audio/wav", "audio/mpeg", "audio/flac"})
+        r = run(self, "report({ok: %s.filter(t => TR_MIME_OK.test(t)), ext: Object.values(TR_EXT_MIME)});"
+                % json.dumps(sorted(server) + ["audio/vnd.wave", "audio/mpegurl", "audio/wavelet", "audio/ogg", "audio/webm", "x-audio/wav"]))
+        self.assertEqual(set(r["ok"]), server)
+        self.assertLessEqual(set(r["ext"]), server)
+
+    def test_the_copy_button_copies_the_transcript(self):
+        r = run(self, self.LANE_UP + r"""
+        trPickFiles([{name: 'a.wav', size: 10, type: 'audio/wav', dataUrl: 'data:audio/wav;base64,AAAA'}]);
+        await __settle();
+        await trRun(); await __settle();
+        $('tcr-copy').click(); await __settle();
+        report(toastText());
+        """)
+        self.assertIn("Copied", r)
+
+    def test_the_micro_button_is_disabled_with_the_reason_outside_a_secure_context(self):
+        r = run(self, r"""
+        window.isSecureContext = false;
+        trSyncMic();
+        report({ok: trMicState().ok, disabled: $('tcr-rec').disabled, title: $('tcr-rec').title,
+                note: txt('tcr-rec-note'), hidden: $('tcr-rec-note').hidden});
+        """)
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["disabled"])
+        self.assertIn("secure context", r["title"])
+        self.assertIn("HTTPS", r["note"])
+        self.assertFalse(r["hidden"])
+
+    def test_the_microphones_advice_is_one_that_works(self):
+        # it said to open https://<host>:30090, where nothing speaks TLS, or http://localhost:30090, which a cockpit bound
+        # to the tailnet's address does not answer (found 2026-11-30): a tunnel brings the page to localhost from anywhere
+        r = run(self, r"""
+        window.isSecureContext = false; trSyncMic();
+        const far = txt('tcr-rec-note');
+        location.hostname = 'box.example'; location.port = ''; trSyncMic();
+        report({far, plain: txt('tcr-rec-note')});
+        """, opts={"location": {"hostname": "100.101.102.103", "port": "30090", "host": "100.101.102.103:30090"}})
+        self.assertNotIn("https://", r["far"])
+        self.assertIn("ssh -N -L 30090:100.101.102.103:30090 100.101.102.103", r["far"])
+        self.assertIn("http://localhost:30090", r["far"])
+        self.assertIn("ssh -N -L 8090:box.example:80 box.example", r["plain"])     # no port in the address is 80
+        self.assertIn("http://localhost:8090", r["plain"])
+
+    def test_the_micro_button_is_disabled_when_the_browser_has_no_getusermedia(self):
+        r = run(self, r"""
+        report({ok: trMicState().ok, why: trMicState().why, disabled: $('tcr-rec').disabled});
+        """)
+        self.assertFalse(r["ok"])          # fakedom's navigator has no mediaDevices
+        self.assertIn("getUserMedia", r["why"])
+        self.assertTrue(r["disabled"])
+
+    def test_a_recording_is_encoded_as_wav_in_the_browser(self):
+        r = run(self, r"""
+        // the wav encoder alone: a RIFF/WAVE header, PCM16 mono, the samples clamped and scaled
+        const pcm = new Float32Array([0, 0.5, -0.5, 1, -1, 2]);
+        const wav = trEncodeWav(pcm, 16000);
+        const v = new DataView(wav.buffer);
+        const str = (o, n) => String.fromCharCode(...wav.slice(o, o + n));
+        const b64 = trBytesToB64(wav);
+        report({riff: str(0, 4), wave: str(8, 4), fmt: str(12, 4), data: str(36, 4),
+                channels: v.getUint16(22, true), rate: v.getUint32(24, true), bits: v.getUint16(34, true),
+                bytes: v.getUint32(40, true), s0: v.getInt16(44, true), s1: v.getInt16(46, true),
+                s2: v.getInt16(48, true), s3: v.getInt16(50, true), s4: v.getInt16(52, true), s5: v.getInt16(54, true),
+                b64: b64, decoded: atob(b64).slice(0, 4)});
+        """)
+        self.assertEqual((r["riff"], r["wave"], r["fmt"], r["data"]), ("RIFF", "WAVE", "fmt ", "data"))
+        self.assertEqual((r["channels"], r["rate"], r["bits"], r["bytes"]), (1, 16000, 16, 12))
+        self.assertEqual([r["s0"], r["s1"], r["s2"], r["s3"], r["s4"], r["s5"]],
+                         [0, 16383, -16384, 32767, -32768, 32767])   # setInt16 truncates; 2 clamps to 1
+        self.assertEqual(r["decoded"], "RIFF")
+
+    def test_the_decode_context_is_closed_after_each_recording(self):
+        # Chrome caps the open AudioContexts (about 6): each recording's decode context must be
+        # closed, on success as on failure, or a few recordings later the creation throws
+        r = run(self, self.LANE_UP + r"""
+        let closed = 0, fail = false;
+        window.AudioContext = class {
+          decodeAudioData(buf){ return fail ? Promise.reject(new Error('undecodable'))
+                                            : Promise.resolve({duration: 1, sampleRate: 48000}); }
+          close(){ closed++; return Promise.resolve(); }
+        };
+        window.MediaRecorder = class { constructor(s){ this.mimeType = 'audio/webm'; } start(){} stop(){ this.onstop(); } };
+        navigator.mediaDevices = {getUserMedia: async () => ({getTracks: () => [{stop(){}}]})};
+        window.Blob = class { arrayBuffer(){ return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer); } };
+        window.OfflineAudioContext = class {
+          createBufferSource(){ return {connect(){}, start(){}}; }
+          startRendering(){ return Promise.resolve({getChannelData: () => new Float32Array(16).fill(0.1)}); }
+        };
+        await trRecordStart(); await __settle();
+        $('tcr-rec-stop').click(); await __settle(); await __advance(50);
+        const afterOk = closed;
+        fail = true;
+        await trRecordStart(); await __settle();
+        $('tcr-rec-stop').click(); await __settle(); await __advance(50);
+        report({afterOk, afterFail: closed, audio: !!TRS.audio, toast: toastText()});
+        """)
+        self.assertEqual(r["afterOk"], 1, "the AudioContext was not closed after a recording")
+        self.assertEqual(r["afterFail"], 2, "the AudioContext was not closed after a failed decode")
+        self.assertTrue(r["audio"])
+        self.assertIn("could not be encoded", r["toast"])
+
+    def test_one_microphone_is_open_whatever_is_clicked_while_the_browser_asks(self):
+        # the browser's question stays open as long as a person takes to answer it, and may never be answered (MDN, getUserMedia),
+        # so a click asks again. Each click opened a microphone, Stop closed the last one only (a real Chrome, 2026-11-30:
+        # record-check.mjs)
+        r = run(self, self.LANE_UP + r"""
+        let asked = 0, open = 0; const questions = [];
+        const mic = () => { open++; return {getTracks: () => [{stop(){ open--; }}]}; };
+        navigator.mediaDevices = {getUserMedia: () => { asked++;
+          return new Promise((yes, no) => questions.push({allow: () => yes(mic()), refuse: () => no(new Error('denied'))})); }};
+        const recorder = class { constructor(){ this.mimeType = 'audio/webm'; } start(){} stop(){ this.onstop(); } };
+        window.MediaRecorder = recorder;
+        window.Blob = class { arrayBuffer(){ return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer); } };
+        window.AudioContext = class { decodeAudioData(){ return Promise.resolve({duration: 1, sampleRate: 48000}); } close(){ return Promise.resolve(); } };
+        window.OfflineAudioContext = class { createBufferSource(){ return {connect(){}, start(){}}; }
+          startRendering(){ return Promise.resolve({getChannelData: () => new Float32Array(16)}); } };
+        const note = () => $('tcr-rec-note').hidden ? '' : $('tcr-rec-note').textContent;
+        const last = () => questions[questions.length - 1];
+        const stop = async () => { $('tcr-rec-stop').click(); await __settle(); await __advance(50); };
+        const said = word => (toastText() || '').split(word).length - 1;        // the toasts still on the screen, all of them
+        const start = async () => { trRecordStart(); await __settle(); return last(); };
+        const out = {}; trSyncMic();
+        await start(); out.first = [asked, $('tcr-rec').disabled, note()];
+        await __advance(300); await start(); out.again = asked;
+        await __advance(700); out.waiting = note();
+        questions[0].allow(); await __settle(); out.recording = [open, !!TRS.recording, note().slice(0, 10)];     // the first given records
+        out.buttons = [$('tcr-rec').disabled, $('tcr-rec-stop').hidden];
+        last().allow(); await __settle(); out.other = [open, !!TRS.recording];                                  // the other is closed as it comes
+        await start(); out.whileRecording = asked;
+        await stop(); out.stopped = open;
+        // questions nobody answered: one is answered late while another records, one after Stop, and neither opens anything
+        const lost = await start(), later = await start();
+        (await start()).allow(); await __settle(); await __advance(900); out.unanswered = [open, !!TRS.recording, note().slice(0, 10)];
+        lost.allow(); await __settle(); out.late = [open, !!TRS.recording];
+        await stop(); later.allow(); await __settle(); out.afterStop = [open, !!TRS.recording, $('tcr-rec-stop').hidden];
+        // refused: said at once, the other question still stands and its microphone records
+        const no = await start(), yes = await start(); no.refuse(); await __settle(); out.refused = said('The microphone was refused: denied');
+        yes.allow(); await __settle(); out.other_stands = [open, !!TRS.recording];
+        await stop(); out.stoppedAgain = open;
+        // refused alone: the button is offered again, with nothing of the question left
+        const alone = await start(); await __advance(700); alone.refuse(); await __settle();
+        out.alone = [!$('tcr-rec').disabled, note(), $('tcr-rec-stop').hidden, open];
+        (await start()).refuse(); await __settle(); await __advance(700); out.quick = note();       // answered: no hint comes after
+        // a refusal that comes once another click's microphone records says nothing
+        const mute = await start(); (await start()).allow(); await __settle(); const before = said('refused'); mute.refuse(); await __settle();
+        out.mute = [said('refused') - before, open, !!TRS.recording]; await stop();
+        // a recorder that does not start gives back the microphone it was handed, and is not a refusal
+        window.MediaRecorder = class { constructor(){ throw new Error('no codec'); } };
+        (await start()).allow(); await __settle();
+        out.unstarted = [open, !!TRS.recording, !$('tcr-rec').disabled, $('tcr-rec-stop').hidden, said('The recording could not start: no codec'), said('refused: no codec')];
+        // ... and leaves the other click's question as it stands: its microphone records, its refusal is said
+        const broken = await start(), next = await start(), third = await start(); broken.allow(); await __settle();
+        window.MediaRecorder = recorder; next.allow(); await __settle(); out.after_unstarted = [open, !!TRS.recording];
+        third.refuse(); await stop();
+        window.MediaRecorder = class { constructor(){ throw new Error('no codec'); } };
+        const b2 = await start(), r2 = await start(); b2.allow(); await __settle();
+        // an error stays until it is closed, four of them at most on the screen: counted from none
+        clear($('toasts')); const b4 = said('refused: denied'); r2.refuse(); await __settle();
+        out.said_after = said('refused: denied') - b4;
+        report(out);
+        """)
+        self.assertEqual([1, True], r["after_unstarted"], "a recorder that fails to start ended the other click's question")
+        self.assertEqual(1, r["said_after"])
+        self.assertEqual([1, False, ""], r["first"], "a click locks the button, or says what it does not know yet")
+        self.assertEqual(2, r["again"], "a click while the browser asks does not ask again")
+        self.assertIn("if your browser asks for it, answer its question", r["waiting"])
+        self.assertEqual([1, True, "Recording."], r["recording"], "the microphone the person allowed was thrown away")
+        self.assertEqual([True, False], r["buttons"])
+        self.assertEqual([1, True], r["other"], "a microphone asked for by another click stays open")
+        self.assertEqual(2, r["whileRecording"])
+        self.assertEqual(0, r["stopped"])
+        self.assertEqual([1, True, "Recording."], r["unanswered"], "the hint of a lost question covers the recording's note")
+        self.assertEqual([1, True], r["late"])
+        self.assertEqual([0, False, True], r["afterStop"], "a question answered after Stop opened a microphone nobody sees")
+        self.assertEqual(1, r["refused"])
+        self.assertEqual([1, True], r["other_stands"], "one refusal ended the question the person then allowed")
+        self.assertEqual(0, r["stoppedAgain"])
+        self.assertEqual([True, "", True, 0], r["alone"])
+        self.assertEqual("", r["quick"])
+        self.assertEqual([0, 1, True], r["mute"])
+        self.assertEqual([0, False, True, True, 1, 0], r["unstarted"])
+
+    MIC = r"""
+        let open = 0; const questions = [], tracks = [];
+        const mic = () => { open++; const t = {stop(){ open--; }}; tracks.push(t); return {getTracks: () => [t]}; };
+        navigator.mediaDevices = {getUserMedia: () => new Promise((yes, no) => questions.push({allow: () => yes(mic()), refuse: () => no(new Error('denied'))}))};
+        window.MediaRecorder = class { constructor(){ this.mimeType = 'audio/webm'; } start(){} stop(){ this.onstop(); } };
+        window.Blob = class { arrayBuffer(){ return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer); } };
+        let decoded = null;
+        window.AudioContext = class { decodeAudioData(){ return new Promise(r => { decoded = () => r({duration: 1, sampleRate: 48000}); }); } close(){ return Promise.resolve(); } };
+        window.OfflineAudioContext = class { createBufferSource(){ return {connect(){}, start(){}}; }
+          startRendering(){ return Promise.resolve({getChannelData: () => new Float32Array(16)}); } };
+        window.FileReader = class { readAsDataURL(){ this.result = 'data:audio/wav;base64,AAAA'; setTimeout(() => this.onload(), 10); } };
+        const pick = async (name, wait = true) => { trPickFiles([{name, size: 10, type: 'audio/wav'}]); if (wait){ await __advance(20); await __settle(); } };
+        const ask = async () => { trRecordStart(); await __settle(); return questions[questions.length - 1]; };
+        const stop = async () => { $('tcr-rec-stop').click(); await __settle(); await __advance(50); await __settle(); };
+        const held = () => TRS.audio && TRS.audio.name.replace(/-\d.*/, '');
+        trSyncMic(); showView('transcribe');
+    """
+
+    def test_a_microphone_given_once_it_is_not_wanted_any_more_is_closed(self):
+        # asked for, then a file was chosen, the view left or the page reset: given after that, it recorded over the file, or
+        # on a view where nothing shows that it records (decision 1626)
+        r = run(self, self.LANE_UP + self.MIC + r"""
+        const out = {};
+        for (const [k, meanwhile] of [['file', () => pick('a.wav')], ['view', async () => { showView('now'); }], ['reset', async () => { $('tcr-reset').click(); }]]){
+          showView('transcribe'); const q = await ask(); await __advance(700); await meanwhile(); await __settle();
+          const note = $('tcr-rec-note').hidden; q.allow(); await __settle();
+          out[k] = [open, !!TRS.recording, held(), note, $('tcr-rec').disabled];
+        }
+        showView('transcribe'); (await ask()).allow(); await __settle(); showView('now'); await __settle();
+        out.recordingGoesOn = [open, !!TRS.recording]; showView('transcribe'); await stop(); decoded(); await __settle();
+        out.kept = [open, held()];
+        report(out);
+        """)
+        self.assertEqual(r["file"], [0, False, "a.wav", True, False])
+        self.assertEqual(r["view"], [0, False, "a.wav", True, False])
+        self.assertEqual(r["reset"], [0, False, None, True, False])
+        self.assertEqual(r["recordingGoesOn"], [1, True], "leaving the view does not cut a recording that runs")
+        self.assertEqual(r["kept"], [0, "recording"])
+
+    def test_a_microphone_that_stops_by_itself_ends_its_recording_and_what_it_recorded_is_kept(self):
+        r = run(self, self.LANE_UP + self.MIC + r"""
+        (await ask()).allow(); await __settle(); const was = !!TRS.recording;
+        tracks[0].onended(); await __settle(); await __advance(50);
+        const ended = [!!TRS.recording, $('tcr-rec-stop').hidden, $('tcr-rec').disabled]; decoded(); await __settle();
+        const said = toastText();
+        // the end of an earlier microphone stops nothing that records now
+        (await ask()).allow(); await __settle(); tracks[0].onended(); await __settle();
+        report({was, ended, held: held(), said, now: !!TRS.recording});
+        """)
+        self.assertTrue(r["was"])
+        self.assertEqual(r["ended"], [False, True, False])
+        self.assertEqual(r["held"], "recording")
+        self.assertIn("The microphone stopped by itself", r["said"])
+        self.assertTrue(r["now"])
+
+    def test_a_file_refused_is_the_last_one_asked_for_too(self):
+        # what was on its way came in the place of a file refused, and a microphone asked for recorded (review of v1.60.0)
+        r = run(self, self.LANE_UP + self.MIC + r"""
+        const out = [];
+        for (const bad of [{name: 'call.m4a', size: 10, type: 'audio/mp4'}, {name: 'long.wav', size: TR_MAX_AUDIO + 1, type: 'audio/wav'}]){
+          await pick('slow.wav', false); trPickFiles([bad]); await __advance(50); await __settle(); out.push(held());
+          const q = await ask(); trPickFiles([bad]); q.allow(); await __settle(); out.push([open, !!TRS.recording]);
+        }
+        report(out);
+        """)
+        self.assertEqual(r, [None, [0, False], None, [0, False]])
+
+    def test_the_audio_in_hand_is_the_last_one_asked_for(self):
+        # a long recording still being encoded took the place of the file chosen, or of the recording made, since
+        r = run(self, self.LANE_UP + self.MIC + r"""
+        const out = {};
+        (await ask()).allow(); await __settle(); await stop(); const first = decoded;
+        await pick('b.wav'); out.chosen = held(); first(); await __settle(); out.after = [held(), toastText()];
+        (await ask()).allow(); await __settle(); await stop(); const one = decoded;
+        (await ask()).allow(); await __settle(); await stop(); const two = decoded;
+        two(); await __settle(); const mine = TRS.audio; one(); await __settle(); out.twice = TRS.audio === mine;
+        (await ask()).allow(); await __settle(); await stop(); const late = decoded; $('tcr-reset').click(); late(); await __settle(); out.reset = held();
+        pick('slow.wav', false); await pick('fast.wav'); out.files = held();
+        pick('read.wav', false); $('tcr-reset').click(); await __advance(20); await __settle(); out.unread = held();
+        report(out);
+        """)
+        self.assertEqual(r["chosen"], "b.wav")
+        self.assertEqual(r["after"][0], "b.wav")
+        self.assertIn("That recording was not kept", r["after"][1])
+        self.assertTrue(r["twice"])
+        self.assertIsNone(r["reset"])
+        self.assertEqual(r["files"], "fast.wav")
+        self.assertIsNone(r["unread"], "a file still being read came back after a Reset")
+
+    def test_the_same_words_are_said_once_while_they_are_on_the_screen(self):
+        r = run(self, self.LANE_UP + self.MIC + r"""
+        const a = await ask(), b = await ask(), c = await ask(); a.refuse(); b.refuse(); c.refuse(); await __settle();
+        const three = $('toasts').children.length;
+        toast('one thing', 'warn'); toast('another', 'warn'); toast('one thing', 'warn'); toast('one thing', 'ok');
+        report({three, all: [...$('toasts').children].map(t => t.firstChild.textContent || t.textContent)});
+        """)
+        self.assertEqual(r["three"], 1, "three refusals of one microphone")
+        self.assertEqual(r["all"], ["The microphone was refused: denied", "another", "one thing", "one thing"])
+
+    def test_the_transcript_screen_announces_its_changes_and_the_dead_field_is_gone(self):
+        # a transcript can take minutes: the screen is a live region, and TRS.watching (never
+        # read nor written) is gone
+        r = run(self, r"""
+        report({role: $('tcr-screen').getAttribute('role'), live: $('tcr-screen').getAttribute('aria-live'),
+                watching: 'watching' in TRS});
+        """)
+        self.assertEqual(r["role"], "status")
+        self.assertEqual(r["live"], "polite")
+        self.assertFalse(r["watching"], "TRS.watching is still declared, never used")
+
+    def test_the_whole_record_flow_ends_in_a_wav_file_ready_to_send(self):
+        r = run(self, self.LANE_UP + r"""
+        // the browser's own pieces, faked: getUserMedia, MediaRecorder (webm, what Chrome gives),
+        // the decode, the resample to 16 kHz mono, the wav encode
+        const stream = {getTracks: () => [{stop(){}}]};
+        navigator.mediaDevices = {getUserMedia: async () => stream};
+        window.MediaRecorder = class {
+          constructor(s){ this.mimeType = 'audio/webm'; this._chunks = []; }
+          start(){ this.ondataavailable({data: {size: 4}}); }
+          stop(){ this.onstop(); }
+        };
+        window.Blob = class { constructor(parts){ this.parts = parts; this.size = 4; }
+          arrayBuffer(){ return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer); } };
+        window.AudioContext = class { decodeAudioData(buf){ return Promise.resolve({duration: 2.5, sampleRate: 48000}); }
+          close(){ return Promise.resolve(); } };
+        window.OfflineAudioContext = class {
+          constructor(ch, len, rate){ this.len = len; }
+          createBufferSource(){ return {connect(){}, start(){}}; }
+          startRendering(){ const pcm = new Float32Array(this.len).fill(0.25);
+            return Promise.resolve({getChannelData: () => pcm}); }
+        };
+        trSyncMic();
+        await trRecordStart(); await __settle();
+        const recOn = !!TRS.recording;
+        $('tcr-rec-stop').click();
+        await __settle(); await __advance(50);
+        const audio = TRS.audio;
+        await trRun(); await __settle();
+        const sent = window.__sent || {};
+        report({recOn, stopShown: !$('tcr-rec-stop').hidden, audio: !!audio,
+                type: audio && audio.type, name: audio && audio.name, dur: audio && audio.duration,
+                head: audio && atob(audio.dataUrl.split(',')[1]).slice(0, 4),
+                sentAudio: String(sent.audio || '').slice(0, 30), sentName: sent.filename || null,
+                sentLang: sent.language, sentLen: String(sent.audio || '').length});
+        """)
+        self.assertTrue(r["recOn"])
+        self.assertTrue(r["audio"])
+        self.assertEqual(r["type"], "audio/wav")
+        self.assertTrue(r["name"].endswith(".wav"))
+        self.assertEqual(r["dur"], 2.5)
+        self.assertEqual(r["head"], "RIFF")
+        self.assertTrue(r["sentAudio"].startswith("data:audio/wav;base64,"))
+        self.assertTrue(r["sentName"].endswith(".wav"))
+        self.assertGreater(r["sentLen"], 100000)      # the whole WAV went out, not a stub
 
 
 if __name__ == "__main__":

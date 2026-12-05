@@ -104,10 +104,10 @@ class UninstallKnowsEveryResidue(unittest.TestCase):
         # nor offered to reclaim, a digest pull leaving no tag (found in review, 2026-10-16).
         missing = []
         for path in sorted(REPO.glob("install-*.sh")):
-            for k, v in _vars(path.name, r"[A-Z0-9_]*_REPO|[A-Z0-9_]*IMAGE").items():
+            for k, v in _vars(path.name, r"[A-Z0-9_]*_REPO|[A-Z0-9_]*_MODEL|[A-Z0-9_]*IMAGE").items():
                 if v.startswith("$") or ("/" not in v and ":" not in v):
                     continue
-                if k.endswith("_REPO"):
+                if k.endswith("_REPO") or k.endswith("_MODEL"):
                     ok = v in self.hf_repos
                 else:
                     ok = v.partition("@")[0].split(":")[0] in self.local_images or v in self.base_images

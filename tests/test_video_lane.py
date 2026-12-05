@@ -347,7 +347,7 @@ class TheInstaller(unittest.TestCase):
         135 + 11 + 12 + 5 there."""
         out = self.room(free_gb=160)
         self.assertIn("DIE:", out)
-        self.assertIn("needs about 163 GB there", out)
+        self.assertIn("needs about 163 GiB there", out)
         self.assertIn("12 for the runtime's transformed weights", out)
         self.assertIn("5 for the decoder's converted weights", out)
         self.assertIn("ROOM-OK", self.room(free_gb=163))
@@ -545,7 +545,8 @@ class TheSwitch(unittest.TestCase):
         i = SWITCH.read_text().index('if [ "$CHOICE" = "video" ]; then')
         block = SWITCH.read_text()[i:SWITCH.read_text().index("exit 0", i)]
         # ckpt-fetch.py asks the cache, then the Hub, with the same allow patterns (its own test)
-        self.assertIn('"$VID_MODEL" "$VID_REV" --allow "$VID_ALLOW" --offline-first --refs-main fill', block)
+        self.assertIn('"$VID_MODEL" "$VID_REV" --allow "$VID_ALLOW" --offline-first --refs-main "$VID_REFS"', block)
+        self.assertIn('VID_REV=""; VID_REFS=fill', block, "moved only for an update that waits (test_moved_pin_waits)")
         self.assertIn("FL2VA/*", block)
         self.assertIn("refs/main", block)
         self.assertIn('VIDEO_MODEL_PIN_REV', block)
@@ -632,21 +633,21 @@ class TheBootLaneConvergence(unittest.TestCase):
         self.assertIn("systemctl is-enabled --quiet qwen38-video.service", self.text)
 
     def test_the_text_unit_is_not_enabled_on_that_path(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         # the condition's line and the one after it, however many lanes the condition names
         self.assertIn('sudo systemctl enable "$UNIT_NAME"', self.text[i:self.text.index("\n", self.text.index("\n", i) + 1)])
         self.assertEqual(self.text.count('sudo systemctl enable "$UNIT_NAME"'), 1)
 
     def test_that_path_updates_without_starting_anything(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         early = self.text[i:self.text.index("exit 0", i)]
         self.assertNotIn("systemctl start", early)
         self.assertIn("--no-smoke", early)
 
     def test_that_path_respects_a_left_out_video_lane(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         early = self.text[i:self.text.index("exit 0", i)]
-        call = early.index('"$REPO_DIR/install-video.sh" "$(side_mode video')
+        call = early.index('side_install video "$(side_mode video')
         self.assertIn('if [ "$WANT_VIDEO" -eq 1 ]', early[:call])
 
     def test_an_explicit_model_choice_is_honoured(self):
@@ -675,7 +676,7 @@ class TheProxyLeavesVideoAlone(unittest.TestCase):
         went, not that it is loading."""
         self.assertIn("def video_lane_serving", self.text)
         self.assertIn("qwen38-video.service", self.text[
-            self.text.index("def engine_gone_reason"):self.text.index("def engine_gone_reason") + 1200])
+            self.text.index("def engine_gone"):self.text.index("def engine_gone") + 1400])
 
     def test_nothing_video_is_relayed_through_the_text_proxy(self):
         """The proxy relays the text engine on :30000; the video lane listens on its
@@ -721,8 +722,10 @@ class ThePageShowsVideoTruthfully(unittest.TestCase):
         js = PAGE_JS()
         i = js.index("function vidReadFile(")
         body = js[i:js.index("function vidDrawFrames(){")]
-        self.assertIn("1280", body)
-        self.assertIn("toDataURL('image/png')", body)
+        self.assertIn("vidCrop(f)", body)
+        crop = js[js.index("function vidCrop("):js.index("function vidReadFile(")]
+        self.assertIn("1280 / Math.max(w, h)", crop)
+        self.assertIn("toDataURL('image/png')", crop)
 
     def test_the_preview_shows_the_frames_the_button_sends(self):
         """One condition per attached frame: a placeholder slot in the preview would
@@ -738,7 +741,7 @@ class ThePageShowsVideoTruthfully(unittest.TestCase):
         self.assertIn("const VID_BUDGET_S = 2 * 3600", js)
         block = js[js.index("function vidProblem()"):js.index("function vidWireBody()")]
         self.assertIn("VID_BUDGET_S", block)
-        self.assertIn("1 to 100", block)
+        self.assertIn("2 to 100", block)
 
     def test_a_run_too_long_to_hold_keeps_its_id(self):
         """A 504 means the page stopped waiting, not that the video failed: the id
@@ -771,7 +774,7 @@ class TheUninstallKnowsVideo(unittest.TestCase):
         """VIDEO_LANE_DIR can be shared: removing it whole took the rest with it on the
         image lane, so only venv/ and sglang/ go."""
         i = self.text.index('rm -rf "$VIDEO_LANE_DIR/venv"')
-        self.assertIn("rmdir", self.text[i:i + 300])
+        self.assertIn("rmdir", self.text[i:self.text.index("\nfi\n", i)])
         # the notes install-video.sh writes beside them, or the folder stays behind
         self.assertIn('rm -rf "$VIDEO_LANE_DIR/venv" "$VIDEO_LANE_DIR/sglang" "$VIDEO_LANE_DIR/sglang-wheel" '
                       '"$VIDEO_LANE_DIR/sglang-source"', self.text)

@@ -169,7 +169,7 @@ if [ "$ACTION" = uninstall ]; then
     # by that switch: removing it left no engine at all (same trap as the image lane).
     # The lane before video comes back.
     TEXT_ENABLED=0
-    for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service; do
+    for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
       systemctl is-enabled --quiet "$u" 2>/dev/null && TEXT_ENABLED=1
     done
     if [ "$WAS_BOOT" -eq 1 ] && [ "$TEXT_ENABLED" -eq 0 ]; then
@@ -181,9 +181,16 @@ if [ "$ACTION" = uninstall ]; then
   fi
   # Only what this script put there: LANE_DIR can be a directory shared with other work.
   if [ -d "$LANE_DIR" ]; then
-    rm -rf "$VENV" "$SRC" "$WHEEL_NOTE" "$SOURCE_NOTE"
+    rm -rf "$VENV" "$SRC" "$WHEEL_NOTE" "$SOURCE_NOTE" "$RUNTIME_NOTE"
+    # the folder a keyframe call stages in (cockpit.py, _frames_dir), and what a cockpit that died mid-call left there
+    rm -f "$LANE_DIR"/frames/qwen38-*-frame-*.png
+    rmdir "$LANE_DIR/frames" "$LANE_DIR/outputs" 2>/dev/null || true
     echo "runtime removed: $VENV and $SRC"
-    rmdir "$LANE_DIR" 2>/dev/null || echo "kept $LANE_DIR: it holds files the video lane did not put there"
+    if [ -d "$LANE_DIR/outputs" ]; then
+      echo "kept $LANE_DIR/outputs: the videos the lane generated (delete them by hand: rm -r $LANE_DIR/outputs)"
+    fi
+    rmdir "$LANE_DIR" 2>/dev/null || [ -d "$LANE_DIR/outputs" ] \
+      || echo "kept $LANE_DIR: it holds files the video lane did not put there"
   fi
   echo "the video checkpoint is left in $HF_CACHE; delete it yourself if you want the space:"
   echo "  rm -rf $HF_CACHE/hub/models--${MODEL//\//--}"
@@ -206,7 +213,7 @@ install_service(){
   RENDER="$(mktemp)"; trap 'rm -f "$RENDER"' EXIT
   sed -e "s|__USER__|$(id -un)|g" -e "s|__GROUP__|$(id -gn "$(id -un)")|g" \
       -e "s|__VIDEO_LANE_DIR__|$LANE_DIR|g" -e "s|__VIDEO_VENV__|$VENV|g" \
-      -e "s|__VIDEO_MODEL__|$MODEL|g" -e "s|__VIDEO_VARIANT__|$VARIANT|g" \
+      -e "s|__VIDEO_MODEL__|$MODEL|g" -e "s|__VIDEO_REV__|$MODEL_REV|g" -e "s|__VIDEO_VARIANT__|$VARIANT|g" \
       -e "s|__VIDEO_PORT__|$PORT|g" \
       -e "s|__VIDEO_BIND__|$VIDEO_BIND|g" -e "s|__VIDEO_IP_DENY__|$VIDEO_IP_DENY|g" -e "s|__VIDEO_IP_ALLOW__|$VIDEO_IP_ALLOW|g" -e "s|__HF_CACHE__|$HF_CACHE|g" \
       -e "s|__HOME__|$HOME|g" \
@@ -217,10 +224,11 @@ install_service(){
   # that reads the unit (switch-model.sh, the cockpit) failed quietly on a 0600 unit.
   UNIT_PUT="$(unit_put "$RENDER" "$INSTALLED")"
   case "$UNIT_PUT" in
+    pending) echo "its new unit waits for its Load, the one in place kept: it lacks $(unit_pending_says "$INSTALLED") (decision 1408)" ;;
     same) echo "unit unchanged"
           sudo chmod 644 "$INSTALLED" ;;   # a unit installed before this fix is still 0600
     deps) sudo systemctl daemon-reload
-          echo "unit updated: only the lines naming the other lanes changed, which the lane does not read" ;;
+          echo "unit updated: only lines the lane does not read changed (the other lanes it names, its checkpoint's revision)" ;;
     *)    sudo systemctl daemon-reload
           echo "unit installed at $INSTALLED" ;;
   esac
@@ -273,12 +281,13 @@ if [ "$MODE" = units ]; then
   echo "  a terminal : ./install-video.sh --prepare, then ./switch-model.sh video and the commands it prints"
   exit 0
 fi
+RUNTIME_GB="$(runtime_room_gb "$LANE_DIR" "$WHEEL" "$PIN" "$RUNTIME_GB")"   # 1 once built at these pins (lanes.sh)
 # Measured where each part lands, by bytes in the blobs: the folder alone says nothing,
 # since huggingface_hub creates it before the first byte.
 # existing: lanes.sh's (the nearest folder of a path that exists)
 free_gb(){ { df -BG --output=avail "$(existing "$1")" 2>/dev/null || true; } | tail -1 | tr -dc '0-9'; }
 HAVE_B="$({ du -s --apparent-size -B1 "$HF_CACHE/hub/models--${MODEL//\//--}/blobs" 2>/dev/null || true; } | cut -f1)"
-# what is left, in whole GB (a complete checkpoint is 0 left, not 1)
+# what is left, in whole GiB (a complete checkpoint is 0 left, not 1)
 WEIGHTS_NEED=$(( (WEIGHTS_GB * 1073741824 - ${HAVE_B:-0}) / 1073741824 )); [ "$WEIGHTS_NEED" -ge 0 ] || WEIGHTS_NEED=0
 # --prepare: the checkpoint is the Load's switch's to fetch, and to measure
 [ "$MODE" = prepare ] && WEIGHTS_NEED=0
@@ -296,9 +305,9 @@ for PART in "${PARTS[@]}"; do
 done
 for DEV in "${!NEED_ON[@]}"; do
   [ "${FREE_ON[$DEV]:-0}" -ge "${NEED_ON[$DEV]}" ] \
-    || die "${FREE_ON[$DEV]:-?} GB free on one disk, and this lane needs about ${NEED_ON[$DEV]} GB there: ${WHAT_ON[$DEV]}. Free some space, or point HF_CACHE or VIDEO_LANE_DIR at a bigger disk."
+    || die "${FREE_ON[$DEV]:-?} GiB free on one disk, and this lane needs about ${NEED_ON[$DEV]} GiB there: ${WHAT_ON[$DEV]}. Free some space, or point HF_CACHE or VIDEO_LANE_DIR at a bigger disk."
 done
-echo "OK: $(uname -m), key present, checkpoint $([ "$MODE" = prepare ] && echo "left to the Load's switch" || { [ "$WEIGHTS_NEED" -eq 0 ] && echo 'already cached'; } || echo "$WEIGHTS_NEED GB to download") into $HF_CACHE"
+echo "OK: $(uname -m), key present, checkpoint $([ "$MODE" = prepare ] && echo "left to the Load's switch" || { [ "$WEIGHTS_NEED" -eq 0 ] && echo 'already cached'; } || echo "$WEIGHTS_NEED GiB to download") into $HF_CACHE"
 
 step "2/6 Runtime ($LANE_DIR)"
 mkdir -p "$LANE_DIR"
@@ -440,6 +449,7 @@ else ALLOW="";
 fi
 # Said out loud, because a silent empty here refetches the other partition.
 echo "fetching with allow: ${ALLOW:-(whole repo)} (variant $VARIANT, model $MODEL)"
+echo "MiniMax-H3: its licence, the MiniMax H3 Community License, is not granted in the European Union, the United Kingdom, South Korea or the United States (its Excluded Territories: definition 5 and clause V.4 of its LICENSE)."
 # The same two lessons the LLM lane learned the hard way: the Hub's Xet backend stalls
 # silently on this box (0-8 MB/s against 89 on the classic CDN), and an unauthenticated
 # pull gets throttled, so HF_TOKEN is passed through when it is set.
@@ -483,7 +493,7 @@ if [ "$SMOKE" -eq 0 ]; then step "Done (smoke test skipped)"; exit 0; fi
 
 step "6/6 Proving it serves (one short video, then the box goes back to the lane it was serving)"
 WAS_OTHER=""
-for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service; do
+for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
   systemctl is-active --quiet "$u" 2>/dev/null && WAS_OTHER="$u"
 done
 # If this lane was already serving, the test leaves it serving: stopping it on the way

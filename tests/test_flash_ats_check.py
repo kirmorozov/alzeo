@@ -177,7 +177,7 @@ class TheInstaller(Box):
 
     def test_every_box_gets_the_check_as_it_gets_the_engine_preflight(self):
         self.assertIn('cmp -s "$REPO_DIR/flash-ats-check.sh" "$CONFIG_DIR/flash-ats-check.sh"', self.TEXT)
-        self.assertIn('install -m 755 "$REPO_DIR/flash-ats-check.sh" "$CONFIG_DIR/flash-ats-check.sh"', self.TEXT)
+        self.assertIn('put_whole "$REPO_DIR/flash-ats-check.sh" "$CONFIG_DIR/flash-ats-check.sh"', self.TEXT)
 
     def test_a_flash_install_asks_before_its_first_download(self):
         line = 'if [ "$LANE" = "flash" ] && ATS_CANNOT="$(flash_cannot_start)"; then'
@@ -258,7 +258,7 @@ class TheInstaller(Box):
         self.assertIn("it did not install", out)
         self.assertIn("./install.sh --with-27b installs it whole", out)
         self.assertIn("left out by --no-27b on this run, so not updated; a run without it updates it", self.ending("off"))
-        self.assertIn("a run without it adds it, ready to load (58 GB)", self.ending("off", unit=False))
+        self.assertIn("a run without it adds it, ready to load (63 GB)", self.ending("off", unit=False))
         for state in ("installed", "units", "failed", "off"):
             out = self.ending(state)
             self.assertIn("STEP Done: this box is up to date, and its flash lane, which this GPU cannot start", out)

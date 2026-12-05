@@ -1,0 +1,69 @@
+[Unit]
+Description=Embeddings lane (pplx-embed-v1-0.6b), CPU only, OpenAI embeddings API :__EMBED_PORT__
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+# No Conflicts=, unlike the engine lanes: this one never touches the GPU, so it runs beside whichever lane serves, as the
+# Clipstral lane (qwen38-clipstral.service) and the speech lane do. Its weights sit in host memory, capped by the cgroup
+# below, and its server answers /v1/embeddings alone (docs/embed-lane.md).
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+ExecStartPre=-/usr/bin/docker rm -f qwen38-embed
+# What the server reads has to be there before it runs: the head of ExecStart checks it, as the unit's main process, whose 78
+# RestartPreventExitStatus holds (an ExecStartPre's it does not: one try every 10 s, without end). The unit then stays failed
+# with this line in its journal, and the lane's card says what to do: its Load fetches the model. A cache on a disk mounted
+# late at boot gets 90 s to come.
+# (Each refusal waits a second after its line: the journal does not know whose the last words of a process are that ends at once.)
+# Then the memory it takes has to be there (EMBED_ROOM_GIB): the lane that serves may leave the box too little, and the cap
+# below protects the box from this container's growth, not from its start. What a lane that stops hands back gets 30 s to come.
+# A start of systemd's own, after a death, asks for what it holds and the 3 GiB alone (EMBED_AGAIN_GIB). The Qwen4 35B-A3B
+# lane takes the box alone (decision 1725): beside it, or while it is the boot lane, this lane does not start.
+# This repo's own server (pplx-server.py) and module (pplx_model.py), in the 27B lane's SGLang image, whose torch and
+# tokenizers they run on: nothing of the model's repository but its weights and its tokenizer is read, and none of its
+# Python is run.
+#   --model-id: the model's folder at its pinned revision in the Hugging Face cache, of which the model's own folder alone is
+#     mounted, read-only: the cache's root holds the account's token. Where that cache is, for the readers of this unit
+#     (lanes.sh's unit_hf_cache, the cockpit's), in the words of the other units: -v __HF_CACHE__:/root/.cache/huggingface
+#     The revision beside it repeats the pin for the readers of this unit.
+#   --host 127.0.0.1: no key, so never beyond this box: the only door to it is the proxy, with the box's key.
+#   --read-only, --cap-drop ALL: it reads what its clients send, and writes nothing. DAC_OVERRIDE alone is given back, to
+#     read a cache whose files are its owner's only.
+#   --memory/--memory-swap equal, --cpuset-cpus: the cgroup cap and the A725 cores, so that a busy lane neither takes the
+#     box's memory nor the big cores the text engines' busy threads run on.
+#   no --gpus, and CUDA_VISIBLE_DEVICES empty: torch sees no GPU.
+ExecStart=/bin/bash -c 'for t in {0..30}; do lacks=""; \
+  snap="__HF_CACHE__/hub/models--__EMBED_MODEL_DASH__/snapshots/__EMBED_REV__"; for f in model.safetensors tokenizer.json; do [ -f "$snap/$f" ] || { lacks="$f"; break; }; done; \
+  [ -n "$lacks" ] || break; [ "$t" = 30 ] || sleep 3; done; \
+  [ -z "$lacks" ] || { echo "preflight: qwen38-embed.service lacks its model: $snap/$lacks (its disk is not mounted, or the model was never fetched: Load the lane from the cockpit, or ./install-embeddings.sh --fetch)" >&2; sleep 1; exit 78; }; \
+  case "$(systemctl show -p NRestarts --value qwen38-embed.service 2>/dev/null)" in ""|0) g=__EMBED_ROOM_GIB__; \
+  systemctl -q is-active qwen38-qwen4-35b.service 2>/dev/null || systemctl -q is-enabled qwen38-qwen4-35b.service 2>/dev/null && { \
+  echo "preflight: qwen38-embed.service lacks room: qwen38-qwen4-35b.service takes the box alone, its KV cache holding its whole window: load another lane, then start this one again" >&2; sleep 1; exit 78; } ;; \
+  *) g=__EMBED_AGAIN_GIB__ ;; esac; \
+  for t in {0..10}; do while read -r k v _; do [ "$k" = MemAvailable: ] && break; done < /proc/meminfo; \
+  [ -z "$v" ] || [ "$v" -ge $((g * 1048576)) ] && break; [ "$t" = 10 ] || sleep 3; done; \
+  [ -z "$v" ] || [ "$v" -ge $((g * 1048576)) ] || { echo "preflight: qwen38-embed.service lacks room: the box had $((v / 1048576)) GiB of memory available and this lane starts with $g GiB at least, the 3 GiB under which generations are stopped among them: stop the lane that serves or load one that leaves the box more, then start this one again" >&2; sleep 1; exit 78; }; \
+  exec /usr/bin/docker run --rm --name qwen38-embed \
+  --memory __EMBED_MEMORY__ --memory-swap __EMBED_MEMORY__ \
+  --cpuset-cpus __EMBED_CPUS__ \
+  --network host --no-healthcheck --pids-limit 512 \
+  --read-only --tmpfs /tmp:size=64m --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
+  -e HF_HUB_OFFLINE=1 -e CUDA_VISIBLE_DEVICES= \
+  --mount type=bind,source=__HF_CACHE__/hub/models--__EMBED_MODEL_DASH__,target=/root/.cache/huggingface/hub/models--__EMBED_MODEL_DASH__,readonly \
+  --mount type=bind,source=__EMBED_CODE__,target=/embed,readonly \
+  --entrypoint python3 __IMAGE__ \
+  -I -B /embed/pplx-server.py \
+  --model-id /root/.cache/huggingface/hub/models--__EMBED_MODEL_DASH__/snapshots/__EMBED_REV__ --revision __EMBED_REV__ \
+  --threads __EMBED_THREADS__ --products __EMBED_PRODUCTS__ \
+  --host 127.0.0.1 --port __EMBED_PORT__'
+ExecStop=-/usr/bin/docker stop -t 20 qwen38-embed
+Restart=on-failure
+# 78: the model the engine reads or the memory its start takes is missing (the head of ExecStart), which no new start brings
+# back by itself; the unit stays failed with the reason in its journal
+RestartPreventExitStatus=78
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

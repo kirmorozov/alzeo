@@ -152,6 +152,2351 @@ its counters, a dash. Counters that went back, or another engine, start the wind
 **The list of connections last on a narrow screen.** Under 980 px the Traffic view reads: the counters, the speed
 tiles, the last 5 minutes, the abandoned requests, and the list of relayed requests at the end. The wide layout is as it
 was (the order is CSS, not markup).
+## v1.62.1 (2026-12-04): the cockpit says the Qwen4 lane's whole window, 1,048,576 tokens, where it said 262,144
+
+- **The window of a lane whose unit sets none.** On the reference box updated to v1.62.0, the Now view said "One prompt,
+  at most: about 262K tokens" for the Qwen4 35B-A3B lane, and its engine panel in Lanes the same, while the engine and the
+  proxy take 1,048,576 (the engine's `/v1/models` says so, `max_model_len`). SGLang leaves `context_length` empty in
+  `/server_info` when the unit passes no `--context-length` and the model's config gives the window, and the page kept its
+  default, 262,144. The cockpit now reads the window in the engine's `/v1/models` then, and only then: a lane whose
+  `/server_info` gives it asks nothing more, and a route that fails leaves it unknown, as before. Nothing else was wrong:
+  the engine, the proxy, which sets no ceiling on this lane, and opencode's limits, fitted on the pool (823,000 tokens in,
+  200,000 out), all took the whole window.
+- **Tests.** `ItsWindowWhenServerInfoLeavesItEmpty` (`dashboard/tests/test_qwen4_35b_cockpit.py`): the window read in
+  `/v1/models` fails on v1.62.0 and passes; a window `/server_info` gives is kept with nothing more asked; a route that
+  fails leaves it unknown. Read on the reference box against the engine that serves: 1,048,576.
+- **A test that read the box's own units.** The preflight test of the two embeddings lanes (`tests/vector_lanes.py`) ran
+  their unit's head against the box's real `systemctl`, and on a box whose boot lane is Qwen4 the head refused, as it must
+  (decision 1725): the local CI of this release read 78. It now gives the head the fake `systemctl` its neighbours use; it
+  fails on v1.62.0 on such a box and passes.
+- **What an update does**: it restarts the cockpit; the lane that serves goes on serving.
+
+## v1.62.0 (2026-12-04): Qwen4 35B-A3B on SGLang the day Qwen published it, and documents read on this box, PDFs, scans and photos, in a tab of the cockpit and on Mistral's OCR API, beside the lane that serves when the box holds both
+
+- **Qwen4 35B-A3B, the day it came out** (decisions 1703, 1704, 1707 and 1709 to 1714). Qwen published its first open Qwen4
+  model on 2026-12-04 at 03:01: a mixture of experts of 35B parameters with 3B active per token (256 experts, 8 routed and one
+  shared, beside a 20B n-gram embedding table and a 2B MTP head), text and images in (video too, not measured here), a window
+  of 1,048,576 tokens, Apache-2.0. Its maker says it outperforms the dense Qwen3.8 27B and matches Qwen3.8 Flash-Next at a
+  third of its size. The `qwen4-35b` lane serves RadixArk's NVFP4 of it (its routed experts in NVFP4, the n-gram table in
+  FP8, the rest as Qwen published it) with RadixArk's DFlash2 draft for it, on SGLang in the `qwen4` image SGLang's
+  cookbook gives the model (it is in no SGLang release yet: the arm64 build, pinned by its digest, `0.5.24.dev1+gcd1dc28`),
+  with the DFlash2 arm of the cookbook's DGX Spark recipe and one flag of its own, the model's KV cache in FP8, as model
+  `qwen4-35b-a3b` on the text port, behind the same proxy and key. Its tokenizer is Qwen's own code (`--trust-remote-code`,
+  as the cookbook and the card say), read whole before it ran on the box: no network, no process, no file written while
+  it serves. Its settings were chosen on the box (decisions 1715 and 1719): RadixArk's NVFP4 over Qwen's FP8 (its
+  probabilities 0.16 % further from the BF16 reference, GSM8K equal, 10 % faster on one stream and 20 to 30 % from eight
+  on, where the FP8 held 770,304 tokens
+  of KV cache at its recipe's share, less than the window, and 15 requests), DFlash2 over the MTP head (faster from one
+  stream to eight, slower from sixteen on), the model's KV cache in FP8 (the window held whole), and a share of 0.72 over
+  the recipe's 0.65 (41 requests against 34, 1,278,336 tokens against 1,062,464, as fast, the box keeping 18.3 GiB
+  available at its lowest under 48 agents).
+- **Measured on the reference box** (2026-12-04, the GPU clock capped at 2,000 MHz: lower bounds), against the 27B lane's
+  unit by the same tools on 2026-12-02: one stream at 61.1 tok/s (the 27B 34.1), 85 to 127 tok/s on `bench.sh`'s greedy
+  probes (69 to 82), 24 agents at 105.8 tok/s in all, their first token in 2.7 s (96.4, 45.4 s), 41 requests at a time
+  (8), a prompt of 100,000 tokens prefilled in 24.8 s (92.9 s), needles found at 120,000, 300,000 and 900,000 tokens,
+  GSM8K 0.976 (0.992). With the GPU clock free, the lane's unit as installed (2026-12-04, NVIDIA driver 595.99.02): 118
+  tok/s on one stream for code and reasoning (medians of 106.5 and 127.2 over four runs of `bench.sh`'s probes), 136.7 on
+  math at temperature 0.6, 50.5 on free prose, 64.1 and 220.1 tok/s in all at 1 and 16 requests, 24 agents at 107.4 tok/s,
+  a prompt of 100,000 tokens prefilled in 24.3 s ([docs/qwen4-35b-lane.md](docs/qwen4-35b-lane.md)). On Artificial
+  Analysis's agent benchmarks it is level with Claude Opus 4.8 on Terminal-Bench 4.1 (21.2% against 21.7%) and ahead of
+  it on AA-Briefcase (Elo 1485 against 1320) and AutomationBench-AA (57.9% against 45.6%), behind it on GDP.pdf (15.6%
+  against 22.8%).
+- **Reasoning by effort, as its tokenizer takes it (proxy v6.70).** Qwen's tokenizer takes four levels, `xhigh`, `high`, `low`
+  and `off`, `high` when a request names none, and raises on any other, `medium` included, which most clients send. The proxy
+  maps the levels clients send onto those four as SGLang's cookbook does (`none` off, `minimal` low, `medium` high, `max` and
+  `ultra` xhigh; decision 1710, where 1703 had `minimal` off), top-level or in `chat_template_kwargs`, and settles a request
+  whose `enable_thinking` disagrees with its level, which the tokenizer refuses: an `off` level turns `enable_thinking` off
+  beside it (SGLang's reasoning parser reads it, and without it took a whole answer for reasoning), and a level that keeps the
+  reasoning leaves a request's own `enable_thinking` false alone.
+- **The card's sampling for each mode (proxy v6.70, decision 1714).** With the reasoning, the checkpoint's
+  `generation_config.json` (temperature 1.0, top_p 0.95, top_k 20), which SGLang applies to a request that sets none. A chat
+  request that turns the reasoning off and sets none of its sampling now gets the card's set for that mode, temperature 0.7,
+  top_p 0.80 and presence_penalty 1.5 (top_k 20, min_p 0 and repetition_penalty 1.0 are the same in both); one that sets any
+  of them keeps its own. SGLang's Anthropic route carries no presence_penalty, so a request there gets the checkpoint's set.
+- **System One is refused on it (decision 1713)**: a 400 that names the 27B and the flash lanes. Its first token after an
+  empty thought could be a label, and still nothing of System One is measured on Qwen4, and its two levers write Qwen3.8's
+  chat format.
+- **Its clients.** opencode gets a `qwen4-35b` provider that takes images, with four variants, `high` (its default), `off`,
+  `low` and `xhigh`, and limits of 823,000 tokens of context and 200,000 of output: the fit on the least pool measured at its
+  window, the window deciding the context and the answer the room Qwen's card asks for a long one; loading the lane makes it
+  opencode's default. pi sends its level as it is, its `off` as `off`, and starts at `high`; omp offers `high`, `minimal`,
+  `low` and `xhigh`, its `minimal` sent as `off` (`pi-gen.py` left a tier named `off` out of omp's list, and no level of omp
+  turned the reasoning off on the lane).
+- **A lane like the others**: the cockpit's Lanes view (its maker's mark, its note, its Load, which pulls its image and fetches
+  its checkpoint), `./switch-model.sh qwen4-35b`, `./prepare-lane.sh qwen4-35b`, `--with-qwen4-35b` and `--no-qwen4-35b`,
+  its uninstall, the one-prompt guards and the pair's routes; a 64 GB DGX Spark leaves it out (its memory was measured on a
+  128 GB box only). The whole box now needs about 1424 GB of disk (1457 with the cache on another disk).
+- **First in the cockpit, and said new** (Hasan, 2026-12-04). The Qwen4 35B-A3B lane opens the Now view's rack and the Lanes
+  view, with a pill that says New beside its name and, behind its bay, the crystal art the reference box made for Qwen4
+  (`img/qwen4-27b.webp`, its making in `img/NOTICE.md`); the Qwen4 27B card to come follows it.
+- **DFlash2, which the cookbook said the published image could not serve** (decisions 1712, 1715 to 1717). Its DFlash2 arm,
+  the cookbook says, needs a change of SGLang not in the `qwen4` image, and the draft's card names a branch that is not
+  public. The image served it on the reference box: the seven checks of a lane, an acceptance of 5.35 tokens per step on
+  average over GSM8K's 250 first questions (the card: 5.80, on a GB300), and GSM8K 0.984 with the model's KV in BF16
+  (0.976 in FP8, as the MTP arm). The draft wants its own KV
+  cache in BF16 (an FP4 one fails at CUDA graph capture, its card says), and SGLang then left the model's in BF16 too:
+  612,672 tokens at the recipe's share of 0.65, less than the window. The model's KV in FP8 holds 1,062,464 tokens at the
+  same share, the window whole, its probabilities on 30 texts as close to the BF16 reference as the recipe's FP4 KV kept
+  them (a mean NLL of 1.5577 against 1.5575, the reference 1.5550). The draft's card states no license, and its repository
+  carries no LICENSE file: `docs/licenses.md` says so, as for the 27B's DSpark draft.
+- **Its unit starts offline.** It names the model's tokenizer by its folder in the cache, at the pinned revision. Named by
+  its repository and a commit, the engine asked the Hub for the repository's file tree at its start, the lane running
+  offline, and stopped there: SGLang looks for a Jinja template beside a tokenizer that has none, as Qwen4's builds its
+  prompts in code, and huggingface_hub 1.33.0 lists the tree of a commit unless a listing of it is cached. Starting the unit
+  as the installer writes it found that (2026-12-04): the campaigns had passed the checkpoint by its folder.
+
+- **The OCR view** (decisions 1653 to 1657). Drop, paste or photograph documents: PDFs and pictures (PNG, JPEG, WebP, TIFF), several at
+  once. Each is read as soon as it comes, page by page, each page shown beside what was read on it, its blocks outlined on the page:
+  text, tables and formulas placed on the page, or the page as Markdown, the text alone, its formulas in LaTeX, or the values of the
+  fields you name. A page copies as Markdown; a document downloads as `.md` or `.json`, each table as `.csv`; Save for the agent writes
+  its Markdown to `~/ocr/<name>.md` on the box, for the agent to read. What a model wrote is shown as text and the few tags a page needs,
+  built node by node, never as HTML of the page's own; a table is rebuilt from its cells' text without the browser's HTML parser, and a
+  cell a spreadsheet would run as a formula gets a quote first in the CSV.
+- **The OvisOCR3 lane**, beside the lane that serves. ATH-MaaS's OvisOCR3 (0.8B built on Qwen3.5, Apache-2.0) on SGLang 1.0.0, on the
+  GPU with a share of the memory its unit fixes: its weights, a KV cache of 131,072 tokens and one state for each page read at once
+  (no prefix cache: SGLang 1.0.0 would fit the model's linear-attention states to about half of the memory left). Beside the 27B as
+  v1.61.0 serves it (SGLang 1.0.0), measured on 2026-12-02 from 20:30 to 20:59 with 24 agents x 4 turns against the 27B: it takes
+  10.7 GiB once ready and 12.4 at its peak (its own share, measured 2026-12-02 at 12:34), is ready in 77 s, and the box keeps 6.50 GiB available at its lowest
+  under that load (19.05 with the 27B alone); it reads 0.22 pages a second eight at a time while the 27B goes from 103.4 to 41.7 tok/s,
+  0 errors; a 27B loaded after it is ready in 236 s with a pool of 950,869 tokens, and 92 % of that pool (874,799) is above the
+  756,000 worst case of the Claude Code settings, so the budgets hold (decision 1676) (docs/ocr-lane.md). It was chosen over LightOnOCR-2, GLM-OCR, PaddleOCR-VL-1.6, Unlimited-OCR-2 and dots.mocr on 40 pages of
+  the box's bench: the only one with every invoice and table cell exact, the best of the six at formulas (0.9535), 0.01 % of characters wrong on
+  clean text and 0.02 % on scans, twice LightOnOCR-2's pages a second at 32 pages at a time (1.10 against 0.58), and ahead of
+  granite-docling measured on 2026-12-03 (2.8 % of characters wrong on the text, the invoices failed, level at formulas with 0.9561).
+- **Beside the lane that serves when the box holds both, in its turn otherwise** (decisions 1662 and 1669). Its Load stops
+  nothing when the box has the room it starts with. Beside a lane that leaves the box too little at its lowest (the flash lane,
+  Nemotron 3.5 Super VL, Kolibri-1 in FP8), or when the box has less than that room now, its Load stops that lane first, as a step
+  that says why, and does not enable the OCR lane at boot: the box boots its boot lane alone, as before. Nothing restarts by
+  itself: the OCR view offers to load that lane again, and that Load stops the OCR lane first when the two do not fit (a lane whose
+  share of the memory is fixed and leaves too little, or one this browser stopped for want of room). Its unit's head holds the same
+  outside the cockpit, as the Clipstral lane's does: not beside those three lanes, nor while the box boots one of the two whose
+  share is fixed; one stopped since the box booted is no longer on its way.
+- **The Qwen4 lane takes the box alone** (decision 1725). Its Load stops every lane beside first, the OCR, Clipstral and
+  embeddings lanes, and none of them starts while it serves or is the boot lane: their units' heads refuse it, the cockpit says
+  so before the click, and the OCR lane's Load stops it first, in its turn. Its KV cache holds its whole window with nothing else
+  in memory, and its share of 0.72 left the box 13.5 GiB under 24 agents (its proof, 2026-12-04), less than the 16 GiB the OCR
+  lane starts with: the proof found it, the OCR lane's own head refusing a start beside it (the box had 14 GiB).
+- **Mistral's `/v1/ocr`, through the proxy (v6.69)**, with the box's key: a PDF or a picture as a `data:` URL, Mistral's shape in and out
+  (pages, Markdown, tables, header and footer, dimensions, usage), and this lane's own fields: `mode`, `fields`, `stream` (the pages as
+  server-sent events, each when it is read), `include_page_image`, `include_blocks`. LiteLLM's multipart form is read too. A URL of the
+  network is refused: the lane reaches none. A client that leaves ends its document there. With the lane stopped the route is a 404 that
+  says how to load it; while it starts or restarts, a 503 with `Retry-After`. Without `stream`, a document is read within 2 hours: past
+  that the lane stops it and answers a 504 that says to send `stream`, never an answer that asks to try again. LiteLLM's
+  `/ocr`, without `/v1`, passes the clients' keys as `/v1/ocr` does.
+- **A document's bytes are opened apart.** For each document the front (`ocr-server.py`, standard library alone) starts
+  `ocr_pages.py` in a container of its own: no network, a read-only file system, every capability dropped, an unprivileged user, 3 GiB,
+  64 processes, four of the A725 cores. PDFium (through pypdfium2 5.15.2, a wheel pinned by its sha256 and unpacked, never installed)
+  draws a PDF's pages at 200 dpi, Pillow opens a picture, and each page leaves as a JPEG of 8.3 million pixels at the most: what a crafted
+  file can do ends with that container, and the engine only sees the pictures it drew. A page that takes more than 30 s is given up, and
+  a container that gives nothing for 60 s (a call of PDFium that never returns) is stopped, its document ended by a 500 that says so; a
+  PDF locked by a password is said so, a picture of more than 150 million pixels is refused, each image of a picture (a TIFF's frames
+  too) checked before it is decoded. Two documents are read at a time, from
+  every client together, each container holding 3 GiB of the unified memory: a third is a 429 with `Retry-After`.
+- **The front holds its memory and its containers when the box is tight.** A refusal (the 429, a 404) reads the body and drops it
+  as it comes, 120 s at most in all, then answers (a refusal no longer costs the body's memory, and a client gets its answer); a
+  body over the limit is a 413 with nothing read and the connection closed, a request with a Transfer-Encoding is refused before
+  anything is read, and a connection stays open only when its body was read whole; a body that sends nothing for 60 s is a 408
+  and gives its place back; at most the pages read at a time (eight) are held drawn, the drawing waits for a
+  place instead of piling the document up in the front; the drawing container's stderr is drained as it comes, only its last
+  2000 bytes kept for the message, so its warnings cannot block it on a full pipe. On SIGTERM the front takes no new drawing,
+  ends those in progress, lets the requests in flight send their last event (5 s at most) and exits 0, and the unit's ExecStartPre and ExecStopPost remove any `qwen38-ocr-pages-*` container left behind.
+  A page the model did not read is named in `errors` only, and `pages_processed` counts the pages that came back.
+- **A text lane starts beside it.** `engine-preflight.sh` took any SGLang or vLLM process for what is left of a dead engine: the OCR
+  engine, in its container, is another program now, and the OCR lane runs the guard `beside`, where no live process is a remnant but a
+  process gone and memory kept for nobody still refuse its start (sglang#40948's freeze is no less one beside). The guard knows
+  the OCR engine by docker's answer: while docker does not answer (a pull, a prune), a text lane that starts beside the OCR lane
+  waits for it, a minute at most, and does not start if it still does not answer, as when an engine's memory is not given back
+  yet; its Load can be done again once the pull is over. A docker that does not answer never lets a start through.
+- **An update sees a file a unit's head asks for.** `unit_needs` (`lanes.sh`) reads a path the head of a unit checks before its start
+  (`[ -f "..." ] || { echo "preflight: ..."`): the OCR lane's PDF reader. Unseen, a new pin of the reader would have gone in place with its
+  unit, which then would not start until a Load.
+
+- **The 27B's one stream, as measured.** v1.61.0's notes, the README and BENCHMARKS.md gave the 27B on SGLang 1.0.0 71.4 tok/s
+  on `./bench.sh`, "alike" on v0.5.22: that is the reference line `bench.sh` prints above its measures, the v1.14.0
+  campaign's (2026-09-17, SGLang v0.5.19). Its two runs of 2026-12-02 measured 74.1 and 77.4 tok/s, where v0.5.22 made
+  64.4 and 67.7 (the same campaign, the GPU clock capped at 2,000 MHz): the README and BENCHMARKS.md say so now, and a test
+  holds that figure of `bench.sh`'s to its campaign wherever a page quotes it.
+- **`bench.sh` keeps the 27B's ceiling for the 27B.** Under a probe past 90 tok/s it printed "almost certainly a measurement
+  artifact", a ceiling it works out for the 27B (about 11 tok/s alone, eight tokens a step): on the Qwen4 35B-A3B lane, 3B
+  active per token, three probes out of four got it under their own figure (2026-12-04). Only the 27B lane says it now.
+- **The daily pin watch reads every pin.** `check-pins.sh` read none of the Qwen4 35B-A3B lane's pins, nor the OCR lane's
+  model and image, nor the NVIDIA Nemotron Transcribe lane's image: a revision or a digest removed upstream would have gone
+  unseen. It checks them now, the OCR model's weights and tokenizer by their sha256, and a test fails when an installer pins
+  a digest or a revision the script does not read.
+- **The CI runs Qwen's encoder only as the bytes read.** The check of every lane's chat template renders the Qwen4 lane's
+  conversations with Qwen's `encoding_qwen4.py`, fetched from the Hub at the pinned revision and run in its own process: it
+  runs that file only with the sha256 of the one read whole before it ran (2026-12-04), and refuses any other.
+
+**What an update does.** The OvisOCR3 lane comes as its units, as every lane a box never had (`--no-ocr` leaves it out); its first Load
+from the cockpit pulls SGLang 1.0.0's image (16.8 GB to download, 38.5 GB on the disk, nothing on a box that has the 27B lane's image, the same digest), fetches the model (1.7 GB) and the PDF reader (4 MB), then enables it at boot
+and starts it, while the lane that serves goes on serving (or stops first, as its steps say, when the box does not hold both). The Qwen4 35B-A3B lane comes as its units too (`--no-qwen4-35b` leaves it out): its first Load pulls SGLang's `qwen4` image (16.3 GB to download, 37.8 GB on the disk) and fetches the checkpoint and its draft (47.7 GB), then starts it in place of the lane that serves. The proxy restarts on v6.70, and the cockpit on its new view.
+
+## v1.61.0 (2026-12-03): the 27B on SGLang 1.0.0, a fifth faster for several agents, FP4-Local at 16 requests with a better draft head, text embeddings indexed twice as fast on the CPU, and the licence of everything a box installs
+
+- **The 27B lane on SGLang 1.0.0** (decisions 1658 and 1675). `lmsysorg/sglang:v1.0.0`, by the digest of its index of 2026-12-01,
+  replaces v0.5.22, and the lane's unit carries two flags it did not: `--enable-linear-replayssm-spec`, the ReplaySSM ring for the
+  DFlash draft rather than a snapshot of the linear-attention states per request, and `--hybrid-cache-checkpoints-level 3`, a state kept
+  at every chunk of a prefill (by default 1.0.0 keeps one at a request's end and where requests part only). Measured on the reference box against v0.5.22, both from this
+  unit's own command, the GPU clock capped at 2,000 MHz (mes-20261202-1346): a KV pool of 1,102,114 tokens where it held 905,273;
+  120.2 tok/s in all at 4 requests and 155.6 at 8 (1,024 tokens in, 512 out), where it made 91.6 and 126.2; 24 agents of 4 turns at 96.4 tok/s where they made
+  81.0, their first token's median 45.4 s where it was 65.2; one stream alike (71.4 tok/s greedy median by `./bench.sh` on both);
+  GSM8K 0.992 over 250 questions where it gave 0.988. Its output is not v0.5.22's bit for bit: over 30 fixed texts of 1,024 tokens, the log-probabilities part
+  from their 66th to 86th token (the mean NLL 1.7953 where it was 1.7864, with no lean either way): the state of the linear attention is carried
+  otherwise. Claude Code's settings hold with room (0.92 of the pool is 1,013,945 tokens, for the 756,000 they ask). A 64 GB
+  DGX Spark's 27B unit carries the same two flags, not measured on one: none of this release's numbers is a 64 GB box's. The
+  image is larger (38.5 GB unpacked, 16.8 GB to download for arm64, 51.6 GiB at a pull's peak where Docker's containerd store keeps
+  the download beside it): the installer and the 27B lane's first Load now ask 58 GB free for its pull where they asked 52, 107 GB
+  in all for a 27B target where the installer asked 101, and the lanes that run on it (LFM2.5 and the two embeddings lanes) count
+  the same pull.
+- **LFM2.5 on the same image**, with `--hybrid-cache-checkpoints-level 3`: without it, 1.0.0 kept no state at the prefixes, and an
+  agent's turns found none of their prompt in the cache (0 % where it was 94 %, 7 agents at 125.7 tok/s); with it, 94 %, 7 agents at
+  141.8 tok/s where they made 144.7 on v0.5.22, GSM8K 0.892 over 250 where it gave 0.896 (lfm25-20261202-1531 and -2100). The two embeddings lanes
+  run on it too: the same torch (2.14.1), the same vectors, the same speed.
+- **Qwen3.8 Flash-Next FP4-Local serves 16 requests at a time, with the MTP head diffbot retrained** (decision 1695). 16 where the
+  card says 8: alike alone and at 8 requests, a fifth more at 16 and a quarter more at 32 (+20 % and +26 %). The head: one file of
+  `diffbot/Qwen3.8-Flash-Next-FP4-Local-DGX-Spark` at its revision 38b78560, pinned by its sha256, which the fetch verifies, served over
+  the checkpoint's own shard that holds the MTP layer (same size, same header, its 29 MTP tensors retrained): 3.87 to 3.97 tokens accepted
+  a step where NVIDIA's gave 3.59 to 3.69 (reel-20261202-0513). The two together, against the lane of v1.60.0, at its window of a million (longues-20261202-1643): 48
+  agents of 8 turns at 41.0 tok/s where they made 37.6, their first token's median 181 s where it was 201, but its 95th percentile
+  380 s where it was 309, the price of 16 requests in the batch under 48 agents; GSM8K 0.9726 over all 1,319 questions where it gave
+  0.9756, HumanEval 0.9695 where it gave 0.9756 (one problem of 164), the needle at 1,036,576 tokens found by both.
+
+- **pplx-embed on this repo's own server.** Hugging Face's text-embeddings-inference (TEI) served the embeddings lane in v1.60.0: its ORT
+  backend ran the model's ONNX export at 381 tokens/s on the ten A725 cores, and neither of its backends uses their bf16 instructions.
+  `pplx_model.py` is this repo's own module, written from the model's configuration and its weights' names and shapes, and
+  `pplx-server.py` its server, on the routes, the batches and the turns of the Clipstral lane's (`vectors_server.py` and `cpu_layers.py`,
+  which the two share). It runs in the 27B lane's image, which a box that has that lane has already, and nothing of the model's
+  repository but its weights and its tokenizer is fetched (2.4 GB, where the lane fetched 5) (decision 1644).
+  On the reference box, the same day, cores and inputs: 736 to 741 tokens/s over 16 texts of 512 tokens, where TEI made 368; 0.23 s for a
+  question of twelve words in the middle of an indexing; 1.1 GiB of memory of its own at the most where TEI held 2.9. A question alone takes
+  0.11 s, where TEI answered it in 0.05: the one thing TEI did faster. So its start asks for 9 GiB of memory available, where it
+  asked for 11 (docs/embed-lane.md).
+- **The same vectors, proved.** The model gives int8 vectors by its card, and TEI served those, written as floats of norm 1: so does the
+  lane. Against the int8 output of the model's ONNX export, 29 texts: a cosine of 0.99969 at the least (0.99970 one text at a time, 0.99969 in padded batches of eight), 0.99988 at the median, and every text's nearest neighbour the same, its products in bf16 as the lane computes them (0.999999 all in float32). Against TEI itself: a cosine of 0.99970 at the least and 0.99988 at the median over the same 29 texts, and each query's nearest neighbour in an index TEI made the same, 29 of 29. An index made with
+  v1.60.0 stays good, but for two kinds of texts: those of more than 2,048 tokens, which TEI cut there (the lane embeds a text whole up
+  to 8,192 and refuses a longer one with its length), and those that hold a model's own marks written as text (`<|im_start|>`,
+  `<|endoftext|>`, in code about chat templates, say), which TEI read as the marks themselves and the lane reads as the text they are,
+  as the Clipstral lane does. Index those again. A request longer than ten minutes on these cores, as the lane estimates it from its
+  measures, is a 400 that says to send it in several: the proxy gives a request fifteen minutes to begin its answer. The lane's page said in v1.60.0 that TEI gave the float vectors and not the int8 ones: that was
+  wrong, and the module followed it at first, found on 2026-12-02 by comparing
+  with the server it replaces. `tests/test_embed_lane.py` and `tests/test_pplx_model.py` hold it, and the proof at the end of
+  `./install-embeddings.sh` (a run of it, or `./install.sh --with-embeddings`) asks the lane for the export's own vectors
+  (`vectors-check.py`, `pplx-reference.json`).
+- **A Claude Code session is served at its first try on SGLang** (proxy v6.68, decision 1640). In a session, Claude Code 2.1.330 asks
+  for its thinking to be displayed as `updates` (`claude -p` asks for `omitted`), a value SGLang does not know before 1.0.0: it answered
+  400, Claude Code asked again without it, and two requests of every session were refused, the proxy's own count of their prompts with
+  them. The proxy relays them without it: SGLang sends its reasoning whichever is asked. Found by the proof of v1.60.0, which had a
+  session of Claude Code typed in a terminal (`tests/test_proxy_thinking_display.py` fails on the code before).
+- **The licence of everything a box installs** ([docs/licenses.md](docs/licenses.md), decision 1647): every model, drafter, engine
+  image and package, with its licence read at the source, at the revision pinned, and what it says of commercial use. A test holds each
+  row to its pin: a pin that moves is a row to read again.
+- **Inkling 2 Mini's clients get the context its memory holds**: 959,000 tokens, where they kept to 871,000, the limit of the pool its
+  former flags held. Its pool was 1,196,960 to 1,203,664 tokens over five starts with the flags of v1.60.0, which were ready in 127 to
+  226 s.
+- **`switch-model.sh` says it** when the Clipstral lane runs and the lane asked leaves the box too little memory for it (Nemotron 3.5
+  Super VL, Kolibri-1 in FP8): the cockpit's Load stops it, a terminal was told nothing.
+- The README's table of the installer's choices names the two embeddings lanes, and the installer's last lines say 51 GB for
+  pplx-embed as for Clipstral: 2.4 GB on a box that has the 27B lane's image.
+
+**What an update does.** The 27B, LFM2.5 and embeddings lanes' new units need SGLang 1.0.0's image (16.8 GB to download, 12.5 GB
+on a box that has v0.5.22's, 38.5 GB on the disk): an update downloads none of it, and each of these lanes keeps serving what it served,
+v0.5.22 included, until its next Load from the cockpit, which pulls the image and puts the new unit in place (the installer says it
+lane by lane). v0.5.22's image (36.5 GB) stays on the disk: once no lane runs it, Delete in the cockpit's Library takes it back. The Qwen3.8
+Flash-Next FP4-Local lane's new unit (16 requests at once, the retrained draft head) waits for its next Load, which fetches diffbot's
+file (4.86 GB) and, with the cache on another disk than the home directory's, copies it beside the n-gram table's other copies, in place
+of the copy of the shard it replaces, then puts the unit in place; a lane that runs goes on as it was until then. `./run.sh`, which serves the 27B in a terminal,
+asks for the new image too and says the command that pulls it. `./uninstall.sh` lists diffbot's file among the weights it can remove. The embeddings lane's new unit is put in place at
+once on a box that has the 27B lane's image and the model, and waits for the lane's Load on one that lacks the image (the Load pulls it,
+about 17 GB): a lane that runs goes on as it was until
+its Load or its next start. The Clipstral lane's code moves to its new shared modules, so a Clipstral lane that runs is owed a
+restart too, which its Load does. What v1.60.0 fetched for TEI, and nothing reads any more: its image (0.3 GB), which an update
+untags once no container runs it, for `docker image prune` to take, and the ONNX export beside the model (2.4 GB: Delete in the
+cockpit's Library takes the model whole, and its Load fetches the 2.4 GB it reads). A request whose `input` is a list of token ids is
+a 400 that says what to send, where TEI took them for the model's own, whichever model's they were; and TEI's other routes, which
+answered on this box alone (`/embed`, `/tokenize`, `/metrics`), are gone with it. The keepalive proxy restarts on its new code.
+
+Proved on the reference box on 2026-12-03 (NVIDIA driver 595.99.02, the GPU clock capped at 2,000 MHz), this release installed
+from its branch by a plain `./install.sh` (1 min) over v1.60.0, with diffbot's file not in the cache: the boot lane it found
+stopped stayed stopped and enabled, the two embeddings lanes were put in stopped, nothing was downloaded, and the Qwen3.8
+Flash-Next FP4-Local lane kept v1.60.0's unit, its update waiting for its Load, which an orange banner said on every view. The
+embeddings lanes' Loads from the cockpit answered in 13 and 12 s, the image and the models here. Through the proxy, pplx-embed's
+texts came back at cosine 0.9996 at least with the model's ONNX export, none null, and Clipstral's texts and images at 0.99994 at
+least with the published code; LiteLLM and OpenAI's SDK 2.x and 3.x read them, and no key is a 401. The 27B on SGLang 1.0.0 was
+loaded beside them while both answered (99 probes of 99), the 8 real clients passed on it, and Claude Code interactive did its three
+turns with no request refused (two were, in v1.60.0). Stopped one by one, Clipstral's name was a 404 and the route the text engine's
+400. The 27B alone held 1,106,411 tokens (1,013,325 beside the two embeddings lanes), and the last turn of an agent's growing
+session came 100 % from its prefix cache; with the three at work, eight long texts (153,234 tokens for the longest) were answered
+with no error, the box keeping 12.4 GiB available at its lowest. Inkling 2 Mini held 1,201,392 tokens, and 99.8 % or more of each
+prompt came from its prefix cache from the second turn on, by both APIs and for four agents at once; LFM2.5 on 1.0.0, 94 % at the
+last turn. The FP4-Local lane's Load fetched diffbot's head, copied it in place of the shard's copy and put the new unit in place
+(16 requests): ready in 651 s, the last turn of the same probe 100 % from its prefix cache, and the banner gone from every view. No
+script error on any view. The matrix, on this very tree: the 8 clients on the six text lanes whose weights are on the box (the 27B,
+Inkling 2 Mini, Flash-Next FP4-Local and Unsloth GGUF, LFM2.5 and LFM3), 48 of 48, and an image on the image lane.
+
+## v1.60.0 (2026-12-01): embeddings on the CPU beside the lane that serves, of texts (pplx-embed) and of images too (Mistral's Multimodal Embed 1B), and a cockpit that stays still
+
+Embeddings arrive as two lanes of their own, for indexing beside whichever lane serves: one more
+route, `/v1/embeddings`, on the proxy's port and with the box's key. x42en asked for the first in
+[discussion #69](https://github.com/hasso5703/alzeo/discussions/69), with the model they index
+with, Perplexity's `pplx-embed-v1-0.6b` (decisions 1494 and 1536 of Hasan; installed by default
+as every lane, decision 1564). Mistral published its Multimodal Embed 1B, which puts texts and images
+in one space, on 2026-11-30: it is the second (decisions 1624, 1629 and 1630).
+
+- **Texts and images in one space: Mistral's Multimodal Embed 1B** (codename Clipstral, 1.24B, Apache-2.0), on
+  127.0.0.1:30030, the second of the two: a sentence finds the photos it describes. The request is the one
+  of Mistral's own embeddings API, texts and images mixed, the images in base64 inside it (PNG, JPEG, WebP, GIF), and a
+  `data:` URL given as a string is an image too, for OpenAI's SDK and LiteLLM. Through the proxy it is asked by its name
+  (v6.66), and a request that names it while it is stopped is a 404, never another model's vectors. Documents, OCR and code
+  are out of its scope, by its card: they are pplx-embed's (docs/clipstral-lane.md, docs/models/mistral-multimodal-embed-1b.md).
+- **Its server is this repo's own, its vectors the published code's.** No engine serves it (TEI, vLLM and SGLang, read on
+  2026-12-01), and its repository ships its Python, 935 lines run with `trust_remote_code=True`: that code is not run here.
+  `clipstral_model.py` was written from the model's configuration, its weights and its published description, and compared
+  with the published code, run once in a container with no network: the same tokens, texts equal to the last bit, pixels of
+  64 sizes within 9e-7, images at cosine 1.000000. `./install-clipstral.sh` ends by comparing the lane with what it gave.
+- **Fast and exact.** The A725's bf16 instructions compute its matrix products, and they alone: 60 pictures in 68 s against
+  155 s all in float32, each at cosine 0.9999 or more, the same best picture for each of 48 phrases and the same nearest for
+  each picture. oneDNN's own switch puts the first convolution on them too, which moved the vectors (0.9726 at the least, 92 %
+  and 83 % of the rankings); the whole model in bf16 took 365 s. On the box: 0.91 s a photo, 1.2 photos/s and 1,024 tokens/s
+  when indexing, ready in 7 to 9 s, 6.4 GiB at its highest (`CLIPSTRAL_MEMORY`, 8704m, is that plus 2 GiB).
+- **A query does not wait for an indexing.** A short text passes between two layers of whatever is computed: 0.34 s in the
+  middle of an indexing, where it waited 3.5 s for a batch of 4,096 tokens to end; the batches keep their size, and their
+  throughput.
+- **It decodes its clients' images, so it is given little**: a read-only container, every capability dropped but the one to
+  read the cache, its model's folder alone of it, loopback alone and no key. A file is read in its header before any of it is
+  decoded, 50 million pixels at most, and its decoder gets its pixels' part alone.
+- **Their memory is the box's: it is said, and guarded** (found by the version's proof on the reference box, 2026-12-01). A GB10 has
+  one memory, and an SGLang lane sizes its KV cache by what is free when it starts: the 27B got 895,242 tokens loaded alone and
+  771,373 loaded while the two ran; started after it, they leave it its whole pool and take 7.7 GiB of the 21.3 the box kept. Beside
+  FP4-Local, the two of them indexing, seven agents and a prompt of 153,234 tokens left the box 8.5 GiB at its lowest, and 7.2 beside
+  the Unsloth GGUF, with no error. Nothing held a start back beside a lane that leaves less, and a GB10 whose memory runs out freezes
+  whole: the head of each unit now asks for the memory its start takes and the 3 GiB under which generations are stopped (11 GiB
+  available for pplx-embed, 12 for Clipstral), waits 30 s for what a lane that stops hands back, then stays failed with the reason on
+  its card. Clipstral does not start beside the flash lane, Super VL or Kolibri-1 FP8, which leave the box 6.9 to 10.9 GiB under their
+  longest prompts, and the Load of the last two stops it first. The Load windows say all of it before the click (docs/embed-lane.md;
+  `tests/test_embed_lane.py`, `tests/test_clipstral_lane.py` and `dashboard/tests/test_embed_cockpit.py` fail on the code before).
+- **The first lane: texts.** `pplx-embed-v1-0.6b` (MIT): 0.6B in float32, mean pooling, 1024 dimensions,
+  normalized floats in the OpenAI shape. Served by Hugging Face's text-embeddings-inference 1.9.4
+  (the arm64 CPU image, by its digest), whose ORT backend serves the model's ONNX export (its
+  candle backend, which knows the pplx architecture natively, serves the safetensors should ORT
+  not start), on the CPU: on 127.0.0.1:30028 alone, with no key passed to the engine (TEI writes its
+  whole argument list to the journal, its `api_key` unredacted), so the only door to it from the
+  network is the proxy. Its container is capped by its cgroup (`--memory` and `--memory-swap`
+  equal, 7680m), so a runaway attention kills that container alone, never the box, and pinned to
+  the A725 cores (`--cpuset-cpus 0-4,10-14`), never the X925 a busy text engine runs on. One batch
+  holds 2048 tokens at most (`--max-batch-tokens`), and a longer input is truncated to it (TEI's
+  `--auto-truncate`), which an indexing chunk rarely is.
+- **Offline, from the pins.** The model is pinned at its revision, each file by its sha256 (the
+  safetensors and the three files of the ONNX export) or its git oid (the small files, which `gguf-fetch.py` now checks by their content
+  too), and fetched into the Hugging Face cache by the lane's Load. TEI reads that snapshot by its
+  path in the cache the unit mounts read-only, and asks the Hub nothing: given the repository's
+  id instead, TEI fetches the model again at every start into its own container (its Rust client,
+  hf-hub 0.4.3, has no offline mode). The unit's preflight checks every file the engine reads.
+- **Installed by default, weights at the first Load.** A plain `./install.sh` puts its unit in,
+  on every box, and downloads nothing for it; its first Load from the cockpit pulls TEI's image
+  (about 120 MB to download, compressed, from its registry's manifest) and fetches the model
+  (about 4.8 GB: the safetensors and the ONNX export, 2.4 GB each), then enables it at boot and
+  starts it, with no sudo. It stops nothing and
+  nothing stops for it: no `Conflicts=`, like the speech lane, and it is never the box's boot
+  lane, beside whichever lane boots. `--with-embeddings` installs it whole and proves it embeds;
+  `--no-embeddings` leaves it out of the run that passes it; without a cockpit the summary gives
+  the two commands its Load runs. A 64 GB DGX Spark refuses it, as every lane never run on one:
+  the run's summary names it among the lanes left out.
+- **Through the proxy (v6.64 to v6.66).** The keepalive proxy relays `POST /v1/embeddings`, and that
+  route alone, to the lane while `qwen38-embed.service` is active, after the key check every
+  client route has, and sends the engine no key; it reads the lane's port from its unit, so an
+  `EMBED_PORT` the installer took is followed. With the lane
+  stopped the route goes to the text engine as before (its own 400), and the lane's engine not
+  answering yet is a 503 the client can retry. `/v1/models` does not change.
+- **The cockpit.** A card in Lanes, Perplexity's mark and the lane's own hue, its Load (download
+  what it lacks, put a waiting update in place, enable at boot, start, or restart a lane that runs
+  when an update waits for it), its boot both ways on its card, its state from TEI's own `/health`,
+  its journal in Logs and in the diagnostics bundle. It is never the lane that serves nor the boot
+  lane. The cockpit's sudoers gains the five `systemctl` lines of its unit and the one that puts
+  its waiting unit in place; the server allows `enable` and `disable` for this unit alone.
+- **The GPU path: not yet.** x42en, who asked for the lane and chose its model, also published how
+  they serve it on the GPU of their own GB10: llama.cpp's server, the F16 GGUF of bowang0911's
+  conversion they pinned (`bowang0911/pplx-embed-v1-0.6b-gguf` at `ab95a3d1`), and
+  `--override-kv qwen3.attention.causal=bool:false`, their finding, without which the vectors are
+  wrong (their measures: cosine 0.58 against TEI without it, 0.9994 with it, about 20,000 tokens/s
+  in 2.6 GB at an 8K context). On the reference box (2026-11-24) it does not hold yet: a request
+  of several texts came back with every value of every vector null (NaN), with their flags, with
+  `-fa off` and with `-np 1`; and a new CUDA context beside the 27B that serves failed at its
+  start with "CUDA error: out of memory" when the memory was fragmented (NV_ERR_NO_MEMORY from
+  `kgrctxAllocMainCtxBuffer` in the kernel's log). So the lane serves TEI on the CPU, as the
+  project's answer of 2026-11-23 provided for ("if it holds"); docs/embed-lane.md gives both
+  findings and their figures.
+- **Found by the code review of the version**, each fixed with a test that fails on the code before
+  it: the page took the lane, running alone, for the lane that serves and, enabled at boot, for the
+  boot lane (a Load of the 27B stopped it first, the text actions read a text engine on a closed
+  :30000, the cards of the GPU lanes hid their Start), and it is now neither; its Load of an update
+  stopped at apply_pending's 400 "invalid unit", then started a lane that ran where a restart was
+  owed, and prepared a wait marked stale: apply_pending takes its unit (one more exact sudoers line,
+  its staging path), and the Load restarts a lane that runs when an update waits for it or left it
+  owed and leaves a stale wait; its preparation read the model whole off the safetensors alone, where
+  its unit's preflight stops at 78 without any of its twelve files: the cockpit and lanes.sh's
+  `unit_needs` read the preflight's own list; a Load step that enabled a unit or restarted one waited
+  90 s for that lane to stop: the wait follows a stop alone; nothing on the page took the lane out of
+  the boot its Load gives: its card does, both ways; its card said ready while TEI still loaded and
+  stopped when its unit failed: TEI's `/health` and systemd say it now; a POST of `/v1/embeddings`
+  with no body cut the connection with no answer: it is a 400 in JSON (proxy v6.64); the installer's
+  proof asked the container that ran before the run: a lane serving older files than the run
+  installed restarts first; and, found while fixing the first, its Load window warned that agent
+  clients on :30001 lose their engine, which its Load, stopping nothing, never does.
+- **Found by the two reviews of the Clipstral lane before its release**, one of its security and one of its installation,
+  each fixed with a test that fails on the code before it: an image of 320 KB whose EXIF entries all point at the same bytes
+  took 8 GB, a progressive JPEG made for it held the turn for tens of minutes and a GIF's comment cost its length squared
+  (metadata does not reach the decoder any more, and a JPEG's scans are counted first); fifty requests computing at once ended the process (one thread computes);
+  a request of 2,048 texts of 8,192 tokens was taken and never ended; a client that left while it waited was computed all the
+  same, through the proxy too; half a character was a 500; a gray PNG of 16 bits was embedded as a white one, in silence, and an image made larger
+  read a wrong pixel on a few of its lines; a lane that starts or stops was a 404, where it is a 503 to try again; an indexing of images held the whole proxy's room for
+  bodies (its own is 128 MiB now); the container read the Hugging Face token. Its stop took 20 s and left the unit failed;
+  a start without its model was tried again every 10 s for good, where it stays failed with the reason (the embeddings
+  lane's too); a port that moved on a lane that ran was never followed; an uninstall left the update it waited for, a
+  banner for a lane that was gone; and, found by the check of the page's stillness, the card of a lane beside that served
+  had a Load beside its Stop.
+- **Also**: oc-fit-limits.py read the first line of an empty `opencode.major` as `[0]` of no lines, an IndexError
+  its `except OSError` let through, at import: the whole tool failed, the cockpit's fit after a boot with it. An
+  empty marker is now the default OpenCode, as a missing one is (`tests/test_oc_fit_limits.py`, check 9, fails on
+  the code before).
+- **An update leaves stopped a boot lane stopped by hand.** On a box whose 27B or flash lane is enabled at boot and was
+  stopped (from the cockpit or a terminal, to free its 90 GB for something else), any update loaded it again. It now
+  brings the units, the proxy, the cockpit and the other lanes up to date, starts none of them, and says so, first and
+  last, with the way to start it; the lane still starts with the box. systemd says it was stopped: inactive, its last run
+  ended well, and it ran since the box started. A lane that failed or is starting again, one the boot has not reached,
+  and one an update cut short had stopped itself (a mark it leaves in `~/.config/qwen38` until it ends whole) are started
+  as before, and so is the lane `MODEL_CHOICE=`, `--recommended` or `RESTART_ENGINE=1` ask for
+  (`tests/test_update_no_boot_lane.py`: ten tests, six of which fail on the code before).
+- **Inkling 2 Mini starts faster, with more room** (decision 1618). Its weights are read with no mmap, its pages are
+  16 tokens where the recipe's are 128, and its recurrent states, its prefill batches and its sliding window have bounds of
+  the lane's own: ready in 127 to 142 s where it took 247 to 275 in a container of the bench's, and 163, 179 and 226 s after its
+  installed unit's start, where the seven starts before took 229 to 302; a KV cache of 1,197,056 tokens where it held 1,085,440, the
+  same speed under 48 agents (161.8 tok/s against 161.1 in all over 30 min runs, the GPU clock capped at 2,000 MHz) and the
+  same quality (GSM8K 0.980). The next Load or start of the lane takes them, and the cockpit expects 180 s of it.
+- **`needle.sh` takes its two bounds.** A request was cut after 900 s, where a prompt of 960,000 tokens is read for 1,461 s
+  on the Inkling 2 Mini lane, and a reply after 40 tokens, where a model that reasons first spends them before it answers:
+  both read as a retrieval missed. `--timeout` and `--reply-tokens` set them, a reply cut at its bound is said `CUT` and a
+  request that waited out its bound says so (`tests/test_needle_bounds.py`: three of its four tests fail on the code
+  before).
+
+- **The cockpit, opened from anywhere the box is.** The Agent view's relay takes several addresses,
+  `AGENT_BIND=tailscale,192.168.1.10`: a LAN's beside the tailnet's, each with a state of its own on the page; a hole in
+  the list (`tailscale,`) is refused by the installer and opens nothing, where an empty address opens every interface. The
+  cockpit and the relay also answer on `::1`, where `localhost` takes some browsers first. The proxy asks this box's
+  cockpit on the loopback, where it always answers, so a pair's tile speaks while Tailscale is down (proxy v6.67; it asked
+  at the address of the cockpit's unit), and sends it the box's key only once it has proved it holds it. A login posted by another site's page is refused before it counts as one of the
+  five tries a minute, which such a page could use up.
+- **Smoke and Decide on a box whose proxy knows its clients by their keys.** They went with the box's key, which that
+  proxy refuses as any key it does not list: a 401 that said nothing of it. They go with the key its file labels
+  `cockpit`, and say what to add when there is none (docs/clients.md).
+- **opencode 2.4.3 is the pin**, 2.3.2 before. Both run side by side in one sandbox, every fact this repo depends on
+  measured on each (docs/opencode.md); an agent can schedule automations, whose shell commands pass the same denies when
+  they are created, and which `"automations": false` turns off.
+- **The page stays still, and calmer** (decision 1622). Nothing on it moves any more because a value, a state or a duration
+  changed: a value has a place sized for the longest it takes, what comes and goes has a slot of its own, and what the
+  cockpit has to say is one line under the head, always there, whose whole text opens over the page (a banner pushed every
+  card by 122 to 418 px, what serves changed its width by 161). `dashboard/tests/stability-check.mjs` feeds the page the life
+  of a box, snapshot after snapshot, in a browser of its own, at four widths and in the three themes: none of its boxes moves
+  by more than half a pixel, where one check in 65 passed on the page before. A lane's card is short and folds the rest under
+  More, a bar over them shows one kind of lane or the installed ones, the line of light at the foot of the head is the state
+  of the lane from any view, the GPU's use and temperature are in the head, and the indigo theme is quieter.
+- **What the page says is there to be read.** An error said in a corner stays until it is closed, and a screen reader says it
+  at once (it went after 4.2 s); a lost connection counts its seconds; Now's disk is the tightest of the home's, Docker's and
+  the models' (it said 128 GiB free of the home while the models' disk had 2 left); on a phone a create view's callout holds
+  its two lanes' buttons.
+- **The Transcription view's microphone keeps to what was asked for last** (decision 1626): a file chosen, a recording stopped
+  or a Reset while another was on its way no longer gives way to it when it arrives, a microphone granted on another view is
+  closed as it comes, and one unplugged stops and keeps what it recorded.
+
+Tests: `tests/test_embed_lane.py` runs the installer's `--stage` in a throwaway home and reads the
+unit it writes (the pins, the snapshot by its path, no key and loopback only, the cgroup cap and
+the cpuset, the preflight, the room checked before a pull or a fetch, the facts the pages say);
+`tests/test_proxy_embeddings.py` the relay, its key and its 503; `dashboard/tests/test_embed_cockpit.py`
+the card, its Load and its enable; `tests/test_install_every_lane.py` that the lane is never the
+boot lane; `check-pins.sh` asks for the lane's pins every day. `tests/test_clipstral_model.py` (the checkpoint's own list of
+tensors, its configuration, the products alone on the bf16 instructions), `tests/test_clipstral_server.py` (the requests,
+the images, the turns), `tests/test_clipstral_lane.py` (the installer, its unit, its proof) and
+`dashboard/tests/test_clipstral_cockpit.py` are the Clipstral lane's; `tests/test_unit_lessons.py` holds every unit to what the
+others learned of their stops and their checks. On the reference box (the lane's
+proof of 2026-11-20, before the review that moved TEI to the snapshot's path): the update left
+the 27B's unit untouched and serving, the Load ran while the 27B kept answering, ten texts came
+back through the proxy as 1024-dimension vectors of norm 1, and the lane stopped left the proxy
+answering as before it. That proof's TEI fetched the model's ONNX export from the Hub at each
+start and served it with its ORT backend (384 tokens/s over 64 chunks of 512 tokens, a peak of
+5304 MiB, from which `EMBED_MEMORY` is 7680m). The engine as the lane runs it, from the pinned
+snapshot and offline, was measured on 2026-11-24: ORT on the ONNX export, ready in 10 s, ran 381
+tokens/s over 16 inputs of 512 tokens with 2.87 GiB at the container's peak, cosine 1.0 with the
+ONNX reference on ten texts, none null; candle on the safetensors alone ran 113 tokens/s with
+3.2 GiB. So the lane fetches the export too, and the cap stays the proof's, well above either peak.
+
+Proved on the reference box on 2026-12-01 (NVIDIA driver 595.99.02, the GPU clock capped at 2,000 MHz), this release installed from its
+branch by a plain `./install.sh` (1 min 41 s): the boot lane it found stopped stayed stopped and enabled, and the two embeddings lanes
+were put in stopped, with nothing downloaded for them. Their Loads from the cockpit answered in 13 s each, the image and the model
+here. Through the proxy, ten texts of pplx-embed came back at cosine 1.0 with the ONNX reference, none null, and Clipstral's texts and
+images at 0.99994 at least with what the published code gave; LiteLLM and OpenAI's SDK 2.x and 3.x read them, and no key is a 401. The
+27B was loaded beside them while both answered (92 probes of 92), the 8 real clients passed on it, and Claude Code interactive did its
+three turns (two requests of its session are refused with a 400, as in v1.59.1: the next version's). Stopped one by one, Clipstral's
+name was a 404 and the route the text engine's 400. Inkling 2 Mini with its new flags held 1,196,960 tokens, 99.8 % of each prompt came
+from its prefix cache from the second turn on, by both APIs and for four agents at once, with no error. Beside the 27B with the box held
+at 9.5 GiB available, both embeddings lanes were refused at the first try, the reason on their cards and the warning in their Load
+window, and both started once that memory came back. No banner and no script error on any view. The matrix, on this very tree: the 8
+clients on the six text lanes whose weights are on the box (the 27B, Inkling 2 Mini, Flash-Next FP4-Local and Unsloth GGUF, LFM2.5 and
+LFM3), 48 of 48, and an image on the image lane.
+
+## v1.59.1 (2026-11-30): what the views promise, they do, a start that does not move is said, and an update leaves a box as it is
+
+**Keyframes to video works again (#76).** Since v1.35.1 every "Keyframes to video" call ended in the lane's 500, "material
+source does not exist": the cockpit staged a call's frames in `~/.config/qwen38`, which the lane's unit shows it as an
+empty read-only tmpfs so that the serving key stays out of its reach. Each half was tested on its own. The frames are
+staged in `frames/`, in the lane's own folder, which the lane sees as it is: no bind, no change of the unit, and a lane
+already running takes the next call. A test reads the unit's masks against the path the call names. Proved in a systemd
+service carrying the rendered unit's directives, the pinned engine's own reader of a keyframe called by the cockpit's
+route: HTTP 500 before, 200 after (first and last, last alone, text only), nothing left on the disk, the key out of the
+lane's reach either way; the model itself was not run (its weights are not on the reference box at this time). Reported,
+diagnosed and first patched by EmilianoAndres. `install-video.sh --uninstall` and `uninstall.sh` take the folder away,
+and no longer keep the video or image lane's folder for a note of their own (`runtime-changed`) or an empty `outputs/`.
+
+**An empty seed is a random one (#77).** The Image and Video views say "empty is random", and the cockpit sent no seed:
+the engine then takes a constant, 42 on Qwen-Image 2.1 and MiniMax-H3, 0 on MiniMax-H3-Image (read from the classes of
+the pinned engines), so every try of a prompt made the same picture. The cockpit rolls one where none is asked for, on
+generations, edits and videos, and its answer carries it: the views say it under the image, in its history and under the
+video, so that a keeper can be made again. A seed typed goes as it is. The copied call, which goes straight to the lane,
+says what no seed does there, and the Image view refuses a seed past 2^53, as the Video view did. Proved on the image
+lane of the reference box (Qwen-Image 2.1, 512x512): on v1.59.0 two tries with an empty box gave the same bytes, on a
+generation and on an edit; now they differ, and the seed the answer says makes the first one again, byte for byte.
+Reported by EmilianoAndres.
+
+**The cockpit and the Agent view open on the box's own screen, through an SSH tunnel, and without Tailscale.** The agent's
+relay listened on the tailnet address alone, and so does the cockpit of a first install: opened by localhost on the box's own
+display, the Agent view was grey, and with Tailscale down neither answered at all. Both listen on the box's own 127.0.0.1 too,
+and on no other address than before; an address that is not there yet (Tailscale slower than the cockpit at boot) no longer
+ends the process, and is taken when it comes or changes. Nothing is framed before this cockpit's own relay has answered this
+browser, asked without the session first: a port another program held at the end of a tunnel was framed in opencode's place
+and given the session. Out of reach, the view says why (a tunnel that carries one port, https, a firewall, another address) and
+gives the link or the command that opens it. Proved with two machines of a bench, real ssh, Chrome 158 and opencode 2.3.2.
+Reported by Hasan.
+
+**A start that takes longer than usual, or barely moves, is said, with the facts beside it.** On 2026-11-29, under NVIDIA
+driver 615.71.09, the Inkling 2 Mini lane sat in its weights for 7 min 33 s, then for 6 min 41 s, where 4 min is usual, and
+the page said "about 0 s left". The cockpit now follows a start every 2 s, by files already there: the lane's own disk bytes
+and memory (its cgroup), the box's memory, the GPU's memory, use, power and clock, and the last line of its log. It says
+"longer than usual" a quarter past the median of this box's own starts, the spread counted, and "barely moving" after a
+minute of weights with none of it moving, all of it read, and a fault beside it (the GPU's clock held under 40 % of its
+maximum, an Xid) or the usual time past; with the driver and kernel the lane last started under, what the driver says limits
+the clock, what else holds the GPU's memory, and what to do. Replayed, as tests, on eleven starts with their telemetry: both
+starts under 615 are said 40 s (the clock) and 72 s (barely moving) after their weights began, and none of the seven good
+ones is, the six of 2026-11-30 under 595.99.02 among them; the clock was low in none of 306 loads and 16 days of serving.
+The cause under 615 is not known (nothing was read from the disk, and under 595 with the same clock the same weights loaded
+at 154 MiB/s): the page gives facts, not a culprit. A start that ended before it was ready leaves its line on its card and in
+the timeline. SGLang's milestones are read whatever its prefix ("[... PID135]", `server_args={`), and a boot keeps its stage
+on every lane, where Bolt's went back to "starting" under its compile. Reported by Hasan.
+
+**An update leaves a box with no lane at boot as it is.** With no lane enabled (`systemctl disable`, a side lane at boot
+uninstalled), `./install.sh` and the one-liner took the 27B for the box's lane, enabled it, loaded its 90 GB, and fetched its
+weights again when Library had deleted them. Beside a lane started by hand they stopped it (the other text lane) or died at
+step 9 with the 27B enabled (a side lane): systemd refuses a restart beside an active unit it conflicts with both ways
+("Transaction order is cyclic", proved with stand-in units on systemd 255). Such a run now starts, enables and stops nothing,
+downloads nothing it was not asked for, says how to load one, and with no lane at boot keeps opencode's default on the lane
+it names;
+`MODEL_CHOICE=` and `--recommended` still name the lane to serve. A lane is stopped then started, never restarted beside
+another, and a new box's install cut before its own unit is no flash box to the next run, which asked 230 GiB and fetched
+152 GB. Held by a bench that runs install.sh whole against a systemd that refuses what the real one refuses.
+
+**An install meets the box it runs on.** A file the box runs is replaced whole or not at all: on a full disk install(1) left
+the proxy cut short, the API gone at its next start. The box's own addresses never go through `http_proxy`: with a company
+proxy and no `no_proxy`, each probe sent it the API key in clear and took its page for the engine's answer. An image named by
+its digest and already here asks nothing of the network. A cache on a disk `/etc/fstab` mounts and that is not mounted is
+refused, where its weights were downloaded again under the mount point. An install beside another one, or beside a Load, is
+refused with their names. An engine still loading is waited for, not started over. sudo's timestamp lasts as long as the run,
+whose downloads outlast it. get.sh says what git said, never a password; the preflight reads its numbers in no locale.
+
+**The proxy takes what real clients send (v6.63)**, each case met with the client itself against a stand-in engine:
+- A stream's keepalive has the shape of its route. A chat stream's had an empty `choices`, and the commonest loop there is,
+  `chunk.choices[0].delta.content`, raised an IndexError once the first token took more than 10 s; inside `/v1/responses` it
+  raised in openai-python's `.stream()` and read as an error in the AI SDK.
+- A PDF no longer ends a Claude Code session. Its Read tool sends one as a `document` block SGLang refuses, at that turn and at
+  every one after it, `/compact` included: the model is told in the block's place how to read the file. An image is the same on
+  the lanes that read text only; what the person sends in this turn is still the engine's to refuse, in its own words.
+- A tool schema of another draft no longer ends a session (tuples, boolean `exclusiveMinimum`, a null `required` or
+  `properties`, a `required` on the property): it is written in 2020-12's words, and one the engine takes goes on byte for byte.
+- The Responses API gets its lane's window: a prompt was judged a token a byte, and Codex refused past about 200,000 tokens on
+  the 27B's 1M; it is counted by the engine.
+- A body sent in chunks is read, HTTP/1.0 clients (nginx's default, ab) get no chunks, `HEAD` works, another method is a 405.
+- A key in `x-api-key` works, and a refused key, a base URL set wrong, a box with no lane and a port at its ceiling each say what
+  is wrong and what to do; the engine's own words of a 503 are passed on, its key never.
+- An engine silent for an hour ends an OpenAI stream with its error and a cut, where it ended as a whole empty answer. Durations
+  are counted on the monotonic clock. With no descriptor left, accept() waits and says so, and the unit has 65,536.
+- `claude-local` says what the proxy says, pi keeps the tokens OpenCode 2's config says, and the speech server no longer loses
+  the connection after a body it did not read.
+
+**Two halves that read the same thing read it the same**, each pair found by running both ends. "Is this checkpoint whole?"
+has one answer in lanes.sh, the cockpit and ckpt-fetch.py, held on the layout of every repository pinned: since v1.52.0 a
+whole MiniMax-H3 partition or Qwen-Image 2.1 Turbo read as missing at every update, which then left their lane's runtime and
+patches behind and said so wrongly, and a Qwen-Image without its transformer read as whole. DaisyRose is a 27B target when an
+update waits for its Load. A checkpoint already whole asks for no room (10 GiB before, which a disk full of models does not
+have: no Load of a lane already there passed, nor an update), and a new revision is measured by what it lacks, by the Hub's
+own sizes, not against the old one's blobs. The image and video units name their checkpoint's revision, so that a pin that
+moves waits for the lane's Load instead of downloading 34 or 145 GB during an update, and its Load brings it. A job that
+downloads is ended for not moving (an hour with no processor time and no byte, of any of its processes), not for taking 2 or
+3 h, and the dock has a Stop that keeps what came. A video is answered by byte range, which Safari's player asks; Decide takes
+its 48,000 characters in any script; `pyspy-scheduler.sh` knows LFM2.5 and Inkling; the cockpit's two journals are bounded; a
+provider block in `opencode.jsonc`, which wins over `opencode.json`, keeps the lane's limits too.
+
+**Library deletes what takes the room, and says what it keeps (discussion 78).** The flash lanes' tables, the largest files it
+did not list (the PLE table, FP4-Local's copies of its n-gram table), have a Delete, which shows the server's plan first, as a
+repository's and an image's do, what uses it now and what brings it back; the compile caches and the speech lane are listed
+with why they have none. A lane systemd does not answer for keeps what it reads. `uninstall.sh --list` gives every name of an
+image and points to Library, "What this repo installed" reads all its 21 kinds of rows (9 before), and `uninstall.sh` no
+longer prints `rm -rf` of the whole folder `PLE_DIR` names, which can be your own. FP4-Local's copies, once deleted, are its
+Load's to make again: an update copied 32 GB back.
+
+**The views do what they say**, each found by reading both ends, most by running them. The Transcription view's microphone
+records (it failed at every recording since v1.54.0, on a method its tests' stand-in had and no browser does; a real Chrome
+runs it in the CI now), records with one microphone however often it is clicked while the browser asks (an earlier click's
+stayed open after Stop), gives its button and screen back after a refusal, and sends a wav, mp3 or flac as the type the
+server takes. The cockpit follows `PORT=`, `PROXY_PORT=` and a proxy that speaks TLS, where it asked :30000 and :30001
+whatever the box was installed with. The Load sheet says what a Load downloads and the room on its disk before the first
+click; Decide loads its lane's own version, not another's 136 GB. "Abort all" works on the seven vLLM and llama.cpp lanes,
+as the proxy has since v1.40.3. A lane's card chooses the lane the box starts, or none, without stopping the one that
+serves. The Video view crops a keyframe to the video's shape (the engine stretched it), offers no step count the engine
+refuses, and finds its videos on the disk after a restart of the lane. The Image view drops two settings nothing reads
+(Background, Flow shift), reduces a result to edit as it reduces a file (six of MiniMax-H3-Image's eight sizes were
+refused), and counts a CFG's second pass. A GPU cap refused with exit 0 is a refusal. Logs opens on the journal of the lane
+that stopped last when nothing serves.
+
+**The Now view says the GPU's use**, in percent, with a glyph that fills and the clock under it. `utilization.gpu` can stay
+frozen at the last process's value (96 % at 17 W with no client): with no process on the GPU and a GPU at rest, it reads 0.
+Asked by Hasan.
+
+**The page is sent what changed**, not the whole state 2.6 times a second: 76.1 to 6.3 KB/s for each open tab (measured).
+
+**The lanes go from the most capable model down** in the Now view's rack and the Lanes view: Flash-Next's three builds,
+Inkling 2 Mini, the 27B, Ornith, Super VL, Kolibri, Bolt, Liquid AI's two, then the images, the video and the speech
+recognizer. They were in the order they had come in, Inkling 2 Mini after a 1.7B model.
+
+**What the README says of what leaves the box** names opencode's hosted models, which the Agent tab lists (below), and
+ROADMAP.md says what shipped from v1.46 on.
+
+**Proved on the reference box**, under NVIDIA driver 595.99.02, with this version installed from its branch: the eight clients
+(Claude Code, opencode, Hermes, pi, the OpenAI and Anthropic SDKs, fetch on Node and Bun, LiteLLM) on six text lanes loaded in
+turn from the cockpit (the 27B, Inkling 2 Mini, Flash-Next FP4-Local and Unsloth GGUF, LFM2.5, LFM3), and an image generated on
+the image lane; not one of the seven starts was said long or still. On Inkling 2 Mini, a first token at 43.5 s through
+openai 3.60.0's own loop (six keepalives read as chunks) and through its `responses.stream()`, a 215,128-token prompt on
+`/v1/responses`, `x-api-key`, a chunked body, HTTP/1.0, a tool schema of another draft, and Claude Code 2.1.326 asked to read a
+PDF and then going on with its session. The Agent view opened by localhost in a real Chrome, and "Start at boot" and "Do not
+start at boot" on the lane the box starts.
+
+### opencode's free models in the Agent tab again
+
+On OpenCode 2, the Agent tab's model picker no longer listed opencode's own hosted provider and its free models
+(big-pickle and the others), which 1.x lists beside the box's lanes: from v1.56.0, the config install.sh generates for
+OpenCode 2 denied that provider (`policies`, `provider.use` on `opencode`), a choice nobody had made. As in 1.x, for
+everyone (decision 1595, 2026-11-25).
+
+- **The generated config denies no provider**: opencode's hosted provider is listed again with its free models (ten on
+  2026-11-25) beside this box's, in the Agent tab and in `oc`. The default model and the small model stay the box's
+  lane, so nothing leaves the box unless a cloud model is picked by hand. Measured on 2.3.2 in a sandbox, with a trap
+  in the hosted provider's place: a session on the default model sent its turn, its title and its compaction to the
+  box's provider and nothing to the trap; a turn on `opencode/big-pickle` picked by hand reached the trap, its title
+  still went to the box's provider; and a real call to `opencode/big-pickle` answered. Its server opened no
+  connection off the box in the first 40 seconds after it started, with the deny or without it (traced).
+- **The default always names a model of the config**: 2.x falls back without a word to the first model it lists, a
+  hosted one, when it cannot find its default (measured on 2.3.2: `opencode/tidepool-alpha-free` took the turn and the
+  title of a config whose default named a provider it did not have; a key file it cannot read only gets a warning).
+  The generated config's `model` and `small_model` already named one of its own models on every lane and every boot;
+  a test now holds it there (found by the code review of this release).
+- **An update takes the deny out of the copy**: a fresh install of v1.56.0 to v1.59.0 copied the generated config,
+  deny included, as the user's global config, which opencode reads too (measured: with the deny there, the free models
+  stay hidden whatever the generated config says). `oc-merge-limits.py --remove-provider-deny` takes it out, after a
+  backup, when the file is still that copy: `policies` exactly that deny, beside the `share: "disabled"` and
+  `websearch: false` the same lines wrote, whether the file still lists this box's providers or a purge took them out.
+  Any other deny on that provider is yours and stays, said in a NOTE; a file that names no `policies` is not read at
+  all, and nothing is said. The Agent tab's server restarts on that change, as on any change of either config.
+- **To keep them out**: `"disabled_providers": ["opencode"]` in `~/.config/opencode/opencode.json`. 2.x reads it as
+  the same deny (`config/normalize.ts` of 2.3.2), 1.x as it always has, and no install touches that key.
+- Unchanged: `share: "disabled"`, `websearch: false`, `update: "disable"` and the shell and webfetch deny rules of the
+  generated config; the config purge of `uninstall.sh --yes` still counts a copy holding the old deny as this box's.
+- Tests: `tests/test_oc_provider_deny.py` (the removal, the copy told from a deny of your own, install.sh's own lines on
+  a v1.59.0 copy, on a copy a purge emptied of its providers and on a config without `policies`), the generated config
+  on both majors, its default on every lane and boot, the purge on copies with and without the old deny. Each failed
+  on the code before it, but the default's, which locks what already held.
+
+Docs: docs/opencode.md (the OpenCode 2 section), SECURITY.md and docs/agents-and-network.md (the hosted models the
+Agent tab lists, and what picking one sends).
+
+## v1.59.0 (2026-11-24): the Inkling 2 Mini lane on SGLang, its KV cache holding its whole 1M window
+
+Thinking Machines' Inkling 2 Mini (Apache-2.0, released on 2026-11-20) becomes a lane of every box, as the other lanes
+are (decision 1564: its units for everyone at install, its image and weights at its first Load), a text lane like the
+others at the most context the model reads: its window of 1,048,576 tokens, held whole by its KV cache at the 27B
+lane's memory share, images in (decision of Hasan, 2026-11-24: the most speed, context and intelligence). The 27B
+stays the lane a box serves by default. Asked for in discussion #74.
+
+- **`install-inkling.sh`** serves `thinkingmachines/Inkling-2-Mini` at its pinned revision, a looped mixture of experts
+  (26.4B parameters, 3.4B active, its middle twelve layers run three times per token, its experts in NVFP4 and MXFP8),
+  with the DSpark draft head its checkpoint carries, on the text port behind the proxy and its key, as model
+  `inkling-2-mini`. The engine is SGLang from the image its cookbook gives the model (`lmsysorg/sglang:inkling-2-mini`,
+  pinned by the digest of its arm64 build: Inkling 2 Mini is in no SGLang release yet), with the cookbook's DGX Spark
+  recipe and its DSpark arm word for word but for its memory share (FA4, 8 draft tokens verified per step,
+  `MAX_JOBS=4` and the recipe's four `SGLANG_OPT_*` variables), at the 27B lane's static share of 0.76 where the
+  recipe gives 0.45, the model's window of 1,048,576 tokens and the 48 requests SGLang sets itself, the `inkling` reasoning parser and the `inkling2` tool-call parser, images on
+  (`--enable-multimodal`), and what every SGLang lane of this box passes besides (the key by `--config`, the scheduler
+  parked when idle, the metrics and the cache report, the health route that generates nothing, the rendezvous through
+  a file). The lane keeps the kernels its engine compiles at its first start in caches of its own. It needs 75 GB (21 checkpoint, 54 for its image while
+  it is pulled); `--with-inkling` installs it whole now and proves it, `--no-inkling` leaves it out of the run that
+  passes it, and a 64 GB DGX Spark leaves it out (no 64 GB run was made).
+- **In every lane list**: the registry, boxmem, every engine unit's `Conflicts=` and `After=`, the proxy's hold units,
+  install.sh (its flags, its boot kept by an update, its proof, its summary line), switch-model.sh (target `inkling`:
+  its checkpoint fetched in its image and pinned as `refs/main`, through which SGLang finds the draft head; its unit
+  from its installer's `--stage`; the boot moved to it; opencode pointed at it), prepare-lane.sh, uninstall.sh (its
+  image is its own: its uninstall takes its tag, and a `docker image prune` then reclaims it), check-pins.sh, the
+  cockpit's sudoers lines, the CI's lists and gates, and lane-templates-check.py (its template as published, rendered
+  for every client shape as SGLang hands them).
+- **The cockpit** follows it as an SGLang text lane (the canary, the pool guard and the autoheal are its own), with its
+  card in Lanes and on the Now view, its names (Inkling 2 Mini · Thinking Machines), its note with the reference box's
+  measures, its engine (SGLang nightly 03fde9cc, known by the version that image's engine says, `0.0.0.dev1+inkling2`),
+  its journal and its container in Logs and the diagnostics bundle, and System One said unavailable there. Its mark is
+  a plain badge of Thinking Machines' initials, drawn for the cockpit: no icon set has one, and the model's repository
+  ships no logo. The smoke test (Ops) gives its answer 2,048 tokens where it gave 200: the lane reasons before its
+  answer whatever `enable_thinking` says, up to 159 tokens on the smoke's prompt in three runs on the reference box.
+- **Its clients**: opencode's `inkling` provider takes images and offers five variants, each a level of the checkpoint's
+  template by its name in `chat_template_kwargs.reasoning_effort` (`high`, its default, then `none`, `low`, `medium`,
+  `xhigh`). Its pair is 871,000 tokens of context and 32,000 of output: at its window the KV cache decides (1,091,200
+  tokens measured at 0.76), and the pair fits that pool less the proxy's 8 % and 10 % for a smaller boot
+  (871,000 + 32,000 <= 1,091,200 x 0.92 x 0.90 = 903,513). oc-fit-limits.py
+  fits it to the engine's pool after a boot and keeps its 32,000 of output as a ceiling whatever its window
+  (`ANSWER_CAPPED`), as the model's card recommends limits on output tokens; the cockpit's own fit after a boot asks
+  the same rule (`cap_for`), so it fits the lane as the Settings button does. pi sends its level, its `off` as `none`,
+  and starts at `high`; omp offers `high`, `minimal` (sent as `none`), `low`, `medium` and `xhigh`.
+- **The proxy (v6.62)** knows the lane: its name is a lane of the pair's routes; a request's `none` reaches its
+  template as it came (on the other SGLang lanes the proxy turns it into `enable_thinking` false, which the Qwen
+  templates read and this one does not: the lane would have reasoned at its default); POST `/v1/systemone` is
+  refused while it serves, as its card says its lowest effort does not turn the reasoning off; and an image costs, in
+  the count that keeps a prompt past the pool from wedging the engine, what its processor counts: one token per
+  40-pixel cell, each side rounded up, plus 3, with no size clamp (an 8000x6000 photo is 30,003 tokens, where the
+  Qwen-VL sizing stopped at 16,386), measured through the proxy at six sizes from 64x64 to 8000x6000.
+- **Found by the code review of the version**, each fixed with a test that fails on the code before it: the cockpit's
+  fit after a boot left the lane's limits past a smaller pool (it gave the answer 200,000 tokens and fitted nothing);
+  the card named its engine by a version the image never says; the smoke test's 200 tokens could end inside the
+  lane's reasoning; the proxy undercounted an image past about 26 megapixels on this lane.
+
+Measured on the reference box (an ASUS Ascent GX10, 128 GB), its recipe in its image from a container of its own. At
+the lane's share of 0.76 on 2026-11-24: ready in 237 s, 84.4 GiB of GPU memory once ready, MemAvailable 24.37 GiB at
+its lowest while it loaded, a KV cache of 1,091,200 tokens. At the recipe's share of 0.45 on 2026-11-22, against the
+27B lane's unit the same evening by the same tools: 53.1 GiB of GPU memory at its peak against 89.0, a KV cache of
+490,496 tokens, a greedy median of 64.7 tok/s on `bench.sh` against 72.3, 30.3 tok/s on one
+stream and 89.2 in all at 8 at once against 34.0 and 119.0, a prompt of 32,015 tokens in 10.0 s to its first token,
+three tool calls of three, GSM8K 0.964 (250 questions) at its default effort; on 2026-11-23, GSM8K 0.972 at the
+template's highest effort and the card's sampling; on 2026-11-24, at its default effort and the card's sampling,
+GSM8K 0.980 and HumanEval 0.976 (164 problems, pass@1, one answer cut at 16,384 tokens).
+
+The lane's own unit at 0.76 on 2026-11-24, installed by `./install.sh` from this release's tree and loaded as the
+cockpit loads it, the GPU clock capped at 2,000 MHz (its speeds a lower bound; the bench of 2026-11-22 ran uncapped):
+ready in 254 s, 83.7 GiB of GPU memory once ready; a greedy median of 62.6 and 62.8 tok/s on `bench.sh` (two runs); a
+needle found in a prompt of 960,037 tokens (1,461 s for the whole request) and in one of 64,835 (27.8 s); an image
+read; the effort by its name and by a number, and 5 refused; from an agent's second turn on, 7,168 of its 7,222 to
+7,256 prompt tokens read from the prefix cache, by the OpenAI and the Anthropic routes; through the proxy and its key,
+Claude Code, opencode, Hermes, pi, LiteLLM, the OpenAI and Anthropic SDKs, fetch from Node and Bun, and the production
+checks, nine of nine. Not measured yet at 0.76: several requests at once ([docs/inkling-lane.md](docs/inkling-lane.md)).
+
+## v1.58.0 (2026-11-24): the one command installs the speech lane, and the cockpit shows it
+
+The speech lane (Qwen3-ASR and Kokoro on the CPU, behind OpenAI-style audio routes on port 30024)
+was installed by its own script only, so a box that ran the one command never had it, and the
+cockpit did not know it existed. Both change (decision 1564: what this repo ships is there for
+everyone).
+
+- **`./install.sh` installs it**, in a step of its own after the other lanes, on a new box and at
+  the first update of a box that lacks it: llama.cpp built for the CPU at its pinned commit, a venv
+  of pinned wheels and 1.4 GB of models checked by sha256, about 3 minutes on the reference box,
+  then its round trip (a sentence spoken, then heard back). On a box that has the lane, a run
+  brings it to the release's version, changes only what moved, keeps its settings (recognizer,
+  voice, port, bind, started with the box or not) and proves nothing twice. `--no-speech` leaves it
+  out of the run that passes it, like every `--no-<lane>` (the keep-as-is command of
+  docs/operations.md names it); `--with-speech` proves it again. A lane that does not install (no
+  room, a download, a compiler) is said in a NOTE and the rest of the install goes on, and the next
+  plain run proves it again (a marker, `~/.config/qwen38/speech.unproved`, says the lane has not
+  proved it serves; a failed update of a lane that was there leaves that lane as it was, and the
+  summary says so). The tools it builds with (cmake, a compiler, ffmpeg, python3-venv) are asked
+  for with the other lanes' packages, at the start of the run, while the terminal can give sudo its
+  password. On a box that boots another lane than its text lane, the round trip is not run beside
+  the lane that serves: the summary says it, and `--with-speech` runs it.
+- **An update asks PyPI nothing for a lane already at the release's pins.** The speech installer
+  upgraded pip at every run, with nothing to say its failure: now that every update runs it, an
+  update made while PyPI did not answer would have ended it on a lane that was serving. The venv
+  is stamped with the sha256 of its requirements file and left alone while that has not moved; the
+  lane is restarted only when a package did.
+- **It is installed stopped**, as its own installer leaves it: running, it holds about 2.5 GB of
+  host memory (no GPU memory), which a flash lane's long prompts also want. Start it from the
+  cockpit, with `sudo systemctl start qwen38-speech.service`, or with the box
+  (`SPEECH_BOOT=1 ./install-speech.sh`, or the card's button).
+- **The cockpit's Lanes view has a Speech card**: the unit's state, where its routes listen, its
+  recognizer and default voice, whether it starts with the box, and four buttons (Start, Stop, with
+  the box or not, Journal). Starting it is never blocked by the lane that serves: it takes no turn
+  on the GPU. The Logs view reads its journal. The cockpit's sudoers gains the five `systemctl`
+  lines of that unit and nothing else; the cockpit still relays none of the audio routes.
+
+Also in the docs, for OpenCode 2: how to approve without being asked and keep your own deny rules.
+`AGENT_AUTO=1` overrides them (v1.57.0 says so); the web app's own **Auto-accept permissions**
+(the Agent view's Settings, General) does not. Measured on 2.3.2 in a browser the 2026-11-23, with a
+config that asks for every `webfetch` and denies one host: without the setting the page asked and
+the call waited, with it the call ran unasked, and the call to the denied host answered
+`permission.rejected`. SECURITY.md, docs/agents-and-network.md and docs/cockpit.md say when to
+prefer it.
+
+Tests: the installer's step and its summary line against a stub installer, under `set -e`, with an
+installer that fails, a lane never proved, a box booting another lane, the packages asked for and
+the venv step against stub tools (tests/test_install_speech_default.py); the collector, the actions
+and their sudoers lines, and the card in the page's own scripts (dashboard/tests/test_speech_card.py,
+mutants shown red). On the reference box: the card seen in a browser on a cockpit of its own, and
+the real installer run twice on the lane while it served (the second run asked PyPI nothing, the
+lane was not restarted, its health answered 200).
+
+Proved on the reference box on 2026-11-24, this release installed from its branch by a plain `./install.sh`
+(1 min 40 s): the lane it found running stayed as it was (its start time unchanged) and the summary said "installed
+and up to date, running"; the cockpit reported 1.58.0 and read the card's facts from the unit and its launcher; the
+card's Stop and Start stopped and started the lane (its health answered 200 again) and its boot switch took it out of
+the boot and back (each state read by systemctl after the click); the 8 real clients answered on the 27B lane.
+
+## v1.57.0 (2026-11-23): the opencode guard covers webfetch as well as the shell, on both majors
+
+Security release for the opencode integration. Since v1.40.4 the box's opencode configs deny a
+shell command that names an Alibaba Cloud host or a cloud metadata address (`*aliyuncs.com*`,
+`*169.254.169.254*`, `*100.100.100.200*`, after Cohere's report of 2026-10-26). On 2026-11-21 the
+same kind of request left this box as a `webfetch` tool call instead, twice, which no shell rule
+sees: the proxy alone named it, in its log of tool targets (decision 1561). `./install.sh` now writes the
+same three patterns for the webfetch tool, on both majors, and nothing else of your configs changes.
+
+- **opencode 1.x.** A second block `"webfetch*"` follows `"bash*"` at the end of `"permission"`, in
+  the generated config and in a global config that is this repo's copy or lists its providers. A box
+  that holds `"bash*"` last already gets `"webfetch*"` after it and nothing else of the file moves.
+  With `AGENT_AUTO=1` the unit's `OPENCODE_PERMISSION` repeats the rules under `"*webfetch"` after
+  its `"*"`, as it does under `"*bash"`. The plain key `"webfetch"` cannot carry them: 1.19.5 refuses
+  to load a config where it is an object. A block you set to one action yourself is yours: `"deny"`
+  is left as it is while no key after it allows the tool again, and anything else is said (the
+  install's output names the key) while the other block is still written.
+- **OpenCode 2.** Three `webfetch` rules follow the three `shell` ones at the end of
+  `"permissions"`, and inside the Agent unit's `OPENCODE_CONFIG_CONTENT` with `AGENT_AUTO=1`. A box
+  that served 2.x on v1.56.0 gets the three new rules once, after the ones it has; going back with
+  `--opencode 1` and `uninstall.sh` recognise both shapes of the array, and leave alone an array
+  that holds rules of yours.
+- **The cockpit's guard line reads both tools.** "The exfiltration guard is NOT in force" is now
+  said when the served rules leave `webfetch` open, not only the shell. A box on v1.56.0 with
+  `AGENT_AUTO=1` reads as not in force until the update renders its unit again, which is the truth.
+- **What it does not change, said more plainly.** With `AGENT_AUTO=1` on OpenCode 2, the Agent
+  tab's wildcard allow is merged after every config file, so it overrides every deny rule of your
+  own configs (a box audit of 2026-11-22 found a denied skill still available there). The install's
+  note said "unless your config has one after it", which no file can have; it now says what happens,
+  and SECURITY.md and docs/agents-and-network.md too. Repeating your own rules inside the unit is
+  the next release's work: a first version was written and taken back out before this release,
+  its review having found it read too few of the files OpenCode 2 loads.
+
+Proved with the real binaries, against a scripted endpoint that asks for a `webfetch` whose URL
+names `aliyuncs.com` and points at 127.0.0.1 (nothing leaves the box): opencode 1.19.5 (2026-11-22)
+and the pinned 1.19.6 (2026-11-23) fetch it with no rule and refuse it with `"webfetch*"` and with
+the unit's `"*webfetch"` (`The user has specified a rule which prevents you from using this specific
+tool call`); 2.3.2 fetches it with the wildcard allow alone and answers `permission.rejected` with
+the rule after it. Tests red on the old code, green now.
+
+## v1.56.0 (2026-11-23): opencode 2 is the default, pinned at 2.3.2 (`--opencode 1` stays on the 1.x pin, remembered)
+
+Decision 1546 (2026-11-20, replacing the opt-in of decision 445): a plain `./install.sh` installs
+the pinned OpenCode **2.3.2** (GitHub's release asset `opencode-linux-arm64.tar.gz` with its
+`OPENCODE2_SHA256`, refused without its checksum like 1.x), writes the marker
+`~/.config/qwen38/opencode.major` as `2`, and wires the Agent unit, the `oc` launcher and the
+generated config to the v2 grammar. The first update of a box installed before v1.56.0 (no marker
+yet, serving 1.x) moves it to 2 the same way, properly (configs merged, nothing of the user's
+erased, unit re-rendered, launcher rewritten, auto-continue plugin swapped, 1.x sessions migrated by
+2.x's first boot), and ends with `opencode   : moved to 2.3.2; to go back: ./install.sh --opencode 1`.
+`./install.sh --opencode 1` goes back to the pinned 1.19.6 and writes the marker `1`, so a later
+update without the flag keeps the box on 1.x; `--opencode 2` stays accepted and writes `2`. A run
+whose download fails keeps serving the OpenCode already installed and writes nothing for the other
+major (no marker, no config key, no unit), so no mixed state is left behind; re-run `./install.sh`
+once GitHub is reachable to install the pin. On a major crossing the auto-continue file taken out of
+`plugins/` is removed only when it is byte-for-byte the copy this repo delivers (`cmp -s` against
+`extras/opencode`); one the operator edited is moved to `~/.config/opencode/<name>.kept-AAAAMMJJ`,
+outside the plugins dir so no major loads it, and the install's NOTE names the kept path.
+
+- **What the v2 wiring is.** the Agent unit serves `opencode v2.3.2` on 127.0.0.1 only; its health
+  probe reads `GET /api/info` (every other path answers the app's HTML page, issue #55704); its
+  approvals ride `OPENCODE_CONFIG_CONTENT` (`OPENCODE_PERMISSION` is gone from the 2.x binary); its
+  exfiltration denies ride the ordered `permissions` array with the server's own matcher
+  (`oc-permissions.py`); its log level is lower-case (`info`, 2.x refuses the capitals 1.x wants);
+  the generated config carries the v2 compaction block (`compaction.keep.tokens` plus `background`),
+  `policies` denying `provider.use` on the `opencode` provider, `share: "disabled"`,
+  `websearch: false` and `update: "disable"`; the auto-continue plugin is ported to the 2.x plugin
+  API (`extras/opencode/auto-continue-v2.js`). The `oc` launcher appends `--auto` after its arguments,
+  because 2.x's parser rejects a global flag before a subcommand (`opencode --auto run ...` prints
+  the help and exits 1 on 2.3.2); when no launcher was installed, the install summary tells
+  `OPENCODE_CONFIG=... opencode --auto`, which opens the TUI in auto mode (measured on 2.3.2 in a
+  sandbox: the status line reads "Build auto", against "Build" without the flag).
+- **What the v2 does not read into its prompts.** since 2.3.1, 2.x discovers the `CLAUDE.md` of
+  every directory without an `AGENTS.md`, and `~/.claude/CLAUDE.md` as the global fallback, into
+  every prompt; the v2 unit and the v2 `oc` launcher set `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1`, the
+  documented switch read at server start, which cuts that discovery only. The explicit
+  `instructions` entries of your own config are still applied, exactly as in 1.x: this repo never
+  writes or removes such an entry, it is your choice.
+- **The way back.** `./install.sh --opencode 1` takes this repo's `permissions` array out of the
+  global config (1.19 refuses to start while one holds it; an array that is not this repo's is left
+  alone and said), writes the marker `1` (so later updates keep the box on 1.x), takes the v2
+  compaction keys (`keep`, `background`) out of both configs, restores the v1 auto-continue plugin
+  in place of the v2 one, and reinstalls the pinned 1.x.
+- **The Agent relay and its cleanup.** on 2.x, `/api/config`, `/api/provider`, `/api/model` and
+  `/api/credential` answer the box's API key in clear; the relay scrubs every secret on every method
+  of those routes (a POST is scrubbed too), refuses what it cannot read as JSON (compressed,
+  oversized, cut) with a 502, classifies a path only after normalizing it (`/api//config`,
+  `/foo/../api/config`), answers 401 without the session cookie, and drops `accept-encoding` on
+  those secret routes and on a page request (a GET whose `Accept` names `text/html`): 2.3.2 sends its
+  page compressed with Brotli when asked (2,278 bytes for 9,156, measured on the release binary),
+  which the relay cannot read to link the phone layer into it; scripts and API calls keep the
+  client's compression. Found by the release CI on 2026-11-22: the Agent bench against 2.3.2 read
+  28/33, the four phone-layer checks among the failures.
+- **The CI benches both pins.** the Agent tab bench (`dashboard/tests/agent-bench.mjs`, a real
+  opencode behind a dry-run cockpit and a headless browser) ran only the 1.x pin; a second step runs
+  it on the 2.x pin with `AGENT_BENCH_PIN=2`, the release asset checked against its sha256. The bench
+  now writes the `opencode.major` marker of the major it runs, as every installed box carries one,
+  and on 2.3.2 lists and removes the terminal where the web app opens it, as a persistent terminal
+  of the session (`/api/experimental/session/:id/terminal`). 1.19.6: 34/34, 2.3.2: 34/34.
+- **A box that chose OpenCode 1 is told it is behind.** the marker `1` keeps a box on 1.x at every
+  update while every other box serves OpenCode 2; the cockpit shows it an orange banner on every
+  view, with the command that moves it (`./install.sh --opencode 2`), so nobody stays behind
+  without knowing it (decision 1564).
+- **What the code review fixed before the release.** the relay scrubbed an oddly spelled
+  `/api/credential` (`/api//credential`, `/api/%63redential`) without its `value`, the stored
+  credential itself, and scrubbed only 200 answers: both spellings and every 2xx answer with a body
+  are scrubbed now. A box with an npm or Homebrew opencode 1.x earlier on the PATH than
+  `~/.opencode/bin` kept running that 1.x in the Agent unit and in `oc` after its move to 2: both
+  take the copy the install put in place now. `OPENCODE_PIN=0` with the user's own 2.x wrote no
+  marker, so the tools that read it took the box for a 1.x one: it is marked `2` now. An insert
+  into the user's config dropped a comment between `{` and the first member; the auto-continue v2
+  plugin lost the resume of a manual `/compact` after an interrupted turn; `uninstall.sh --yes`
+  left the copy a fresh v2 install made, emptied of its provider; the rollback's note about a
+  person's own `permissions` array said none of it was this box's. Each has a test that failed on
+  the code before.
+- **The speech lane installs again (issue #75).** every new `./install-speech.sh` failed since
+  upstream changed its web UI: llama.cpp's build fetches a prebuilt UI from a Hugging Face bucket by
+  build number, a shallow fetch of the pin has build number 1, which is not there, so it took
+  `latest`, and the pinned commit's own check refused the new files (`UI: missing required
+  asset(s)`). The lane serves an API, never that page: the build asks for no web UI
+  (`-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF`) and removes `build/tools/ui` first, because
+  a build directory that failed that way would embed the downloaded files again. A box whose install
+  failed runs `./install-speech.sh` again after this update.
+- **A plugin written for OpenCode 1.x is named.** OpenCode 2 skips a 1.x plugin and says so only in
+  its server log (2.3.2 wants a default export with an `id` and a `setup` or `effect` function). On
+  a box that serves OpenCode 2 the install names the files of `~/.config/opencode/plugin` and
+  `plugins` that do not have that shape, and touches none of them.
+- **Measured on 2.3.2.** the 2.x facts were first measured on 2.3.0 in a sandbox on the reference box (2026-11-13 to 15); the delta to 2.3.2 was
+  re-measured in a sandbox before the pin moved.
+- **Proven on the reference box (2026-11-20, 09:05 to 09:14, rc=0 in the proof's
+  journal).** `./install.sh --opencode 2` from the branch (38f0ad96, the
+  commit the journal names) ran rc=0 (09:05:47 to 09:07:20), 249 MB received, the Hugging Face cache
+  +0 MB (568.98 GB), opencode 2.3.2 in place with the marker at 2, the unit serving "opencode v2.3.2"
+  on 127.0.0.1:4096, loopback only, the 27B untouched (still revision
+  52d1adc5f38aa5ebf099c29ed7025ba34cfbb854 of RadixArk/Qwen3.8-27B-NVFP4). The relay on :30091
+  answered 401 without the cookie and `/api/info` 200 JSON version 2.3.2; seven GET routes answered
+  200 (`/` 9264 bytes, `/api/info` 159, `/api/session?limit=8&order=desc` 3977, `/api/config` 16006,
+  `/api/provider` 2293, `/api/model` 7904, `/api/credential` 11) with 0 occurrence of the API key in
+  each body; the Agent view read server.version = binary = pinned = 2.3.2, no banner, no JS error.
+  `opencode run` on the 27B through the proxy and through a capture relay both read 7351; across the
+  3 captured request bodies, the run directory's CLAUDE.md witness had 0 hit, the HOME phrases 106
+  hits (53 patterns) while the user's own config listed `~/.claude/CLAUDE.md` in `instructions`,
+  and 0 once those 2 entries were removed from a copy of that config. A 4-turn v2 session through
+  the relay took 5.8 s, 5.6 s, 3.5 s and 3.5 s per turn, the prefix-cache share of each prompt
+  0.9971, 0.9953, 0.9982 and 0.9955 (verdict `part_cache_tours_2a4` [0.9953, 0.9982, 0.9955]).
+  `./install.sh --opencode 1` ran rc=0 (09:09:10 to 09:10:38), 164 MB received, cache +0 MB
+  (568.98 GB), back on 1.19.6 with the marker gone and no v2 key left in either config, `compaction`
+  back to `{"preserve_recent_tokens": 135000, "prune": false}`, and the live client check answered
+  7351 (rc=0, 17 s). Reinstalling from the published clone (stable, tag v1.55.0) ran rc=0 (09:11:56
+  to 09:13:22), 1 MB received, cache +0 MB (568.98 GB), the sha256 of the units and configs identical
+  to before (44 entries compared, empty diff), no banner; the box ended on 1.19.6, marker absent,
+  the 27B stock.
+- **The tests.** the opencode v2 suites run green the way the CI runs them, each file on its own with
+  a throwaway HOME: `tests/test_install_opencode_pin.py` (66), `test_install_oc_artifact.py` (54),
+  `test_docs_facts.py` (19), `test_install_agent_v2.py` (9), `test_install_agent_keeps.py` (16),
+  `test_agent_auto_deny.py` (3), `test_uninstall_opencode.py` (8), `test_install_first_run_opencode.py`
+  (5), `test_auto_continue_v2.py` (12), `test_oc_merge_keep_lower.py` (3), `test_oc_backups_kept_few.py`
+  (2), `test_install_native_limits.py` (2), `test_ci_local.py` (14), `test_check_pins.py` (45), the
+  scripts `test_oc_jsonc_edits.py`, `test_oc_fit_compaction.py`, `test_oc_merge_limits.py`, and in
+  `dashboard/tests/` `test_agent_relay.py` (62), `test_agent_relay_session.py` (3),
+  `test_cockpit_agent_collector.py` (8), `test_cockpit_opencode_config.py` (3): 334 tests plus 3
+  scripts, 0 failure. The full offline suite ran the way the CI runs it on the default change
+  (313 files, 5522 tests, 0 failure, 0 error, HOME untouched, no serving port contacted; the 30
+  static steps replayed one by one, 0 failure; journal ocv2-defaut-2f10aac1). Each defect the review
+  of this branch found (D1 to D7) has a test that fails on the code before its fix, shown with its
+  output, and each default-change commit (red first): 7 red on the choice/marker, 3 on the
+  migration, 2 on the marker readers, 4 on the docs
+  in that journal; the suites that read this CHANGELOG were re-run on this release's tree, in the gate
+  journal of this commit.
+
+**Clients x lanes on the reference box (2026-11-23, this release installed from its branch, opencode 2.3.2).**
+The 8 real clients (Claude Code, opencode, Hermes, pi, the OpenAI and Anthropic SDKs, fetch under Node and
+Bun, LiteLLM) answer on `stock`, `flash-local`, `ornith-122b`, `flash-unsloth`, `lfm25`, `lfm3`, `nemotron` and
+`nemotron-super`: 8 of 8 on each, and opencode 2 passes on all 9 text lanes. On `kolibri` 7 of 8: Claude Code's
+file-reading task failed on the first try and passed 3 of its 4 replays (the model answers without calling the
+read tool). This is the model's own variance, not this release: the same case failed the same way on v1.40.4
+(1 of 5, 2026-10-29), the proxy is unchanged since v1.55.0, and this release changes neither Kolibri's unit
+nor its engine arguments. It is a limit this version ships with, as LFM2.5's and LFM3's opencode case.
+
+## v1.55.0 (2026-11-20): the one command installs the stable channel, the latest published release, and --edge follows main
+
+Until now `curl -fsSL https://get.alzeo.ai | bash` reset every box to main's tip: a release when
+main held one, the middle of the next one when it did not. The command now installs and updates
+the **stable channel**, and main becomes a choice.
+
+- **Stable by default.** The update installs the latest published release, the same answer the
+  cockpit's release check reads: GitHub's own "latest release" endpoint, which GitHub's
+  documentation defines as "the most recent non-prerelease, non-draft release", so no draft and
+  no prerelease is ever answered, whatever its tag is named. The tag is read whole: a suffix of
+  the tag's own (`-rc1`, `+build`) is never cut off. When the API does not answer (its anonymous
+  budget spent, no network to it), the remote's own tags answer, then the tags the update
+  fetched, and the line says which source won ("the latest published release" only when it is
+  GitHub's own answer). The clone moves to a branch of its own, `stable`, reset to the tag, and
+  install.sh runs from there; the `main` branch is kept where it was.
+- **--edge, --stable, and where the choice is kept.** `bash -s -- --edge` follows main as the
+  command always did; `bash -s -- --stable` comes back to the releases. The choice is kept in
+  `~/.config/qwen38/channel`, a file of the config dir that no reset of the clone touches, and
+  it is written only once an update has succeeded: a run that refuses leaves everything as it
+  was, the channel file included. No file yet means stable, which is also what every box
+  installed before this version migrates to at its next update, from main, without downloading
+  anything the tags do not need (the tag is an ancestor of the main the clone already holds).
+- **What an update does, and what it refuses.** It fetches main and the release tags, resolves
+  the release, checks the clone is one it may touch (a clone of this repository, on `main` or
+  `stable`, no modified tracked file, no local commit), and refuses before anything is written
+  when one is not. Offline, the refusal says so ("cannot reach GitHub ... Nothing was touched")
+  instead of git's raw error. A shallow clone (a manual `git clone --depth`) whose release tag
+  cannot be fetched is told the way out: `git fetch --unshallow`, or `--edge`. And a clone that
+  runs past the release (edge at main's tip, or main past the tag before a box's first stable
+  update) is told before it moves back: how many commits, from which version to which release,
+  that its branch is kept, and the way back (`--edge`); then the update goes on as always.
+- **The cockpit and the docs follow.** A clone on the `stable` branch is one get.sh updates: it
+  is no longer called a local clone the banner warns about, Settings names the channel beside
+  the version, and the README and docs/operations.md say the channel and its fallbacks. The
+  fallback that reads the remote's tags compares `vX.Y.Z` numbers only: the project tags
+  `vX.Y.Z` and nothing else, and the doc says so.
+- **The tests.** `tests/test_get_sh_channels.py` runs fifteen scenarios offline against a real
+  git fixture (a bare origin, a box a release behind, a curl shim): the migration from main, the
+  update from N-1 to N, `--edge` and back, the flags never reaching install.sh, the ls-remote
+  fallback, a channel file that says nothing known, a local commit refused then kept on a
+  backup branch, a modified file refused, no release found, a suffixed tag_name read whole,
+  offline, a shallow clone, and a move back said first. Each scenario added by this version
+  fails on the code before it: the suffixed tag was truncated and another release installed, an
+  offline run died with git's raw error (rc 128), the shallow refusal said nothing of
+  `--unshallow`, and a move back printed only "At: <hash>". The older get.sh suites run on the
+  edge channel, which is the old behavior, and the CI runs the new suite on every push.
+  Proven on the reference box (2026-11-20): the real GitHub API's latest release is read whole
+  (`v1.54.0`); with the box's own clone pointed at a local origin carrying the tags v1.54.0 and
+  v1.55.0, and a curl shim for the API call, this get.sh moved the box from main to the stable
+  branch at v1.55.0 as the one command does (12 MB received, the Hugging Face cache unchanged, the
+  27B not restarted, the cockpit saying 1.55.0 and the stable channel), then followed `--edge` to
+  main and `--stable` back to the tag, the page saying each channel; the box was then put back on
+  main with its units and configs as before and no banner on the cockpit's five views. Not proven
+  on the box: the cockpit's Update button, and the real API answering a release past v1.54.0,
+  which only this release's own publication can show.
+
+## v1.54.0 (2026-11-20): the cockpit gets a Transcription tab, a sign out and a Traffic view that says what the proxy never saw, the 27B lane gains DaisyRose 27B as a sixth target, opencode moves to 1.19.6, and a local CI run measures what the runner's does
+
+The cockpit gets a **Transcription** view (in the Create group, after Video) that drives the
+NVIDIA Nemotron Transcribe lane from a browser, the way the Image and Video views drive theirs.
+
+- **The relay, server-side.** `POST /api/transcribe` takes the audio file as a base64 data URL with
+  the file name and the language, and relays it to the lane's `/v1/audio/transcriptions` on its own
+  port (30036, read from its unit) with the box's key read from `~/.config/qwen38/api-key`: the key
+  never reaches the page and is asserted in neither the forwarded body nor any answer. Same
+  session cookie and same CSRF token as every mutating POST. The body is capped at 90 MB and the
+  decoded audio at 64 MB, both checked before anything is read (about 33 minutes at the 16 kHz mono
+  the page records, and the cockpit process shares the box's unified memory with the lane), and one
+  transcription runs at a time under a lock taken before anything is decoded, so a second request is
+  refused at once and never holds the decoded audio in memory, as the lane serves one request at a
+  time (its unit passes no `-np`). `GET /api/transcribe` reports the lane for the view's card. The language is a
+  two or three letter code or empty to detect it, since the lane's server puts it in its prompt.
+  The data URL's MIME is checked against the list the lane reads (wav, mp3, flac, the same list the
+  page has) before anything is forwarded, so a CRLF in it cannot inject headers into the multipart
+  sent to the lane, and the file name is reduced to plain characters for the same reason. A 401 from
+  the lane (its key file changed while it runs) is answered as a 502 that says the key, not passed
+  through: the page reads any 401 as an expired session and would sign the user out. `GET
+  /api/transcribe` also reports the lock (`busy`), and the view sets its state from it (and from a
+  409), so while another transcription runs the Transcribe button is disabled and says someone
+  else's file is being transcribed, until the next poll says the lane is free.
+- **What the lane accepts and answers, read out of its server at its pinned revision (llama.cpp
+  b12316, commit 5d4c8eeb24db), not assumed.** It reads **wav, mp3 and flac** (`tools/mtmd/mtmd-helper.cpp`
+  sniffs RIFF/WAVE, ID3 or a MPEG sync word, fLaC, and decodes with miniaudio); anything else is
+  refused by the lane, so the page refuses it first with the ffmpeg line that converts it, and no
+  conversion was added server-side. Its answer is `{"type": "transcript.text.done", "text": ...,
+  "usage": ...}` (`server-task.cpp to_json_oaicompat_asr`): no segments, no timestamps, no detected
+  language, and any `response_format` but `json` is refused (`server-chat.cpp`), so the view offers
+  a `.txt` download and **no `.srt`**.
+- **The view.** Drop or pick an audio file, or record from the microphone: the record button is
+  disabled with the reason on a plain-HTTP page, because `getUserMedia` exists only in a secure
+  context (HTTPS or localhost), and the recording is decoded and encoded as WAV (16 kHz mono
+  PCM16) in the browser, since MediaRecorder gives webm or ogg, which the lane refuses. The
+  language is detected by default or chosen in a short list (French, English, and the other
+  languages NVIDIA's model card puts at its "Leading" level). The transcript shows in a live
+  region (`role="status"`, `aria-live="polite"`, since a transcription can take minutes), with the
+  same Copy button as the other fields, a `.txt` download, and the same call as a curl with the key
+  read on the box, never printed. Each recording's decode `AudioContext` is closed once the decode
+  is done (Chrome caps the open ones), on success as on failure. The lane loads on demand like the others: the card in the view says
+  whether it serves and offers the same Load journey as the Lanes view when it does not, and the
+  lane's bay in Now opens the tab once it serves.
+- **Tests.** The relay's guards over HTTP in `dashboard/tests/test_cockpit_http.py` (auth, CSRF,
+  the caps before any read, the key in the header only, the refusals, the lock, the status route),
+  red before and green after; the page in `dashboard/tests/test_page_behaviour.py` (the tab in the
+  rail, the section and the router together, the lane card and its Load, the file sent and the
+  transcript shown with copy and `.txt`, the format and cap refusals, the microphone disabled
+  outside a secure context, the WAV encoding, the whole record flow), red before and green after.
+  `docs/cockpit.md` and `docs/transcribe-lane.md` document the view, the formats, the answer and the
+  cap.
+- **Proven on the reference box (2026-11-20).** With the lane loaded by the cockpit's Load and the
+  requests sent as the page sends them: the repo's test WAV transcribed in 0.84 s (200, its
+  63-character French sentence) and a 108-second recording in 8.06 s; an `audio/mp4` file and a MIME
+  type carrying an injected header refused (400, with the conversion to make); a second transcription
+  during a running one refused (409) while the status route says busy; then the 27B back on `stock`.
+
+**The cockpit signs out, and its Now view reads at a glance (pull request #73, by x42en).** The login lasted as
+long as its cookie and the page had no way to end it: a red Sign out button now sits at the right of the head
+(`dashboard/static/index.html`), asks `POST /api/logout` with the session and its CSRF token, and the server
+expires the cockpit cookie with `Max-Age=0` (`dashboard/cockpit.py`, behind the same session and CSRF checks as
+every mutating POST) and records the logout in the audit log; the page returns to `/`, the login page once the
+cookie is gone. The login and the logout share one `session_cookie()`, so a change to the cookie's name or path
+cannot leave a sign-out deleting a cookie the login no longer sets. A sign-out the server refuses or that is
+interrupted says "Could not sign out" and stays for a retry (`dashboard/static/js/base.js`), and the button is
+disabled while a lane Load runs, as every action button is (`data-act="logout"` through the same busy rule). The
+signed token stays stateless: a copy taken before the logout remains bounded by its own 12 h age, as it always
+was. The machine's six vitals now open the Now view, each card with a glyph at its right (CPU bars, a bolt for
+GPU power against a 100 W visual scale, a thermometer for GPU temperature, a disk for free space, a memory stick
+for swap, an alert triangle for driver refusals, `dashboard/static/js/now.js`): each fill owns the vertical span
+of its own shape, the word, the glyph and the card change at the same degrees (75 and 85 °C), and a collector that
+did not answer leaves an empty grey outline, never a healthy looking glyph. Every copyable command and address in
+Decide, Image, Video, Logs, Settings, the update banner and Connect a client now carries a copy icon inside its
+field or fact row (a copy mark at rest, a green check for 1.6 s after a successful copy, then the mark again,
+`dashboard/static/js/base.js`): the icon keeps the field's label for assistive technology, the clipboard fallback
+for plain HTTP is unchanged, and the icons are 44 px under a finger (`dashboard/static/css/cockpit.css`). The lane
+callouts in Decide, Agent, Image and Video keep one rule of distance below themselves. The pull request's eight
+glyphs were the paths of an icon set, and a public repository does not take another's code: they are drawn again
+here in our own lines, the same shapes, and the classes the page and its tests read stay. x42en's seven commits
+keep their author. Proven on the reference box (2026-11-20) with a browser-like cookie jar: a sign out without
+its CSRF token is refused (403) and leaves the session open; with it, the answer expires the `cockpit` cookie
+(`Max-Age=0`), the next `/api/state` is refused (401), and the audit log records the logout. Thanks to x42en.
+
+**DaisyRose 27B, a sixth target of the 27B lane (`daisyrose`).** RadixArk's reinforcement-learning-only fine-tune
+of Qwen3.8 27B (Apache-2.0, no SFT and no distillation), in RadixArk's own NVFP4 of the 27B
+(`RadixArk/DaisyRose-27B-NVFP4`, pinned at revision `c4d85c5`): MIXED_PRECISION, 401 layers (208 FP8 and 193 NVFP4),
+identical layer to layer to `RadixArk/Qwen3.8-27B-NVFP4`, same architecture, tokenizer files and chat template byte
+for byte, 21.95 GB, and its config loads with the lane image's transformers 5.19.0. It serves on the 27B lane's
+image and unit exactly as `stock` does, with the DFlash2 draft; its checkpoint declares no KV cache (like
+`arete`'s), so `./switch-model.sh daisyrose` and `MODEL_CHOICE=daisyrose ./install.sh` write the fp8 declaration
+into its cached config with `patch-kv.py`, after the YaRN step, not as a `--kv-cache-dtype` flag. A 64 GB box
+takes it (21.95 GB and the same KV cache as stock, `boxmem.py`). opencode names it "DaisyRose-27B NVFP4 + DFlash2"
+(`oc-point-default.py`), its limits are the 27B's (`oc-limits.sh`), and the cockpit offers it as a sixth version of
+the lane with its recipe, pin and switch; `stock` stays the default, and the first switch downloads about 22 GB.
+Measured on the reference box (2026-11-19 and 2026-11-20, under the night's 2,000 MHz GPU clock cap): the
+cockpit's Load switches to it and back to stock without a download when the checkpoint is cached (8 MB received);
+it serves at revision `c4d85c5` with the DFlash2 draft and the FP8 KV cache its config declares; the 8 real
+clients (Claude Code, opencode 1.19.6, Hermes, pi, the OpenAI and Anthropic SDKs, fetch under Node and Bun,
+LiteLLM) all answer through the proxy; an agent-like conversation over a 40,000-token prompt is served 100 % from
+the prefix cache from its second turn on (first token in 0.2 s, against 26.9 s for the first turn); and the
+decode median over the three 512-token requests of the draft study is 55.5 tokens/s against 60.6 for stock
+under the same cap (code 70.6 against 60.6, a French essay 21.4 against 21.3, a math problem 55.5 against
+64.2). Its quality is not measured on the box yet: RadixArk publishes, at xhigh reasoning and temperature 1.0,
+Terminal-Bench 2.1 at 75.5 against 73.0 for Qwen3.8-27B (also Terminal-Bench 4.1 at 12.0 against 5.6, SWE Bench Pro
+v2 at 94.7 against 91.3, GPQA Diamond at 90.7 against 89.2; several of the Qwen3.8-27B scores come from model cards
+or an article, not a paired run). `docs/models/qwen38-27b.md` and the README carry the same facts, and the base
+image list of `uninstall.sh` that the same change had dropped is back.
+
+**opencode 1.19.6.** The Agent lane's pin moves from 1.19.5 to 1.19.6 (`OPENCODE_VERSION` in `install.sh`): the
+sha256 is GitHub's own digest of the release asset `opencode-linux-arm64.tar.gz`, the CI bench carries the x64
+asset's digest of the same release (`dashboard/tests/agent-bench.mjs`), and a version given without its checksum
+is refused. Checked against 1.19.5 on 2026-11-18: 1.19.6 compacts and retries on a provider's "request body too
+large" too and bounds the images a session sends inline, the 21 overflow phrases the proxy answers with are all
+present, and `agent-bench.mjs` passes 34 of 34 on 1.19.6. `OPENCODE_PIN=0` keeps whatever opencode the box already
+runs.
+Measured on the reference box (2026-11-20): with 1.19.6 the 8 clients answer on the 27B, `stock` and `daisyrose`,
+and its requests keep the three role shapes of `tests/fixtures/client-shapes.json` (captured through the roles
+relay; the file does not change).
+
+**LFM3 x opencode is an unsure case, now measured (a limit this version ships with, as LFM2.5's).** The targeted
+matrix of this version (2026-11-20: `daisyrose` and `lfm3`, 8 clients each) saw opencode's file-reading task fail
+5 times in 5 on LFM3 1.7B: the model asks to read the test file at an invented absolute path (`/hello.txt`, or a
+parent of the working directory), and opencode refuses a read outside its working directory
+(`external_directory`). It is the model, not opencode 1.19.6: run alternately with 1.19.5 on the same lane, the
+same task succeeded 7 times in 8 with 1.19.6 and once in 8 with 1.19.5, and over every run of the night 1.19.6
+succeeded 19 times in 31. A working directory inside a git repository (opencode then names it as the workspace
+root, where it says `/` outside one) and a prompt without the 87 skills installed on the reference box (their
+block is 50,847 characters of the 92,738 of the system prompt) did not make it sure either: 5 and 4 times in 6,
+against 3 in 6.
+The v1.53.0 matrix's OK for this case was a single try. The 7 other clients answer on LFM3, and
+`docs/lfm3-lane.md` says the limit.
+
+- Cockpit, UX review of v1.53.0 (2026-11-19): the Now view's memory legend says "GPU allocations" when no lane serves, instead of naming an empty "lane" segment.
+- Cockpit, UX review of v1.53.0: "Copy a test" in Connect a client is offered only when a text lane serves a known model; with none, no curl with a placeholder model is copied.
+- Cockpit, UX review of v1.53.0: the Image view's refusal of a too large MiniMax-H3-Image call says one unit (86.0 GiB, the 92.3 GB the study measured) instead of mixing Go and GiB in one sentence.
+- Cockpit, UX review of v1.53.0: the Library Recipes panel says its perimeter (the built-in recipes are the 27B and flash lanes'), so an empty list no longer reads as a defect of the box.
+- Cockpit, UX review of v1.53.0: the Machine view's GPU processes table carries the stack class and its cells their column names, so on a phone it becomes cards like the page's other tables. (The Traffic view's tables are another task's.)
+- Cockpit, UX review of v1.53.0: Settings' "Fit the limits to this engine" is disabled with its reason before the click on the lanes whose opencode limits are their own, as the actions menu already did.
+- Cockpit, UX review of v1.53.0: an update that waits for a lane's Load is an orange banner naming the lane, not only the Lanes tab's badge; a stale wait (dropped, not applied) gets none.
+- Cockpit, UX review of v1.53.0: the Logs source list disables the containers and journals of lanes this box does not have, with the reason as the title, instead of offering them to fail on read.
+- Cockpit, UX review of v1.53.0: Settings' opencode panel shows the default model's own limits as a first row when they are not the 27B's or flash's, instead of naming only those two lanes whatever serves.
+- Cockpit, UX review of v1.53.0: while the NVIDIA Nemotron Transcribe lane serves, the Now view's capsule and Activity panel say speech to text on its own port (read from its unit by the api collector) instead of "nothing running" and "KV pool held: waiting for the engine".
+- Cockpit, UX review of v1.53.0: while the transcribe lane serves, Connect a client offers its own address, its two routes, a line saying the proxy on :30001 does not relay it (503 with no text engine), and a copyable transcribe test that reads the box's key from its file, as docs/transcribe-lane.md's does.
+
+**The two latent defects of the v1.53.1 review (2026-11-19, GLM 5.3), fixed with tests.** `patch_waiting_checkpoint` treated every unit other than the 27B's as the flash lane; the `apply_pending` API accepts only `PENDING_UNITS`, so a unit outside them is nothing to patch and the guard now returns before any bash runs (`dashboard/cockpit.py`). And the transcribe, lfm25 and lfm3 switches had no else branch like Kolibri's and Nemotron's: when the unit the switch renders equals the one in place (a pin moved back between two versions before the Load), a wait for the lane was not cleared and its card kept saying an update waited for its Load until the next `./install.sh`; each of the three now clears the wait in that case (`switch-model.sh`). Each fix's new test fails on the code before (`dashboard/tests/test_cockpit_apply_pending.py`, `tests/test_switch_unchanged_unit.py`).
+
+**The Traffic view says what the proxy never saw.** The Requests table and its badge read the keepalive proxy's
+journal alone, while the Running/Waiting counters come from the engine itself, so a client that talks to the engine on
+:30000 directly (a `vllm bench serve`) raised the counters while the table kept saying no request had gone through
+the proxy and the badge stayed dark. Now, when the engine counts requests in flight that the proxy did not relay,
+the empty table says "N requests are running on the engine, sent to :30000 directly, not through the proxy: their
+details are not in this table", the badge follows the engine's count and its tooltip names the source (engine on
+:30000, proxy on :30001), and with rows present a note under the Requests header says how many went direct. An engine
+that has not answered counts nothing. The NVIDIA Nemotron Transcribe lane's in-flight requests are now read on its
+own port while it serves (llama.cpp's `/metrics`, `requests_processing` and `requests_deferred`, with the box's key
+in the header, read by the cockpit server and never sent to the browser; the payload carries the counts and the port
+only) and shown beside the table with their port, counted in the badge. **The "sent directly" note now waits for the journal's own pace.** The engine is read every second and the proxy's journal every 5 s, so a request relayed by the proxy is counted by the engine up to 5 s before its line reaches the Requests table, and the gap between the two counts was read as "sent to :30000 directly" in the meantime: the note blinked on every new request. It is now said only when the gap outlived a journal read (a read of the proxy's journal landed while the gap was already there and did not absorb it), across several engine reads, and with the journal source fresh, so it is never wrong; the badge still counts every request in flight meanwhile. **The cockpit's own canary is taken out of that count.** The generation probe the cockpit sends to :30000 every 90 s is a real request the engine counts like a client's, and the Traffic view could name the cockpit itself as "sent directly" while it ran; the fast collector now says when a canary is in flight (`canary_inflight` in the `engine_fast` payload) and the page subtracts it from the engine's count, so neither the note nor the badge counts the box's own probe. **The Transcribe lane's collector runs in a thread of its own.** Its `/metrics` read can wait its whole 4 s timeout on a lane slow to answer, and it shared the metrics collector's thread, so a slow lane could delay the metrics windows' reads by as much; it now has its own tier like the pair's collector. Proven on the reference box (2026-11-20): a request sent straight to :30000 while the page's payload was
+read was counted by the engine's reading and not by the proxy's journal, and the page said "sent directly" only
+after a journal read during the gap.
+
+**A local CI run measures what the runner's does (C20).** `./ci-local.sh` now runs every step with a runner's
+environment: the developer's `HF_HOME`, `HF_HUB_CACHE`, `HF_CACHE`, `HF_TOKEN`, `HF_ENDPOINT`, `HF_HUB_OFFLINE`,
+`XDG_CACHE_HOME`, `GITHUB_TOKEN`, `COCKPIT_CONFIG_DIR`, `COCKPIT_SYSTEMD_DIR` and `QWEN38_MEMINFO` are dropped, and
+`HF_HOME`, `XDG_CACHE_HOME` and `COCKPIT_SYSTEMD_DIR` point at empty directories of the step's throwaway `HOME`,
+so a local coverage run is the runner's (decision 1485). The cockpit reads every unit path it needs from one
+directory, `COCKPIT_SYSTEMD_DIR` (default `/etc/systemd/system`, `dashboard/cockpit.py`), and the on-demand lanes'
+unit path falls back on it too; what the cockpit writes (the sudo install of a switched unit) stays on the real
+directory. The cockpit's registry suites now read no unit and no cache but their own witness directory, and the
+xet retry test gives each environment variable back the value it had, `HF_HOME` included
+(`tests/test_ci_local.py`, `tests/test_install_xet_retry.py`).
+
+## v1.53.1 (2026-11-19): what the blind reviews of v1.52.0 left, rare in normal use
+
+Written on v1.52.0 as v1.52.1, recalibrated on v1.53.0 and shipped as v1.53.1.
+
+**What the seventh pass of the reviews found (decision 1505, 2026-11-19), fixed with tests.** The Load's prepare
+fetched and patched the pin's revision, not the one the waiting unit names in its `--revision`: with the pin moved
+since the update waited (a newer checkout without a re-run of `./install.sh`), or a `MODEL_REV=` install, every
+Load fetched the pin's revision while the wait kept asking for its own and `apply_pending` refused it forever.
+`prepare-lane.sh` now reads `--revision` in the waiting unit or launcher and passes it to the fetch (`MODEL_REV=`,
+honored by `switch-model.sh --fetch` only, a switch still points the unit at the pin). The same pass found the
+patch of the shared config (YaRN, KV, chat template) running in the prepare, before `apply_pending`: when the wait
+serves the same snapshot as the unit in place with another window (an update whose image moved, `CONTEXT_MODE`
+changed at the same run), a restart of the serving lane before the pose left a 1M lane that no longer loads. The
+patch now runs in `apply_pending`, once the unit is in place (`patch_waiting_checkpoint`), and the prepare leaves
+the cached checkpoint as the fetch left it. Each new test fails on the code before.
+
+**The switches' waits.** The Nemotron switch posed the waiting unit whole and never rewrote it to the asked
+revision, so with the pins moved since the update was rendered the lane served the wait's revision while the
+output said the asked one was queued, the fetched checkpoint unused; the wait is posed whole first (its image
+line), then rewritten like any unit in place, and is cleared only once the posed unit is in place AND rewritten to
+the asked revision (the fields read back from the posed unit are revalidated as the ones of the unit in place were,
+so a malformed waiting unit dies with the wait kept, and the kept wait's `.base` is rewritten to the posed unit, the
+one in place, so the retry does not read it as changed since it was rendered and drop it), and a wait that still
+lacks stays waiting, its `.base` naming the unit in place after that rewrite, and is not cleared by
+that rewrite. And a switch to the other target of a lane whose wait serves the asked one but still lacks
+something (Kolibri's `KOL_STAYS`, the image lane's `IMG_STAYS`) rewrote nothing while printing "Switch queued" for
+a target the unit in place did not serve; the unit in place is now rewritten to the asked target or checkpoint,
+whose checkpoint the switch just fetched, and the wait is kept, with its `.base` rewritten to the unit in place
+now (before, the next Load read that `.base` as changed since the wait was rendered and dropped it), cleared
+only when it was posed. Each new test fails on the code before.
+
+**The "to check" of the sixth review, each verified in the code.** Three held and were fixed with tests: a vLLM boot
+lane whose new unit mounts a file not written yet posed its wait whatever the unit in place read, where `unit_put`
+puts the new unit in place when the lane cannot serve as it is (the branch now asks `unit_put_waits`, the one decision
+`unit_put` makes); the image lane wrote no `sglang-source` note (the video and MiniMax-H3-Image lanes do), so a moved
+SGLang source pin was never said for it and the new unit would have run on the old source at its next boot (the
+checkout notes the pin now, and both removal paths, `install-image.sh --uninstall` and `uninstall.sh`, remove the
+note: the release CI of v1.53.1 found `uninstall.sh` leaving it, so the lane's own folder was kept and said to hold
+files the image lane did not put there); and `side_runtime_waits` compared the installer's default wheel/pin instead
+of the value this run reads with its environment, so an install made with `SGLANG_DIFFUSION_WHEEL=` was said to have
+moved at every update (it evals the installer's line now). Two did not hold: the video and MiniMax-H3-Image switches
+read `refs/main`, which their installers pin at the render (`--refs-main pin`), and the image-h3 unit names its
+snapshot by path, so the fetch reads the waiting unit's own revision; and the flash launcher's token map, rendered
+when the file exists at the render, is rebuilt by the Load's prepare (`flash_token_map`) when the waiting launcher
+names it, so a map deleted between the update and the Load is built again before the pose.
+
+**The unit in place is kept beside the pose.** `apply_pending`'s sudo install overwrote the unit that served and
+nothing kept it, so a new unit that crashed at start left the lane down until a `./install.sh`. The unit (or the
+flash launcher) in place is copied to `~/.config/qwen38/<unit>.prev` (or `launch-flash.sh.prev`) before the pose.
+The new tests fail on the code before.
+
+**A failed patch at the pose leaves a true state.** When `patch_waiting_checkpoint` fails once the unit (or the
+flash launcher) is in place, the wait is now kept, with its `.base` naming what is in place now, so the lane's
+next Load retries the patch instead of reading the wait as changed since it was rendered and dropping it; the
+27B's `daemon-reload` runs whatever the patch does, so systemd never holds the previous unit in memory while the
+disk carries the new, unpatched one; and the job's message names the `<unit>.prev` (or `launch-flash.sh.prev`) kept
+beside the pose, instead of saying the lane serves what it loaded. A retry reposes the same file and does not
+overwrite the `.prev` with it. Each new test fails on the code before.
+
+**Review leftovers cleaned (blind review of v1.53.1, then named v1.52.1, 2026-11-19, GLM 5.3).** A debug leftover in
+`tests/test_update_waits_for_load.py` wrote a debug file in `/tmp` on every run, outside the test's own tmpdir;
+removed, with a test that fails if any test of `tests/` writes one there again. The comment above
+`patch_served_checkpoint` (lanes.sh, switch-model.sh) still said a Load's prepare calls it, which v1.53.1 removes; it
+now names `apply_pending`, the caller since, once the waiting unit is in place. And
+`tests/test_nemotron_pins_one_place.py` cut the switch's block at the first `NEM_REWRITTEN=1`, which the pose branch
+ends with since ea39cb40, so the extracted block was the pose, not the rewrite, and the module was red (three
+failures, nothing rewritten): the extraction now runs to the end of the Nemotron block, and the module is green, on
+the code of before the pose as well (the code was true, the marker was not).
+
+**A TLS refusal that does not happen no longer leaks a process.** `tests/test_proxy_tls.py`'s
+`test_unusable_cert_refuses_to_start` waited `proc.wait(timeout=10)` and, when the proxy did not refuse,
+let `TimeoutExpired` escape with the proxy (port 0) still running: 37 orphans of exactly this test were
+found on the box on 2026-11-19. The test now kills that process by its own pid on `TimeoutExpired` and
+fails with a clear message. Proven by mutation (a proxy that does not refuse the certificate: before, a
+process outlives the test; after, none).
+
+## v1.53.0 (2026-11-19): three new lanes on demand: Nemotron Transcribe, speech to text on the GPU, and Liquid AI's LFM2.5 24B-A2B (SGLang) and LFM3 1.7B (vLLM) as text lanes
+
+**The NVIDIA Nemotron Transcribe lane (`transcribe`): speech to text on the GPU, on a port of its own.** NVIDIA's
+`Nemotron-3.5-Transcribe-30B-A4B` in mradermacher's GGUF Q8_0 (35 GB of weights, 35,004,647,040 bytes) with its F16
+projector (1.4 GB, 1,468,544,320 bytes), served by llama.cpp's own server on port 30036 (beside the speech lane's
+30024), answering `/v1/audio/transcriptions` and the `/v1/realtime` websocket, with no chat route: the proxy on
+:30001 does not relay it, and programs on the box ask it on its port with the box's key. The engine is the Unsloth
+GGUF lane's image, pinned by digest (llama.cpp b12316, `ghcr.io/ggml-org/llama.cpp@sha256:a5600a59...`), so one
+image serves the two llama.cpp lanes; the flags are the measured run's: `--reasoning off` and a window of 65,536
+tokens. The two files are 36.47 GB, rounded up to the 37 GB its fetch asks, and the lane asks for 45 GB of disk (8 of
+room beside them); its image is about 4.5 GB, 2.7 to download, already there on a box that loaded the Unsloth GGUF
+lane. A plain `./install.sh` puts its unit in and its first Load builds it, as the image and video lanes are;
+`./install.sh --with-transcribe` installs it whole now and proves it (a spoken French sentence this repository
+carries, `tests/fixtures/transcribe-smoke.wav`, and a check that the box's key is in none of its journal lines),
+and `--no-transcribe` leaves it out of the run that passes it. `./switch-model.sh transcribe` fetches its files and
+stages its unit, and makes it the one unit enabled at boot; switching back to a text target gives the boot back.
+A 64 GB DGX Spark refuses it before anything is fetched: 37 GB of weights do not hold there. Its 35 GB do not hold
+beside the 27B either (the box found 22 GiB free beside it), so its unit says so to systemd with `Conflicts=` like
+every engine lane's: it comes up when no other engine serves, the CPU speech lane the only one it leaves beside it,
+under the same 110g memory cap as every engine lane. Measured on the reference box on 2026-11-14 (the trial
+`essai-20261114-1436` in `~/qa-tools/etudes/nouvelles-lanes/`: the model loaded once on the pinned image b12316,
+the 27B stopped, the GPU clock capped at 2,000 MHz, a pause under 70 °C before each step): ready in 15 s with 81
+GiB available (76 at the lowest), French WER 2.76 % over the 20-excerpt set (291 s of audio, real time factor 0.096,
+1.40 s an excerpt on average), English WER 0.40 % over 10 excerpts (92 s, real time factor 0.099), and four requests
+in parallel serving 8 excerpts, 124 s of audio, in 6.0 s (20.5 x real time). Against the speech lane's own set,
+measured on the same excerpts: French WER 5.6 % for its best Qwen3-ASR 1.7B and 9.7 % for its default, so half the
+word error rate of the box's best CPU recognizer, about ten times faster than real time. Its pins are sha256 and
+size read from the cache's own blobs on 2026-11-15 (`mradermacher/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF` at
+`76a736c119c734a6526a37bcd6fd2c4d3b252b03`), and `check-pins.sh` asks the Hub's LFS pointers every day.
+
+**The Liquid AI LFM2.5 24B-A2B lane (`lfm25`): Liquid AI's hybrid mixture of experts and its draft on SGLang, in the
+27B lane's image.** `LiquidAI/LFM2.5-24B-A2B-FP8` at `f54bf395...` with Liquid AI's own DSpark draft
+`LiquidAI/LFM2.5-24B-A2B-DSpark` at `e052e5b1...`, served on the text lanes' port 30000 behind the proxy and its key
+as model `lfm2.5-24b-a2b`. The model is 24B parameters with about 2B active per token, 40 layers (30 short
+convolutions, 10 attention), 64 experts of which 4 per token, a vocabulary of 128,000 tokens and a native window of
+131,072 tokens; the FP8 checkpoint quantizes linear weights by blocks of 128 x 128, and the draft is 327.7M
+parameters (BF16, five attention layers) proposing blocks of 9 tokens. The 27B lane's own image (SGLang v0.5.22, the
+same digest, 33.7 GB unpacked) serves it, so a box that serves the 27B pulls nothing more for the lane: its two
+checkpoints are 25.4 GB, 26 GB of disk beside the 27B lane and 74 without its image. The unit runs the trial's
+command with the lane's parsers added: `--context-length 131072 --mem-fraction-static 0.7 --max-running-requests 48`,
+DSpark with `--speculative-dspark-block-size 9 --speculative-num-draft-tokens 10`, `--reasoning-parser deepseek-r1`
+(the template opens a thought itself at every generation prompt and reads no switch, so the model always reasons)
+and `--tool-call-parser lfm2`, the key by `--config` as on the 27B lane. A plain `./install.sh` puts its unit in
+and its first Load prepares it; `--with-lfm25` installs it whole now and proves it with a reply and a tool call;
+`--no-lfm25` leaves it out (a 64 GB box leaves it out too: its trial left 24 GiB available at its lowest on a 128 GB
+box, and none was made on a 64 GB one). `./switch-model.sh lfm25` fetches the checkpoint and the draft, stages the
+unit and points opencode at it. Measured on the reference box on 2026-11-14 (one trial, no parser, the GPU clock
+capped at 2,000 MHz, the 27B stopped, at the lane's context length and memory share): ready in 286 s, a KV cache of
+1,667,049 tokens (BF16, the window 12.7 times), MemAvailable 28 GiB once ready and 24 GiB at its lowest, GSM8K 0.912
+on 250 questions with 8 at once where the 27B lane scores 99.2 % on the same questions, a first answer 17 x 23 = 391
+right, generation 362 tokens/s in all at the median under 8 requests (443 at the most, 183 readings), the draft
+accepting 5.28 tokens at the median. Through the proxy, opencode gets an `lfm25` provider (no variant, 74,000 tokens
+of context and 32,000 of output at its window), pi offers `high` alone and sends no effort field, omp gets `high`;
+System One is not served on it (proxy v6.60, 400): its template opens a thought at every answer, so the one token
+System One reads would be the thought's. The checkpoint and the draft are under the LFM Open License v1.0, which
+does not license commercial use by a legal entity with an annual revenue of 10 million US dollars or more.
+
+**The Liquid AI LFM3 lane (`lfm3`): LFM3 1.7B in NVFP4 on vLLM's own nightly.** `LiquidAI/LFM3-1.7B-NVFP4` at
+`cfe4b5ea...` (one file of 1,829,744,600 bytes, about 1.83 GB), served on the text lanes' port 30000 behind the
+proxy and its key as model `lfm3-1.7b`, at the model's whole window of 262,144 tokens. The engine is vLLM's own
+nightly image of commit 60bd6dd (`vllm/vllm-openai`, vLLM 0.34.0rc1.dev571+g60bd6dd2e, CUDA 13.2.1, arm64, pinned
+by digest, pulled as published, nothing built on the box): LFM3 came to vLLM on 2026-11-06 (vllm#65826) and no
+release carries it yet, and SGLang's support came on 2026-11-16 (sgl-project/sglang#46858), in no release yet
+either. The image is 28 GB on disk, 11.5 GB to download, and the lane asks for 41 GB (2 for the checkpoint, 39 for
+the image while it is pulled). The checkpoint is ModelOpt NVFP4 (feed-forward weights and activations in blocks of
+16 values), the rest left in BF16; it started on the box's driver (580.178.04, CUDA 13.0) and FlashInfer tuned its
+NVFP4 GEMM at the first boot. The unit passes `--gpu-memory-utilization 0.75` (`LFM3_GMU`), `--max-model-len 262144`,
+the `qwen3` reasoning parser and the `qwen3_coder` tool-call parser, the key by `--config` (redacted in vLLM's own
+log line), the vLLM lanes' middleware on every route but `/health` and `/metrics`, and turns vLLM's usage statistics
+off (`VLLM_NO_USAGE_STATS=1`, `DO_NOT_TRACK=1`). The share matters: with none set, this nightly grows its KV cache
+into every byte left free after its warmup, and the reference box kept 1,087 MiB available at its lowest (the cache
+had grown to 5,239,455 tokens, 100.85 GiB, twenty times the window); 0.75 of the 121.63 GiB the engine sees is about
+91 GiB. A plain `./install.sh` on a 128 GB box puts its unit in and its first Load pulls the image and fetches the
+checkpoint; `--with-lfm3` does it whole now and proves it with a reply and a tool call; `--no-lfm3` leaves it out;
+a 64 GB box leaves it out (no share was measured there). Measured on the reference box on 2026-11-16, in the "base"
+campaign, with no memory share set, the GPU clock capped at 2,000 MHz and every other lane stopped: first boot to
+`/health` in 160 s (127.5 s of engine init, 11.1 s of compile, FlashInfer's NVFP4 tuning 29 s of it), KV cache
+5,239,455 tokens, MemAvailable 1,087 MiB at its lowest, GSM8K 0.896 on 250 questions (the same model in a Q8_0 GGUF
+on llama.cpp scored 0.844 on the same questions, at 103.6 tokens/s on one stream). Speeds with `vllm bench serve`
+(1,024 tokens in, 512 out): 87.0 and 87.6 tokens/s in all alone (87.7 and 87.8 per stream, first token in 0.07 and
+0.02 s), then 721.4 at 8 requests at once, 2,162.9 at 32, 3,140.3 at 64, 3,911.8 at 128, 3,832.8 at 256 (the total
+stops growing past 128); per stream 93.4 at 8 down to 17.9 at 256; one long prompt alone: 32,768 tokens computed in
+1.68 s to the first token, 131,072 in 10.24 s, 250,000 in 22.86 s. An agent's conversation (`prefix_probe.py`): the
+first turn of 34,941 tokens found nothing in the prefix cache (first token after 1.73 s), and each of the five turns
+after it found 99 to 100 % of its 35,083 to 35,643 tokens there, first token after 0.11 to 0.14 s. Through the proxy,
+opencode gets an `lfm3` provider with two variants, `high` and `none` (205,000 tokens of context and 32,000 of
+output, the flash lane's pair at the same window), and loading the lane makes it opencode's default; pi offers `off`
+and `high`, omp `high` and `minimal`; a `reasoning_effort` is turned into the template's `enable_thinking` switch
+(proxy v6.61, `none` and `minimal` off, every other level on); System One is not served on any vLLM lane (vLLM caps
+`top_logprobs`), the proxy says so (400). vLLM warns at start that this checkpoint's template requires system-first
+ordering on `/v1/messages`, so Claude Code's per-turn reminders would miss the prefix cache; that warning is not a
+measurement yet. The checkpoint is under the LFM Open License v1.0, same Threshold of 10 million US dollars of
+annual revenue.
+
+**The LFM2.5 and LFM3 fetches pin refs/main at the revision they download.** An engine that reads a checkpoint offline
+by its name resolves it through the cache's `refs/main`, which a download by commit never writes, and SGLang's
+speculative hook reads the LFM2.5 draft's config by its name. So `vlane_fetch` takes a third argument, `pin` or
+`fill`, passed to `ckpt-fetch.py` as `--refs-main`, and both lanes' fetches and the Load of `switch-model.sh` pass
+`pin`, which points `refs/main` at the revision they download. Found by the proof campaign: the LFM2.5 lane did not
+start on a cache downloaded by commit. No read by name is known of the LFM3 lane (its vLLM reads the tokenizer at the
+model's revision): its fetch pins all the same, so that its name and its revision find the same commit.
+
+**Proxy v6.59 to v6.61.** v6.59: a text client is told the box is transcribing speech while the transcribe lane
+serves (`qwen38-transcribe.service`), and the way back, instead of "It is stopped, restarting or still loading
+(about 9 minutes)"; nothing reaches that lane through the proxy, it answers its own audio routes on its own port.
+v6.60: `lfm2.5-24b-a2b` is a lane of the pair's routes, and POST `/v1/systemone` is refused while it serves (400,
+the lanes it serves on named). v6.61: `lfm3-1.7b` is a lane of the pair's routes, and a request's `reasoning_effort`
+is translated into the LFM3 template's `enable_thinking` as Ornith's is: `none` and `minimal` turn the reasoning off,
+every other level keeps it; System One stays refused there, as on every vLLM lane.
+
+**The cockpit follows the three lanes.** The Lanes view carries their cards with Load, and the Now view carries them
+too: NVIDIA Nemotron Transcribe, Liquid AI LFM2.5 24B-A2B and Liquid AI LFM3 (with Liquid AI's mark and a hue of
+its own). The transcribe card reads its state from its own facts: its container, its `/health` on its own port 30036,
+its boot read in its log while it is not healthy, so the card says warming-up during its 35 GB load. The LFM2.5 lane
+is read as an SGLang text lane (the canary, the pool guard, the autoheal, its boot default 286 s measured), the LFM3
+lane as a vLLM lane of the table (its own boot markers, default 160 s measured, its refusals in its own name, System
+One said unavailable as on every vLLM lane). The Library counts the transcribe lane's two pinned files and the two
+Liquid AI lanes' checkpoints (the LFM2.5 lane's draft too). Their start, stop, restart, enable, disable and the
+install of their staged units are in the cockpit's sudoers.
+
+**An update of these lanes downloads nothing large, like every side lane since v1.52.0.** `install.sh` runs
+transcribe, lfm25 and lfm3 through `side_install` now: on an update, a new unit that reads what the box lacks (an
+image by its digest, a checkpoint at its revision, a draft) waits in `~/.config/qwen38/pending/` beside the unit in
+place, the lane keeps serving the release it served (at its next boot too), and its card says "An update waits for
+its Load, which downloads ..." with an orange badge; its Load downloads what is missing, puts the new unit in place
+and restarts the lane. Each switch to one of the three lanes clears its waiting unit once the unit is in place
+(10 switch puts now, 7 before), and the transcribe installer says when its unit waits. `--with-<lane>` and
+`--all-weights` still download now, as asked.
+
+**Docs.** The three lanes get their pages, `docs/transcribe-lane.md`, `docs/lfm25-lane.md` and `docs/lfm3-lane.md`
+(what each serves and why its engine, installing and removing, calling it with the box's key read from its file,
+memory, the trials with their conditions, the pins, what the cockpit shows, the limits, the licence), and their model
+pages `docs/models/nemotron-transcribe.md`, `docs/models/lfm25.md` and `docs/models/lfm3.md`, linked from the models
+index and the README's table of docs; the transcribe page says its trial ran at ten times real time (real time
+factor 0.096 French, 0.099 English), not near real time. The Unsloth GGUF model page's 1M memory range is the lane
+page's: 12.9 to 16.1 GiB left to the box, corrected from 14.3 to 16.1.
+
+**Five sudoers lines that named no unit are gone.** The transcribe lane's wiring had added `/usr/bin/systemctl
+start`, `stop`, `restart`, `enable` and `disable` with no unit beside them: sudoers matches a command's arguments
+exactly, so each allowed only a bare `systemctl <verb>`, which systemctl refuses. They did nothing, but they
+contradicted the file's exact-argv header and read as an open hole to a blind review. The cockpit always calls
+systemctl with a verb and a unit. `tests/test_sudoers_no_free_args.py` now holds every systemctl line to one unit, and
+is red on the five lines before this change; `visudo -c` passes.
+
+**What the reviews of the 19th of November found, fixed with tests.** The preflight's memory guard counts every
+llama.cpp lane's left-behind `llama-server`: the transcribe lane runs its own in its own container, and one left there
+by a stop that did not take the container was counted as another program's, so the next lane started on the memory
+it still held; it reads the llama.cpp lanes from the units' directory, and looks for nothing beside itself, as the side
+lanes run it from a view of the config folder that shows it alone. The transcribe installer fetches its GGUF files
+into the text lanes' cache, as the lanes beside it do (a box with `HF_CACHE` on another disk had its 36.5 GB
+downloaded onto the home disk). While the transcribe lane serves, the page and the server treat it as no text engine:
+Smoke, Flush and Abort are refused with the reason, and the Lanes view shows no text engine's panel; Logs opens its
+container, and its unit maps to it, so a container alive while its unit is inactive gets its orphan banner. A blind
+review by Mistral Vibe (GLM 5.3) then found four more: the transcribe installer's proof started a lane already serving
+with a `systemctl start` that does nothing, so it asked the engine of the release before (it restarts a lane that runs
+older files than the ones installed now, as every other lane's proof does), and it asked 127.0.0.1 where `TRANSCRIBE_BIND`
+may name another address (it asks the address the unit listens on); the cockpit had no guard for an LFM2.5 lane a box
+does not hold (one rule, read from `lane_registry.py`, now guards every lane installed on demand, so a lane added there
+is guarded the day it is added); and `check-pins.sh` did not tie the LFM2.5 lane's image to the 27B lane's, as its
+comment said (it refuses a divergent `LFM25_IMAGE` now). A box holding only Transcribe, LFM2.5 or LFM3 beside it arms
+an update's wait too, as the lanes of v1.52.0 do. Each fix is held by a test that fails on the code before it.
+
+**Tests.** `test_sudoers_no_free_args.py` fails on the five unit-less lines before their removal.
+`test_unit_pending.py` counts the switch puts of the three lanes and checks that every installer that runs `unit_put`
+itself handles the pending arm: transcribe did not. `test_update_waits_for_load`'s test that no side lane's installer
+is called but through `side_install` failed on the 6 direct calls before, and its test of the lanes beside armed the
+wait for the three lanes. `dashboard/tests/test_benches_close_side_lanes.py` asks every bench that closes one side
+lane's COCKPIT_ address to close them all (the benches written on v1.52 closed the image ones only, and COCKPIT_VIDEO
+and COCKPIT_TRANSCRIBE stayed open). The two SGLang-start tests (a health route that generates nothing, a rendezvous
+by file) failed on the lfm25 unit before it said them; the pi and omp levels on the two Liquid AI lanes are held by a
+test; the LFM3 template test skips, on a machine without the checkpoint cached, under the reason the CI lists. The
+lanes bring their own suites: `tests/test_lfm25_lane.py`, `tests/test_lfm3_lane.py`, `tests/test_transcribe_lane.py`,
+`dashboard/tests/test_transcribe_cockpit.py`, `test_lfm25_cockpit.py`, `test_lfm3_cockpit.py`, the cockpit's guard of
+every on-demand lane in `test_cockpit_collectors.py` (each of the registry's lanes, present and absent), and the
+proxy's `test_proxy_lfm25.py` and `test_proxy_lfm3.py`.
+
+**A known limit, said as it is: opencode on the LFM2.5 lane.** In the matrix below, one try of five succeeded: the
+model asks to read the test file at an invented absolute path in the home directory, outside opencode's working
+directory where the file is, and opencode refuses a read outside its working directory (`external_directory`). The
+seven other clients were OK on the lane, and opencode is OK on every other lane. The lane ships with the limit said in
+its page ([docs/lfm25-lane.md](docs/lfm25-lane.md)).
+
+**Proved on the reference box.** Before the push, the release installed from its branch, in the proof campaign of
+2026-11-19 (17:04 to 17:55, the GPU clock capped at 2,000 MHz during the measurements), and the three lanes loaded
+from the cockpit as the page does. Ready below is the first answer, read every 10 s: the lane's `/health` for
+Transcribe, a reply through the proxy for the two text lanes. Transcribe was ready 22 s after the start with 77 GiB
+available at its lowest, transcribed the repository's test WAV in 0.9 s and four in parallel in 1.4 s (every word
+right but "DGX", heard as "DJI"), and the box's key was in none of the 75 lines of its journal. LFM2.5 was ready in
+292 s with 22 GiB available at its lowest, served one stream at 102.2 tokens/s (first token in 0.17 s, 1,024 tokens
+in, 191 out of at most 512) and 8 at once 389.2 tokens/s in all (73.4 per stream, first token in 1.10 s), answered a
+tool call right, and served an agent's next turn 94 % from the prefix cache from its second turn (prompts of about
+35,000 tokens). Its key was in none of the 206 lines of its journal but the one `server_args` line SGLang writes at
+every startup. LFM3 was ready in 133 s with 20 GiB available at its lowest, served one stream at 90.7 tokens/s (first
+token in 0.02 s, 188 tokens out) and 8 at once 732.2 tokens/s in all (101.1 per stream, first token in 0.04 s),
+answered a tool call right, and served its next turn 99 % from the prefix cache on the second turn then 100 %. Its key
+was in none of the 231 lines of its journal. The matrix then loaded the seven lanes, ran the eight clients on each
+text lane and made an image on each image lane: every case OK but LFM2.5 x opencode, the limit above (1 of 5 tries).
+The box was back on its stock lane at the end.
+
+## v1.52.0 (2026-11-19): an update downloads nothing large
+
+**An update downloads nothing large (decisions 1404 and 1408 to 1410).** Until this release a run of `./install.sh`
+(the one-liner, or the cockpit's terminal command) updated a lane already on the box whole: a new image pin pulled up to
+35 GB, a new checkpoint revision fetched up to 136 GB, a new SGLang wheel for an image lane rebuilt its venv. Now an
+update writes the code, the units and the configs, and everything large waits for the lane's Load:
+- every installer puts a lane's unit through `lanes.sh`'s `unit_put`, which, on an update, leaves a lane that can serve
+  as it is when its new unit reads what the box lacks (`unit_needs`: an image by its digest or its local build's tag, a
+  checkpoint whole at its revision in the cache the unit mounts, the 27B's DFlash2 draft and the Nemotron lanes' vLLM
+  drafter, a model or a folder named by its path in a hub snapshot, as the MiniMax-H3-Image lane's text encoder; a
+  unit it cannot read is not taken for whole, and neither is one whose reads cannot be concluded on, docker not
+  answering or the cache unreadable, an "unknown" line, which keeps the unit in place as well):
+  the new unit waits in `~/.config/qwen38/pending/`, what it lacks beside it, and the unit in place serves the release
+  it served, at the lane's next boot too (a unit rewritten onto an image not pulled had docker pull it at boot, and onto
+  a checkpoint not fetched, the lane did not start);
+- the text lane, the lanes beside it (a lane begun on the box gets its units first, then the rest of its update only
+  when nothing waits), the flash lane's launch script, and an image lane's venv whose SGLang wheel or source moved;
+- the cockpit says it: the lane's card reads "An update waits for its Load, which downloads ...", and the Lanes view's
+  badge is orange. Its Load downloads what the waiting unit lacks, then puts the new unit in place and restarts the
+  lane: the 27B's by `apply_pending` (`prepare-lane.sh` prepares what the waiting unit reads, then the unit goes in
+  through the fixed staging path its exact sudoers line allows, and its switch fetches the target the Load asks for),
+  the flash lane's launch script the same way with no sudo, and a lane beside them by its own switch, which renders
+  its new unit (the image, video, MiniMax-H3-Image, Kolibri and Nemotron lanes: the one their update left waiting),
+  fetches what it reads and clears the wait. `apply_pending` puts a waiting unit in place only when the box has all it
+  reads, its checkpoint included. A waiting unit records the unit in place it was rendered against: a switch since
+  makes it stale, said
+  before the Load (the lane's card marks it and proposes no Load that would download then drop it), cleared by the
+  switch that made it so, and dropped rather than put over that switch;
+- a box that boots a side lane is covered too, a lane whose unit lacks what it
+  reads (a checkpoint deleted from Library) gets its units only, and the Kolibri and Nemotron units, which name their
+  model first on its line, and the image and video lanes, which name their cache in their environment, are read whole; a boot lane
+  whose new unit mounts a file not written yet keeps its unit, and its new unit waits with that file named; an image
+  lane's waiting unit says its runtime too;
+- `--with-<lane>` and `--all-weights` download now, as asked; a new box downloads its default lane (the 27B), so that it
+  serves at the end of its install.
+
+**What Mistral Vibe's blind review found, fixed with tests.** A blind review of this branch by Mistral Vibe (Large 4
+and GLM 5.3, without the fixes of the first review) found four defects that review had missed, each read in the code
+again before fixing: `unit_needs` reads the Nemotron lanes' vLLM drafter (`--speculative-config.model` and
+`.revision`), so a new drafter pin no longer goes in place unseen (the lane would have found it nowhere at its next
+start); a unit this user cannot read (root's 0600) is no longer taken for whole, its new unit goes in place as before;
+`side_runtime_waits` makes the runtime lines of a unit already waiting current, so the lane's card says what its Load
+does; and `vlane_put_unit`, on an update, records the new unit as waiting for a boot lane that keeps its unit (its new
+one mounts a file not written yet), with the files it mounts named. Each new test fails on the code before.
+
+**What the second blind review found (GLM 5.3, 2026-11-19 07:27), fixed with tests.** Four defects, each read in the
+code again before fixing: the image lane's switch read the wait nowhere, so a Load whose pin had moved fetched the
+old pin, posed nothing and cleared nothing, and the lane's card looped its Load forever (its switch now fetches what
+the waiting unit reads and puts it in place, as the video and MiniMax-H3-Image lanes' do); a runtime wait kept the
+unit in place as the waiting one, so the Load that cleared it applied the old pin and lost the new one in silence
+(a runtime wait now keeps the lane's new unit, rendered by its installer's `--units-only` with `PENDING_FORCE`, and
+the Load that clears the wait applies the moved pin too); the wait was armed only by the run's text lane unit, so on
+a box holding side lanes alone (installed by their own installer) an update re-downloaded what a Load would have
+fetched (`PENDING_PUT` is armed by any lane unit in place now); and a Load whose flash launcher or 27B unit waited
+prepared the card's target instead of the waiting file's own, fetching a checkpoint the wait does not read
+(`prepare-lane.sh` prepares the waiting file's target when one waits). The review's "to check" held for the Kolibri
+and Nemotron lanes: their local image's tag names the pins its installer pins, so a waiting unit's image line can
+differ from the one in place, and their switch rewrote only the checkpoint, drafter and memory lines, losing it (and
+never clearing the wait when only the image moved); their switch now puts the waiting unit in place whole, image
+line included. Each new test fails on the code before.
+
+**What the third blind review found (GLM 5.3, 2026-11-19 08:23), fixed with tests.** Three defects, each read in
+the code again before fixing: a switch to the other target of a lane that has a wait (the Kolibri lane's FP8/NVFP4,
+the image lane's base/Turbo) posed the wait whole and dropped the asked target, after its checkpoint had been
+fetched for nothing (102 GB for the NVFP4, 33 for the Turbo): the wait is now posed whole first, then rewritten to
+the asked one, which is the one served, never the reverse, and a wait that cannot be posed whole is dropped and the
+unit in place rewritten; a Load of the 27B or the flash lane toward another target than the waiting unit's prepared
+and posed the wait, then the switch overwrote it (45 GB downloaded for a target no unit served): the cockpit now
+reads which target each waiting unit serves and the journey proposes no prepare and no apply_pending for it, the
+switch renders the unit in place for the asked target and clears the wait; and an update of a side lane skipped its
+`--units-only` render while a wait of an earlier run was there, so the Load applied the older version's unit and the
+new one was lost in silence: every update renders its lane's new unit now, and `unit_put` decides alone between in
+place and waiting, replacing an earlier wait. Of the review's "to check", one held and was fixed: `unit_needs` did
+not read the files a unit bind-mounts by their own source (`--mount type=bind,source=...`, the vLLM lanes' chat
+template and api key, outside the hub cache), so a wait could be posed with its mount absent and docker refused the
+start; it reads them now. The others did not: the vLLM lanes' switch fetches its checkpoint before its installer's
+`--stage` writes the chat template, so one Load applies all of it; the WAITS_LOAD probe enumerates every hub
+checkpoint flag the real text units and launcher name; and a wait always records its `.base` (an empty one reads
+stale on both sides), so one without it cannot be posed over a switch. Each new test fails on the code before.
+
+**What the fourth blind review found (GLM 5.3, 2026-11-19 09:26), fixed with tests.** Three defects, each read in
+the code again before fixing: the flash lane's launch-script wait was a second copy of `unit_put`'s decision without
+its guard, so an "unknown" line (docker not answering during the update) read as "the launcher in place lacks its
+image" and the new launcher, reading a checkpoint absent, went in place at the next boot (the launcher now waits by
+`unit_put_waits`, the same function `unit_put` uses, never a second copy of it); `unit_needs` read a model named by
+its bare snapshot folder (`.../hub/models--<org>--<name>/snapshots/<commit>`, the MiniMax-H3-Image lane's, named
+that way in `--model-path` and in `--speculative-config.model`) with `[ -e ]` only, so a begun fetch of the new
+revision read as whole and `unit_put` posed the unit reading it (the folder is now read whole by `ckpt_cached`, its
+repo and its revision taken from the path itself); and with `PENDING_FORCE=1` (a side lane's runtime moved) a unit
+in place that already lacked what it reads got its new unit in place, so `side_install` found no wait, said "its
+units only", and the moved runtime was lost in silence, the lane starting the new unit on the old venv
+(`unit_put_waits` waits the new unit on `PENDING_FORCE` however the unit in place reads, so the wait carries the
+runtime lines and the lane's Load prepares, the venv again, then poses it). Of the review's "to check": bash's
+`${KOL_TEXT//""/...}` replaces nothing, and the Kolibri template always renders `--gpu-memory-utilization`, so the
+empty-motif case is unreachable and the switch refuses a stage that lost the asked lines anyway; the `--prepare` of
+the image, video and MiniMax-H3-Image lanes re-checks out the pinned SGLang source and reinstalls the wheel when
+their notes moved, so a moved source pin is applied by the Load's prepare; and the two docker probes of `unit_needs`
+are now bounded (`timeout -k 2 10`, the bound overridable for the tests), a daemon that does not answer reading
+"unknown" once it runs out, never a hang. Each new test fails on the code before.
+
+**What the fifth blind review found (GLM 5.3, 2026-11-19 10:32), fixed with tests.** Six defects, each read in the
+code again before fixing, and one "to check" verified on the box and fixed: the flash launcher's "wrote" branch left an
+earlier run's wait in `pending/`, so the Load prepared for a launcher never posed and `apply_pending` then dropped the
+wait as stale (the branch clears it now, as the unchanged branch and `unit_put` do); `apply_pending` ran install then
+daemon-reload in one loop and left the wait when the reload failed, though the unit was already in place, so the retry
+read it as stale (a switch) and dropped it with a false message (the unit in place now clears the wait, and a failed
+reload says so: `sudo systemctl daemon-reload`, then its restart, applies it); the image, video and MiniMax-H3-Image
+switches read the cache (`HF_HOME`) from the unit in place while fetching what the waiting unit reads, so a cache moved
+by a re-run of install looped the wait forever (the cache is read from the same unit as the model); `unit_needs`' path
+loops ran `for` over `$(grep ...)`, cutting a path with a space in two, and the snapshot, mount-cache (`unit_hf_cache`)
+and `HF_HOME` patterns refused the space, so a HOME or a cache with a space read truncated or nowhere and a unit was
+posed without its weights (the loops read line by line, the quoted snapshot form is taken too, and the cache is read
+whole); a flash wait whose launch script was gone was reported applied while nothing was posed, `unit_needs` running on
+the copy of the unit in place (refused and cleared now, before `unit_needs` runs); and a vLLM lane's wait said each
+missing mount twice, once by `unit_needs` and once appended (once now). Of the review's "to check", one held and was
+fixed: `ckpt_cached`'s no-index fallback required `model.safetensors` at the snapshot root, but a diffusion repository
+keeps its shards in subfolders with their own index, and on this box `unit_needs` of the real
+`qwen38-image-h3.service` said `path <snapshot>` forever, so no Load could apply that lane's update (with a
+`model_index.json` at the root, every subfolder index's shards must be there). The others did not hold: the DFlash2
+drafts in this box's cache are single-file (one `model.safetensors`, no index, both repositories), and a begun fetch
+leaves no snapshot link, so `draft_in_cache`'s check reads them whole; `prepare-lane.sh` 27b and flash delegate the
+fetch to the switch of the waiting file's own target, and a pin moved between the update and the Load leaves the wait
+unsatisfied, which `apply_pending` refuses to pose and the next `./install.sh` re-renders; `apply_pending` runs
+`unit_needs` on units that mount their cache or name `HF_HOME`, so the dashboard's environment does not decide the
+cache read; install.sh's copy fallback for the flash wait is neutralized by the refusal above; and a switch that
+re-renders a unit equal to the one in place leaves its wait for the lane's Load to pose and clear. Each new test fails
+on the code before.
+
+**What the sixth blind review found (GLM 5.3, 2026-11-19 11:51), fixed with tests.** Four defects (its 3 and 4 go to
+v1.52.1, shipped as v1.53.1, its diff will have its own review), each read in the code again before fixing: the Load's
+prepare fetched the new revision with `switch-model.sh <target> --fetch`, which stops right after the download, so on
+the serving lane's short path (prepare, apply_pending, restart, no switch) the new checkpoint's `config.json` was
+never YaRN-patched for a 1M unit (which does not load on an unpatched config), never restored for a native one,
+Arete's fp8 KV cache was never declared and the chat template was never regenerated from the new revision (the
+switch's steps 2, 2a and 2b are now one function, `lanes.sh`'s `patch_served_checkpoint`, which the switch calls with
+the unit in place and the Load's `prepare-lane.sh` with the unit that waits and the cache it mounts, when an update
+waits for this Load and this Load loads its target, so the 27B and the flash serve their new revision with those steps
+done on the short path as on the other); the same fetch passed no `HF_CACHE`, so the switch downloaded into the cache
+of the unit in place while the prepare read the waiting unit's, and a cache moved by a re-run of install looped the
+Load forever (the fetch now passes the waiting unit's cache, as the image, video and image-h3 switches already read
+it); the `WAITS_LOAD` probe tested the pinned image instead of the one the rendered unit serves (`SERVE_IMAGE=` /
+`FLASH_SERVE_IMAGE=`, a documented option), so a box serving an override with the pin absent went units-only with a
+false message (the probe reads the serving image now); and `side_install` read an "unknown" line of `unit_needs`
+(docker not answering, the cache unreadable) as a lack, skipping the rest of a side lane's update with a false "its
+units only" (read as no lack now, as `unit_put_waits` does). Each new test fails on the code before.
+
+**A llama.cpp lane's GGUF files are looked for on the host, where its unit mounts them.** `unit_needs` tested the GGUF
+paths a unit names as its container sees them (`-m /root/.cache/huggingface/...`) on the host, where `/root` is 0700:
+the test always failed, so every update of a llama.cpp lane (flash-unsloth, and the transcribe lane to come) waited as
+if its files were missing. The path is now translated to the cache the unit mounts there before the test; a path
+already on the host stays as it is.
+
+**The tests read the installers as install.sh calls them.** This release turned every side lane's installer call into
+`side_install`, and four test files still looked for the direct calls: the image and video lanes' tests, the Unsloth
+GGUF lane's and its target move's. They had been red on this branch since the 17th (found while rebasing v1.53.0,
+green up to v1.51.0, checked commit by commit) and read the `side_install` calls now.
+
+**Proved on the reference box.** Before the push, a box on v1.51.0 whose Flash, video, Kolibri and Unsloth lanes had
+been emptied updated, with no `--no-<lane>` flag, from a copy of the repository whose main is this release with two
+pins moved to newer revisions (the 27B's DFlash2 draft and its NVFP4 checkpoint): the run received 16.7 MB from the
+network and added nothing to the Hugging Face cache nor to Docker's images, the 27B's unit and engine stayed as they
+were, and its new unit waited, as the cockpit said. A simulated reboot served the old revisions still. The cockpit's
+Load (prepare, apply the waiting unit, restart) then added 171 KB to the cache and served both new revisions, the
+checkpoint's `config.json` patched for the 1M window, and the README's one-liner brought the box back to the
+published main. The release, installed from its branch, then served the eight clients (Claude Code, opencode,
+Hermes, pi, the OpenAI and Anthropic SDKs, fetch under Node and Bun, LiteLLM) OK on the 27B, with no banner on any
+view of the cockpit. After the push, the box updated by the README's one-liner in 1 min 23, the eight clients OK
+again, and the cockpit with no banner on any view.
+
+## v1.51.0 (2026-11-19): Library deletes what takes room, and says each disk
+
+**Library says each disk.** The view opens on each disk the stack uses: what is free, and what the models, Docker's
+images (every project's, as `docker system df` counts them) and the lanes' runtimes and caches hold there. The models
+are counted on the disk each file really is, a blob two repositories share once: a repository folder can be a link to
+another disk (the reference box keeps MiniMax-H3 on its own disk, linked from the cache on the SSD), and counted under
+the cache's disk it read 62 GiB too many there. Read on the reference box: the SSD's models 303.0 GiB, its own disk's
+62.1, as `du` says of each.
+
+**Delete, for everything that takes room (decisions 1402 and 1404).** Each after a sheet that shows the server's plan,
+planned again when it is confirmed:
+- **A repository** of a cache the lanes read: a lane's checkpoint, a drafter, another model. The sheet says what it
+  frees on which disk and, for each cached revision, whether the Hub still serves every file as it is here, read
+  against the revision's file list (blob ids, LFS sha256): the configs the installers rewrite read as rewritten here,
+  and the original YaRN keeps beside its `config.json` is what is compared. When the Hub would not give it back, the
+  sheet names what would be lost and its button reads "Delete it anyway". A blob of the cache's shared store
+  (`hub/blobs/<xx>/<sha256>`) goes only when every repository its `.refs` names goes. The part a lane loads alone stays
+  (MiniMax-H3's `text_encoder/`, while MiniMax-H3-Image's checkpoint is whole), and the lanes whose next Load downloads
+  it again are named.
+- **An engine image**, with every name it has here (FP4-Local and Ornith run one image), by one `docker rmi`, never
+  `-f`. It frees the layers no other image has (docker's own count): the disk cleanup of 2026-11-16 announced 194 GB by
+  adding sizes shared and freed 153.5. The sheet says whether its registry still serves its digest, or its lane builds
+  it here.
+- **A lane's runtime** (the image, MiniMax-H3-Image and video lanes' venvs, 8 to 17 GiB; their `outputs/` stay) and
+  **the diffusion runtime's caches** of its first start (30 GB on the reference box): the lane's next Load builds it
+  again, the next start writes them again.
+
+A Delete is refused while anything reads what it would remove: a lane that serves or starts with it, a running
+container, another project's too (on the reference box another project's `gta-vlm` served the 27B's checkpoint from
+the same cache, with the 27B's image), a process whose command line names it or that holds or maps one of its files,
+and for an image a container that starts from it, a stopped one too. It is refused too, before anything goes, when a folder it
+would touch is one this user may not change (an engine that runs as root can leave root's folders in a cache). Its
+job says the disk's free space after.
+
+**What another project of the box keeps (decision 1414).** `~/.config/qwen38/library-keep` names, one per line, a
+repository or an image (a name, a digest reference by 12 characters of its digest or more, an id), then `# who uses
+it`: Library shows it kept, with no Delete, and the server refuses its Delete. On the reference box another project's
+live streams ran RadixArk's 27B, its draft and the 27B lane's image in a container of their own.
+
+**What the code review found before this release.** A runtime's Delete took the whole lane folder but `outputs/`,
+which can be shared with other work: it removes only what the installer put there, as `uninstall.sh` does. A process
+that maps a checkpoint (mmap keeps no file open) reads it. Only the configs the installers write read as rewritten
+here. An image's names go one `docker rmi` each. The registry's scan no longer walks the venvs for a Delete's plan.
+
+**What a blind review found, fixed with tests.** A blind review of this release (GLM 5.3, on the 19th) found six
+defects, each read in the code again and fixed with a test that fails on the code before:
+- a repository's Delete is refused while the scan that planned it is partial: a pin it could not read would have let
+  the part a lane loads alone (MiniMax-H3's `text_encoder/`) go;
+- its readers are read again just before anything goes, after the Hub's verdicts (up to 20 s a batch of four);
+- a docker that does not answer after the `docker rmi` is never read as an image deleted, and nothing is audited;
+- a repository's plan counts the snapshot's real files the deletion removes (a config an installer rewrote, its
+  `.pre-yarn`), in blocks as the disks line counts them;
+- a disk whose `statvfs` fails is in no total freed;
+- a runtime's Delete is refused while a running container, another project's too, mounts what it would remove.
+
+And a docker that runs to no end (a hung daemon) keeps what a Delete would remove, as whether a container reads it
+is then not known.
+
+**What this release does not do yet.** An update still fetches the new weights and images of a lane already on the
+box: decisions 1408 to 1410 (an update writes code, units and configs, and everything large waits for a Load or a
+Download, the lane that serves included) are v1.52.0's.
+
+**Proved on the reference box.** Before the push, the release installed from its branch, then, from the cockpit as
+its page runs it: the 27B lane stopped, its DFlash2 draft (1.55 GB) deleted from Library, its sheet's 1.55 GB planned
+and 1.55 GB more free on its disk; the cockpit then said the lane was not ready, and its Load (prepare, switch,
+start) downloaded the draft again, wrote its `refs/main` and set it for its window: its seven files byte for byte the
+same (sha256), the 27B serving again 3 min 53 after the Load began, and the eight clients (Claude Code, opencode,
+Hermes, pi, the OpenAI and Anthropic SDKs, fetch under Node and Bun, LiteLLM) OK on it. After the push, the box
+updated by the README's one-liner in 1 min 22, the eight clients OK again, and the cockpit with no banner on any view.
+
+## v1.50.0 (2026-11-19): MiniMax-H3-Image, a second image lane
+
+**MiniMax-H3-Image, a second image lane (`image-h3`).** MiniMax's `MiniMaxAI/MiniMax-H3-Image` (@ `5f90473`), text to
+image and image editing with up to ten references in six steps, from 2048 x 2048 to about 16.9 megapixels, served by
+SGLang Diffusion in a venv of its own on `127.0.0.1:30026`, beside Qwen-Image 2.1, which stays the image lane a plain
+install serves first. A plain `./install.sh` puts in its unit and its first Load builds its runtime and fetches its
+weights; `./install.sh --with-image-h3` does it all at install and proves it with a generation; `--no-image-h3`
+leaves it out. Its text encoder is MiniMax-H3's `text_encoder/` at the revision the video lane pins, the same files,
+so a box whose video lane has its weights downloads none for it. Its runtime is the `sglang[diffusion]` 0.5.23 wheel,
+then SGLang's main at `49f1a44ee348` (this model's support is in no release yet), then the DGX Spark recipe's kernel
+packages, each FlashInfer wheel checked by the sha256 its release publishes. It fits beside no other lane, and a 64 GB
+DGX Spark is refused. Measured on the reference box (study G8, in the recipe's container): 2048 x 2048 in 15.6 s, 4736
+x 3552 in 81.1 s, an edit with one reference in 23.6 s. Measured again with this release, through the cockpit, the
+GPU clock capped at 2,000 MHz by its slider (the lane's page says why: 95 to 97.5 C uncapped): its runtime takes 17.3
+GB on disk, it was ready 493 s after its Load and made 2048 x 2048 in 20 s, and over the whole proof (install, the
+27B and both image lanes) the box kept 17 GiB available at the lowest and the chip stayed at 88 C at most.
+
+**Proved on the reference box.** Before the push, the release installed from its branch, its installer's own proof
+(a 1024 x 1024 image), then, each loaded from the cockpit: the 27B with the eight clients (Claude Code, opencode,
+Hermes, pi, the OpenAI and Anthropic SDKs, fetch under Node and Bun, LiteLLM), Qwen-Image 2.1 (1024 x 1024 in 40 s)
+and MiniMax-H3-Image (ready 493 s after its Load, 2048 x 2048 in 20 s): every case OK. After the push, the box
+updated by the README's one-liner in 5 min, the 27B serving again on SGLang 0.5.22, the eight clients OK again, and
+the cockpit with no banner on any view.
+
+**What the box proofs found before this release.** The runtime's install checks what SGLang's sources at the pinned
+commit ask for (their `pyproject.toml`) against what it put in the venv, and installs `blake3`, which the main of that
+commit imports and the 0.5.23 wheel does not carry: the first proof's generation stopped on its import. And the unit
+names its checkpoint by the path of its Hugging Face snapshot, not by the repository's name: offline, huggingface_hub
+1.33 checks a snapshot against the repository's full list of files, and the lane fetches only those it serves (no
+transformer variants, the video lane's text encoder), so the engine restarted in a loop (84 times on the reference
+box) on `IncompleteSnapshotError`. `switch-model.sh` and the cockpit read the repository and its revision off that path.
+
+**Its licence, said where it is chosen.** The MiniMax-H3-Image Community License, and MiniMax-H3's for its text
+encoder, are not granted in the European Union, the United Kingdom, South Korea or the United States (their Excluded
+Territories), and ask MiniMax's written authorization above USD 1 million of annual revenue or for a service hosted
+for third parties. The installer, the lane's page, its card and the Image view's Generate button say so.
+
+**One Image view for the image lane that serves.** The cockpit's Image view addresses the image lane that serves,
+else the one installed, and takes its rules: for MiniMax-H3-Image its sizes up to 6272 x 2688, one image per call, its
+six steps, up to ten references. The Now view says the port of the image lane that serves, read from its unit, and that
+lane's own default until the cockpit answers (it said no address, and kept the other lane's port after a switch).
+
+**Proxy v6.58.** A client is told the box serves images while either image lane serves.
+
+**A test that read a temporary folder's name as a placeholder.** `test_flash_local_stage` refused any "__" in a path:
+the box's temporary folder held one about one run in 200 (GitHub's CI of v1.49.0's notes). It reads a placeholder's
+shape, as the other tests do.
+
+## v1.49.0 (2026-11-15): Arete 27B, a fifth target of the 27B lane, and UD-IQ3_XXS, the Unsloth GGUF lane's default
+
+**Arete 27B, a fifth target of the 27B lane (`arete`).** [Arete 27B](https://huggingface.co/NousResearch/Arete-27B),
+Nous Research's fine-tune of Qwen3.8 27B (Apache-2.0), in atakans's NVFP4 (`atakans/Arete-27B-NVFP4` @ `50235ef`,
+ModelOpt 0.48.0 with NVIDIA's recipe for the 27B, 21.1 GB, no MTP layer), loaded from the Library like the lane's other
+four targets, or with `./switch-model.sh arete`. Its architecture and chat template are the 27B's, so it takes the
+lane's unit, image and DFlash2 draft as they are. Its checkpoint declares no KV cache, and SGLang would give it a bf16
+one and about half the pool: its switch (and `MODEL_CHOICE=arete ./install.sh`) writes the declaration RadixArk's NVFP4
+carries into its cached config with a new script, `patch-kv.py`, after the YaRN step, rather than pass
+`--kv-cache-dtype fp8_e4m3`, which would put the draft's cache in fp8 too. `patch-kv.py` touches that one repository,
+replaces each config's link by a file (the blob stays the checkpoint's own bytes), and refuses a checkpoint that
+declares another KV scheme or is not ModelOpt's. Measured on the reference box on 2026-11-13 and 14 under the lane's
+own unit, against Nous's BF16 and veladan's NVFP4 of the same model (the answer to discussion #67): a KL divergence of
+0.030 to the BF16 over 30 texts, GSM8K 99.2 % on 250 questions, MMLU 88.0 % on 500, HumanEval 96.3 %, 69 to 72 tok/s
+alone on `bench.sh`'s code and reasoning prompts, the needle exact at 120,000 and 300,000 tokens, a pool of 905,941 and
+902,974 tokens on its two boots, its target's cache in fp8 and its draft's in bf16, as `stock` serves them.
+
+**UD-IQ3_XXS, the Unsloth GGUF lane's second target and its default (`flash-unsloth-iq3`).** The same revision of
+Unsloth's repository holds the model's experts in 3-bit, which the lane serves as a second target under its one served
+name, as the Kolibri lane serves two checkpoints: loaded from the Library, or with `./switch-model.sh flash-unsloth-iq3`.
+Since this release UD-IQ3_XXS is the lane's default (decision 1376). Its weights are 51.1 GiB against UD-Q4_K_XL's 76.9
+(its n-gram table is UD-Q4_K_XL's very file, one blob in the cache), and the room they leave goes to requests: four
+windows of 262,144 tokens with the KV cache in q8_0, where UD-Q4_K_XL serves two. Eight were ready and did not hold under
+GSM8K's eight requests (the box's guard stopped the engine at 5 GiB, 14 min in). Measured on the reference box on
+2026-11-14: GSM8K 98.8 % on 250 questions (98.4 % for UD-Q4_K_XL on the same bench), HumanEval 98.2 % (99.4 %), 28.7 GiB
+available at the lowest under four requests, and about 25 % faster at a first pass of one request (69.4 tok/s in code
+against 55.6, one measure each). Its 1M mode is UD-Q4_K_XL's, one request at a time. A new install serves it. An update
+moves a unit that serves UD-Q4_K_XL only because v1.48 installed it by default, as `conformity.py` moves the other old
+defaults, and keeps one chosen. Such a move downloads about 55 GB (UD-IQ3_XXS's first three parts; its n-gram table is
+UD-Q4_K_XL's very file, already in the cache) and leaves the UD-Q4_K_XL files there, so `./switch-model.sh
+flash-unsloth` switches back with no download. `FLASH_UNSLOTH_TARGET=flash-unsloth ./install.sh`, or a switch to
+`flash-unsloth`, records UD-Q4_K_XL as your choice, and `./install.sh --recommended` brings the default back.
+
+**A GGUF lane's checkpoint is its file (proxy v6.57).** One revision of Unsloth's repository holds every quantization
+of the model, and the Unsloth lane now serves two of them under one name: read as the revision alone, a box on
+UD-Q4_K_XL and one on UD-IQ3_XXS would have shared their requests as one checkpoint (decision 1018), and a Load from
+one to the other would have been no change of checkpoint (decision 1041). The checkpoint of llama-server's `-m` is now
+the SHA-1 of the snapshot's revision and the file's path in it, 40 hexadecimal characters as the pair carries a
+revision; the other engines' `--revision` is read as before. A box on v6.56 or older serving that lane says the
+revision alone and shares nothing with one on v6.57: the two boxes of a pair update together.
+
+**The Library deletes nothing on a scan that missed a pin.** The cockpit reads the pins from the clone's scripts. A
+script read while a checkout rewrote it (gone, empty or cut short) left a pin out, and the scan took the checkpoint that
+pin names for a stray revision: Delete stray revisions would have deleted it, and the Library offered to download what
+was on the disk. The cockpit now reads the pins again when one is missing, and takes a read only when a second one
+finds the same pins: a checkout takes an instant, and a read in its middle can mix two releases. A scan that still
+misses something says what beside the Scan button and deletes nothing. It calls no revision of a repository whose pins
+it could not read stray, offers no download for a target whose pins or parts it did not read (the target reads "not
+read"), and is kept 15 seconds rather than 5 minutes. Found by the reviews of this release; the test that deletes
+nothing fails on v1.48.1.
+
+**On the reference box, before the push.** The box was installed from this release by the update path: it moved its
+Unsloth GGUF lane from UD-Q4_K_XL to UD-IQ3_XXS and said so, with the way to keep UD-Q4_K_XL. Each target the release
+touches then ran as the cockpit loads it, with the eight real clients (Claude Code, opencode, Hermes, pi, the Anthropic
+SDK, fetch from Node and Bun, LiteLLM): `stock`, `arete`, `flash-unsloth` and `flash-unsloth-iq3`, 32 cells of 32 at
+the first try. Arete served under the lane's unit with its target's KV cache in fp8 and its draft's in bf16, a pool of
+900,668 tokens, ready in 223 s; UD-IQ3_XXS with four windows of 262,144 tokens in q8_0, ready in 41 s (UD-Q4_K_XL in
+51 s). An agent's conversation of six turns was served from the prefix cache from its second turn: on Arete over a
+prompt of 40,000 tokens, the first token in 0.2 s against 23.5 s; on UD-IQ3_XXS over 80,700 tokens, 0.9 s a turn
+against 100 s.
+
+**After the push.** GitHub's CI of `main` passed: 95 steps, none skipped, in 11 min. The reference box then updated
+itself with the README's one-liner from its clone, as a user does: v1.49.0 installed in 1 min 37 s, only the cockpit
+restarted, the 27B lane serving, the eight real clients answering on it, and the cockpit's one banner the one it already
+showed.
+
+## v1.48.1 (2026-11-14): three themes for the cockpit, by x42en, and a vLLM lane stopped while it loads ends stopped
+
+**Three themes for the cockpit (pull request #71, by x42en).** The cockpit draws every color from role tokens (`--surface`,
+`--primary-bg`, `--nav-active-bg` and the others) that a theme fills, chosen by one `data-theme` attribute on the page:
+Deep Indigo (the cockpit as it was, and the default), Graphite (dark) and Paper (light), picked in the Cockpit panel of
+the settings and kept by the browser. Its JavaScript was read line by line before it ran on the reference box: no network call, no `eval` nor
+`innerHTML`, a stored theme taken only when it names one of the three. Deep Indigo resolves, property by property, to
+what main drew (1,956 properties there, 1,959 here: 21 spellings of the same value, and the one new rule, the "coming
+soon" chip, drawn in main's own colors). The three themes were captured on the five views and the login page at a desk's size, and
+Graphite and Paper on a phone: no JavaScript error, the theme kept across a reload, the login page's key field untouched. x42en's five commits keep their
+author. Thanks to x42en.
+
+**A vLLM lane stopped while its engine loads ends stopped, not failed.** `systemctl stop qwen38-flash-local` 16 s into a
+start (2026-11-13): docker stopped the container with SIGTERM, vLLM turned it into `KeyboardInterrupt("terminated")` while
+it initialized and exited 1, outside the units' `SuccessExitStatus=137 143`: "Failed with result 'exit-code'" for a plain
+stop, a red card in the cockpit. The five vLLM units (FP4-Local, Ornith, Kolibri, both Nemotrons) now mark a stop in their
+runtime directory before `docker stop`, and their `ExecStart` waits on `docker run` instead of exec'ing it: 143 for a stop
+it was asked, `docker run`'s own code otherwise, so a crash stays a failure that `Restart=` starts again, and FP4-Local's 78
+(its files missing) keeps its meaning. systemd removes the directory each time the unit stops, an automatic restart
+included. Not covered: a stop during the preflight before the engine starts (`ExecStartPre`), which ends failed as before.
+The SGLang and llama.cpp lanes are left as they are: their journals since 2026-09-01 hold no stop that ended failed.
+
+**The Load of a window lane that serves without being the boot lane sets its clients' limits.** FP4-Local and the Unsloth
+GGUF lane let a window be chosen (`FLASH_LOCAL_CONTEXT`, `FLASH_UNSLOTH_CONTEXT`), and an update that rewrote the unit of
+such a lane while it served without being the boot lane left its Load a restart alone: the clients kept the other window's
+pair. That Load now runs `./switch-model.sh <lane> --clients` first: the lane's limits in opencode (and so in pi and
+`claude-local`) and its entry's name, for the window its unit starts with, and nothing else: no unit, no boot, and
+opencode's default model with its compaction stay with the lane the boot names. If the Agent server runs and its config
+changed, it restarts to read it, which the step now says (the Load's other clients step said "Nothing restarts." too).
+
+**The update banner gives a clone that get.sh refuses its own installer.** A box installed from a clone that is not on
+`main`, holds commits of its own past `origin/main`, or has a tracked file modified is one get.sh refuses to update: its
+banner now gives `cd <clone> && ./install.sh`.
+
+**Two tests of the pair that depended on timing.** `test_boxes_far_apart_share_even_a_conversation` failed once on
+GitHub's runners (a request still counted when the next turn was weighed); it and its neighbour now wait until the box
+says it runs the requests they set. Four mutants of the pair's decision still fail them.
+
+**What an update does.** The five vLLM units are written again: one that serves keeps running, its card says an update is
+owed, and its next Load restarts it on the new unit. The cockpit restarts. The proxy is unchanged and does not.
+
+**Every lane, before the push.** The reference box was installed from this very commit by the update path, then every
+lane ran, one by one, as the cockpit loads it: the eight text lanes, each with the eight real clients (Claude Code,
+opencode, Hermes, pi, the Anthropic SDK, fetch from Node and Bun, LiteLLM), 64 cells of 64 at the first try, then the
+image lane (an image of 1,024 x 1,024 in 40 s) and the video lane. The box switched itself off during that run, at
+05:26, after five and a half hours of heavy loads back to back (its chip had reached 98 °C eight minutes before): the
+video ran again once it was back, 4.5 s of video at 864 x 480 in 170 s. Since then a run of heavy loads on the reference box
+waits for the chip to cool under 70 °C before each one. On the same install, through the cockpit's own actions: FP4-Local
+stopped 30 s into its start ended `inactive` with `Result=success`, its runtime directory gone; its engine killed inside
+the container while it loaded ended `Failed with result 'exit-code'` and `Restart=` started it again; its `--clients`
+action left opencode's default model, its compaction and the boot as they were; the three themes, each picked in the
+settings and read again on a new page, at a desk's size and on a phone, with no JavaScript error.
+
+**After the push.** GitHub's CI of `main` passed: 95 steps, none skipped, in 11 min. The reference box then updated
+itself with the README's one-liner from its clone, as a user does: v1.48.1 installed in 5 min 25 s, nothing of the box's
+own differing from the recommended state, the 27B lane serving, and the cockpit's one banner the one it already showed.
+
+## v1.48.0 (2026-11-13): a tenth lane, the first on llama.cpp: Qwen3.8 Flash-Next in Unsloth's GGUF, with n-grams and a DFlash2 draft
+
+**The lane.** `install-flash-unsloth.sh` serves Unsloth's dynamic 4-bit GGUF of Qwen3.8-Flash-Next
+(`unsloth/Qwen3.8-Flash-Next-GGUF`, UD-Q4_K_XL: 76.9 GiB of weights) with llama.cpp's own server, from the image the
+llama.cpp project publishes for arm64 with CUDA (`server-cuda13`, b12316, pinned by digest: nothing is built on the
+box). Tokens are proposed by llama.cpp's n-gram lookup, then by ggml-org's GGUF of the DFlash2 draft (Q8_0), up to 7 a
+step, kept from a probability of 0.5 and checked by rejection sampling. It serves on the text port behind the proxy and
+the box's key as `qwen3.8-flash-next-unsloth`, OpenAI and Anthropic dialects alike, text only, to two requests at once,
+each with a window of its own of the 262,144 tokens the model was trained for (`-c 524288 -np 2`, the KV cache in f16;
+Hasan's decision 1318, 2026-11-12), or, with `FLASH_UNSLOTH_CONTEXT=1m` given to its installer (`./install-flash-unsloth.sh
+--units-only`) as `FLASH_LOCAL_CONTEXT=1m` is the FP4-Local lane's, and kept for the Loads after, to one request at a time with a window of 1,048,576 (YaRN at four
+times, the KV cache in q8_0). Its n-gram table (26.8 GiB) stays on the disk, read row by row as the tokens need it
+(`--lazy-mode on`): without it the GB10, an integrated GPU, loads the table with the weights, and the box's memory guard
+stopped the load at 5 GiB free. Its weights are copied into the GPU's memory (`--load-mode none`): read in place in the
+page cache (`mmap`), the same files decoded at 27.9 tok/s in the evening and about 25 at night, and side by side `none`
+gave 27.6 where `mmap` gave 24.9. With its two windows the lane holds 97,552 MiB of the GPU's at ready and left 20 GiB
+to a quiet box in the study, 14.2 at the lowest under the probes of two and four requests at once (12.8 to 19.6 GiB at
+ready on the box as it ships, its other services running). Where its files sit (the USB SSD or
+the internal disk) made no difference to the decode, and it reads them where the cache keeps them, with no copy and no
+preload; from the USB SSD three starts of five took 261 to 281 s, their first answers slower, against 35 to 50 s from
+the internal disk. Measured one request at a time at the model card's sampling on the pinned image, its files on the USB
+SSD (2026-11-12, each text's first pass): 51.8 tok/s in code, 56.9 in reasoning, 31.5 in prose and 123.7 in a rewrite of
+code. On b12282's image, measured first, the lookup slowed the draft down (46.9, 43.9, 22.9 and 116.2, against 53.8,
+58.8, 31.3 and 52.0 with the draft alone and 27.9, 27.7, 27.3 and 27.4 with no draft), hence b12316. Two requests at
+once gave 63.2 tok/s in all, 34.2 each, against 54.2 for one (b12291 built on the box): each has a window of its own, so
+that neither can make the other fail, and a third waits its turn. A window shared by several requests (`-kvu`) is
+refused (the installer refuses its setting `FLASH_UNSLOTH_SHARED` at 1 and says why): meant to serve more requests at
+once on more context, it stopped llama-server under load in four of the nine runs that shared a window on 2026-11-12,
+with b12291 built on the box and with the pinned image b12316 ("common/common.cpp:1634: failed to remove sequence N with p0=..., p1=-1", an abort in
+`common_memory::seq_rm` from `post_decode`): llama.cpp's open issue 31656, a draft's rollback on this hybrid model's
+recurrent state, which a shared window's batches lose. The five other runs, salvos of 1, 4 and 8 short requests, ended
+well: the abort is intermittent. Before it stopped, four requests sharing 524,288 tokens left 22
+GiB to the box at ready and decoded 72.6 tok/s in all (under a GPU clock cap of 2,200 MHz); four sharing 1,048,576 left
+the box under 6 GiB. It comes back when llama.cpp fixes it. Four windows with the KV cache in q8_0 left 10 GiB to the
+box after the probes: not taken. The whole window is read: three codes of three found in a prompt of 255,529 tokens. A
+window of 524,288 tokens with YaRN is an option, a few lines of the installer for one request at a time (three codes of
+three at 500,000 tokens), not the default until its effect on short texts is measured; the KV cache in FP8 is refused
+for this model, and the installer takes f16 or q8_0 (q8_0 read the window whole too, its prompt computed 2.4 % slower,
+with 4 GiB more left to the box, and no evaluation of the answers ran in it). The 1M mode: 100,881 MiB of the GPU's at
+ready, 16.1 GiB left to the box and 12.9 at the lowest, three codes of three found in a prompt of 985,296 tokens,
+computed at 440.2 tok/s; through the proxy a prompt may have 964,689 tokens there, and opencode, pi and `claude-local`
+get a context of 830,000 tokens and 32,000 out (205,000 at the native window), and its answers held: GSM8K 98.0 % (250 questions) and HumanEval 98.2 % (164 problems, pass@1)
+through the proxy (2026-11-13). GSM8K 98.4 % (250 questions) and HumanEval 99.4 % (164 problems) at the `medium` effort and temperature 0, and
+20 tool calls right out of 20 (b12291 built on the box, the DFlash2 draft alone); MMLU not measured. These are measures
+of minutes run back to back, during which the box's hottest zone peaked at 88 to 95.5 °C: no continuous load was
+measured. On the box (the lane's second proof, 2026-11-13, its unit's `--memory 110g`, before the prompt cache's cap
+below): ready in 52 s,
+`bench.sh`'s greedy median at 64.1 tok/s on a freshly started engine; the eight clients through the proxy; GSM8K 98.8 %
+again through the proxy, eight requests at once on its two windows with its table on the USB SSD, 62.9 tok/s in all
+(no more than one request alone on that disk); its prompt cache through the proxy: an agent's five turns on a system
+prompt of 91,051 tokens computed 33 to 50 tokens a turn after the first, the first token in 0.5 to 0.6 s, in OpenAI's
+dialect and Anthropic's, and a Claude Code and an opencode session of the proof's clients took their second request
+from the cache. Its prompt cache in host memory is capped at 2 GiB (`--cache-ram 2048`): at llama.cpp's own 8 GiB the
+GSM8K run took the box to 6.0 GiB available at the lowest, llama-server holding 11.9 GiB of host memory beside its GPU
+memory; under the cap the same run kept 14.0 GiB available at the lowest, llama-server at 6.7 GiB, GSM8K 98.8 % again,
+and the agent's turns came from each window's cache as before (the 1M mode under the cap was not measured). Every
+number and the settings measured: `docs/flash-unsloth-lane.md`.
+
+**Its files, pinned one by one.** The repository holds every quantization of the model: the lane takes the four parts
+of one folder and the draft, each by its sha256 and its size (`PATH=SHA256:SIZE`, read from the Hub's LFS pointers and
+the reference box's cache), and fetches them with `gguf-fetch.py`, Python's standard library on the host, since the
+image has no Python: into the cache's own layout, so a file `huggingface_hub` fetched is not fetched again, resumed,
+checked against its sha256 before it takes its name, refused before the first byte without the room, under
+`huggingface_hub`'s own lock of the blob, the token sent to the Hub alone, on its own redirects too (a renamed
+repository) and never to its CDN. The unit checks the files it names before the engine starts (`llamacpp-files.sh`,
+exit 78 with the reason on the lane's card), and `check-pins.sh` asks every file's LFS pointer and the image, on the
+GitHub Container Registry with its own anonymous token, every day. Every engine unit's preflight waits for the memory of
+what is left of this lane's llama-server, the one in its own container: another program's llama-server on the GPU is
+another program's, and never holds a lane's start back. `bench.sh` counts each probe's first run alone on this lane,
+whose n-gram lookup finds a run's answer again at the next one.
+
+**Its chat template.** The GGUF carries Qwen's template with Unsloth's changes, which still refused a system message
+past the opening ones (opencode and Claude Code send them) and raised on a Claude Code ToolSearch result, and defaulted
+to `xhigh`. `patch-template.py --gguf` reads it from the GGUF's header and gives it the other Qwen lanes' fixes, `lean`
+its default.
+
+**Everything that knows a lane knows it.** `install.sh` puts its unit in on every plain install, on demand like the
+other lanes (`--with-flash-unsloth`, `--no-flash-unsloth`, `--all-weights`: about 1047 GB of disk for the whole box,
+878 of downloads), and `switch-model.sh flash-unsloth` fetches its files through its installer and stages its unit;
+`prepare-lane.sh`, `uninstall.sh`, the one-engine `Conflicts=` of every unit, the proxy's hold of a starting text lane,
+opencode's and pi's providers (`oc-flash-unsloth.py`, four levels, `lean` first), the 64 GB rule (it does not fit) and
+the cockpit's rack, Library, engine panel, logs and diagnostics all name it. The cockpit follows it on its own facts:
+its `/health`, its boot read in its container's log, its requests and its draft's acceptance off `/metrics` (which, like
+`/props` and `/v1/models`, asks the key: the cockpit sends it), its version off `/props`; it refuses Flush and Abort in
+its name (llama.cpp has neither route; closing the connection stops a generation, which the proxy does, as on vLLM), and
+System One points at the SGLang lanes, as the proxy does. Its mark is Unsloth's.
+
+**Proxy v6.56.** A client's bearer reaches the engine spelled the way the engine spells it: the door reads the scheme
+in any case, as SGLang's own check does (measured 2026-10-08), and llama.cpp compares the `Bearer ` prefix exactly, so
+a lowercase `bearer <key>` was 401 on the llama.cpp lane alone while every SGLang and vLLM lane served it (measured
+2026-11-12). The door has already compared the key byte for byte, so the relay normalizes the scheme and nothing else.
+And `X-Conversation-Id` stays at the door: llama-server attaches a request carrying it to a resumable stream, which
+stops when the stream is cancelled and never when its connection closes (its `server-stream.cpp`), so closing, how the
+proxy and the cockpit's memory floor stop a generation on llama.cpp, left it running to its end. SGLang and vLLM ignore
+it, and none of the clients proven here sends it.
+
+**Proxy v6.55.** llama.cpp's engine is told by its `owned_by` (`llamacpp`): a client that leaves closes the upstream, the
+window is read from `/v1/models` (`meta.n_ctx`, one request's) and the pool is its slots' windows together (`/props`
+`total_slots`), so no prompt is taken for a wedge where the engine refuses past its window itself. A prompt is counted
+by the engine's own routes, a chat body by `/v1/chat/completions/input_tokens` and a prompt by `/tokenize`'s `content`
+(llama-server's `/tokenize` reads nothing else). The flash model's one-prompt ceiling applies to its name as to the two
+other flash lanes', and lifts past a window of 262,144 as at the FP4-Local lane's 1M (the cockpit reads it the same). A
+reasoning effort of `none` in `chat_template_kwargs`, which llama-server hands to the template and the template
+refuses, becomes `enable_thinking` false as on the other Qwen lanes. System One is refused there with the lanes that
+answer it. The pair reads a llama.cpp unit's name, checkpoint and slots from its command (`--alias`, the snapshot of its
+`-m`, `-np`), as it reads a vLLM unit's.
+
+**A Load sets the clients for the window it starts.** The FP4-Local lane (since v1.45.2) and this one let a window be
+chosen at their installer (`FLASH_LOCAL_CONTEXT=1m`, `FLASH_UNSLOTH_CONTEXT=1m`), and switch-model.sh alone sets
+opencode, pi and `claude-local` for that window. The cockpit's Load of such a lane as the boot lane only started or
+restarted its unit, so the window reached the engine and not the clients: back from 1M to 262,144 they kept a context
+of 840,000 tokens (830,000 here) where the proxy refuses a prompt past 250,000, and on the way to 1M they kept 205,000
+(found in the code review of this version). That Load now sets the clients first, with the step every other Load of
+the lane already has (it verifies the lane's files and restarts nothing), then starts or restarts the lane. A Load that
+starts nothing adds nothing, and the other lanes' Loads are as they were. The page's tests cover each state the Load
+meets, and fail on the code before. `./install.sh` now says, as switch-model.sh does, when a config edited by hand
+refuses the pair of either lane: it kept the old pair without a word.
+
+**Every lane, before the push.** The reference box was installed from this very commit by the update path (`./install.sh`
+from its clone), then every lane ran, one by one, as the cockpit loads it: the eight text lanes, each with the eight
+real clients (Claude Code, opencode, Hermes, pi, the Anthropic SDK, fetch from Node and Bun, LiteLLM), then the image
+lane and the video lane, each with a real generation from its view of the cockpit (an image of 1,024 x 1,024 in 40 s,
+4.5 s of video at 864 x 480 in 160 s with the Turbo adapter), in 1 h 35 min. 63 of the 64 text cells answered at the
+first try. The 64th was pi on this lane: asked for the number in a file that holds 7351, it read the file, its
+reasoning ended on 7351, and its answer was "7" (the engine drew that token, then the end of the answer, 14 tokens in
+all, at the model card's sampling: temperature 1.0, top-k 20, top-p 0.95, which the GGUF carries and llama-server
+applies when a client sends none); its four replays answered 7351. A draw or a defect of the lane? The same task ran
+100 times on FP4-Local, the same model served by vLLM at the same sampling, and 100 times on this lane: pi missed the
+number 5 times in 100 on FP4-Local and 8 times in 100 here, with the same kinds of answer (a number cut short, "Okay",
+a reply that says it has no tool to read files, an instruction it says it was given and was not). The engines served
+one request at a time and nothing but pi's: those answers are the model's own, drawn at that temperature with pi's
+reasoning set to off (the reference box's own pi settings), and not a request seeing another one's context. Nor is it
+the draft: on a test server of this lane's image and options, with no proxy between, pi missed 3 times in 100 with the
+lane's draft and 6 times in 100 with none, a "7" among them. Nothing here is this lane's.
+
+**After the push.** GitHub's CI of the push measured `dashboard/registry.py` at 87 % of coverage, under its 88 %
+floor: the lines of the GGUF checkpoint check were taken only by tests that read the reference box's own Hugging Face
+cache, which GitHub's runners do not have. A test of that check in a temporary folder followed (registry.py from 84 % to
+89 % by its own tests), through the same gate (the full local CI, 53 steps, none skipped), and GitHub's CI of `main`
+then passed: 95 steps, none skipped, in 10 min 42 s. The reference box then updated itself with the README's one-liner
+from its clone, as a user does: v1.48.0 installed in 1 min 32 s, the FP4-Local lane kept as the lane that serves, and the
+cockpit's one banner the one it already showed (two tool calls of the afternoon, refused by their client, that named a
+cloud metadata address).
+
+## v1.47.0 (2026-11-12): a GPU clock cap in the cockpit's Machine view: about the same tokens per second for fewer watts and degrees
+
+**What it is.** The Machine view has a new setting, the GPU clock cap: None, the factory setting and the default, or a
+ceiling of 2,400, 2,200 or 2,000 MHz on the GPU's clock. Measured on the reference box on 2026-11-11, on the Qwen3.8
+Flash-Next FP4-Local lane at 4 streams, the same work at each cap (48 answers of 1,200 tokens), with no cap measured
+again at the end:
+
+| Cap | Clock read | tok/s, 4 streams | GPU watts | Hottest zone | tok/s, 1 stream | Prefill, tok/s |
+|---|---|---|---|---|---|---|
+| None | 2,502 MHz | 105.74 | 46.6 W | 92.6 °C | 56.20 | 2,078 |
+| 2,400 MHz | 2,387 MHz | 105.87 | 35.9 W | 90.2 °C | 56.22 | 2,073 |
+| 2,200 MHz | 2,190 MHz | 103.77 | 28.1 W | 86.6 °C | 55.50 | 2,027 |
+| 2,000 MHz | 1,989 MHz | 103.15 | 22.8 W | 84.4 °C | 54.62 | 2,004 |
+| None, again at the end | 2,494 MHz | 105.02 | 47.7 W | 93.2 °C | 56.38 | 2,080 |
+
+At 2,400 MHz the lane answered as fast as with no cap for 10.7 W less on the GPU. At 2,000 MHz it gave up 2.4 % of its
+tokens per second for less than half the GPU's watts and 8.2 °C less at the box's hottest zone. The limits of the
+measurement are said in the view and here: one lane, a text one, and one run per cap (None twice, first and last). The
+image, video and 27B lanes are not measured yet, and the watts are the GPU's alone, as nvidia-smi reads them.
+nvidia-smi warns, at each cap it sets, that the persistence mode is disabled: on a box where nothing holds the GPU any
+more, the driver may lose the cap, and the view would still say it is set. Not verified: the reference box keeps its
+GPU active with its desktop. An image model under study, MiniMax-H3-Image, which is not a lane yet, was measured the
+same day (one image at a time, 10 at 2048x2048 and 3 at 4736x3552 per cap, no cap again at the end): 2,400 MHz changed
+nothing, and 2,000 MHz cost 8 % more time per image (16.86 s against 15.58 s, and 89.15 s against 82.87 s) for 28 to 34
+% fewer GPU watts and a box's hottest zone at 87.7 °C against 97.0 °C at 2048x2048. Diffusion pays the cap more than
+text does. Nothing is capped unless the setting is used.
+
+**How it works.** A cap is `nvidia-smi -lgc 0,<MHz>` (no floor, that ceiling) and None is `nvidia-smi -rgc`. The
+cockpit runs them through `sudo -n`, by exact argv: its sudoers allowlist (`dashboard/sudoers-cockpit.template`) gains
+four lines, the three caps and the reset, and nothing else of nvidia-smi. The setting is an action like the others
+(`gpu_clock` of `/api/action`): a session, the CSRF token, one job at a time, the sheet that shows the exact command
+before it runs, the audit log. It takes the four values and refuses any other. nvidia-smi applies a cap at once, a
+generation in flight included. A cap does not survive a reboot of the machine, so the cockpit keeps the choice in
+`~/.config/qwen38/cockpit-gpu-clock.json` and sets it again at its start, which is at boot, as a job the dock shows.
+Until that job has run, or when it fails, the view says the cap is kept and not set, never that it holds. When
+nvidia-smi does not answer within 20 s, the job ends and the view says the cap in effect is not known: nvidia-smi runs
+as root, out of the cockpit's reach, and may still set or lift it. A machine with no `/usr/bin/nvidia-smi` offers no
+cap and says why (None stays on while the cockpit keeps a cap there, and forgets it without running anything), and a
+box whose sudoers file has no line for the call yet is told to run the cockpit's installer again,
+`./dashboard/install-dashboard.sh`, which writes that file at every run (`./install.sh` does not when it leaves the
+cockpit out). `./uninstall.sh` lifts a cap the cockpit keeps before it removes the sudoers file, and the cockpit's
+"Remove with" line does the same: it looks for the file when it is run, not when it is printed. A cap set by hand
+outside the cockpit is not read back (nvidia-smi gives the clock and the GPU's maximum, not the cap), so the view says
+"none set from the cockpit", and the cockpit's start and the uninstall leave it alone (None, chosen in the view, lifts
+any cap). The clock the view shows is the one nvidia-smi reads, which can lag behind a change of cap (still the old one
+2 s after it on the reference box), then follows the cap within a minute, the GPU idle included: a reading above the
+cap just after it is set is not a cap that failed, and the view says so.
+
+**On the real GPU.** The cockpit's own code set and lifted the cap on the reference box (2026-11-11, driver
+580.178.04), with no test double: `sudo -n /usr/bin/nvidia-smi -lgc 0,2400` answered `GPU clocks set to "(gpuClkMin 0,
+gpuClkMax 2400)" for GPU 0000000F:01:00.0`, the job for 2,000 MHz ended done, named its command and kept `{"cap":
+"2000"}`, `gpu_clock_at_start`, the function the cockpit's start calls, set it again by a job of origin `boot`, 1,800
+was refused (400, "invalid cap"), and None lifted the cap and removed the file. That run was of the code of this
+release's second commit, in a process of its own rather than the cockpit's service: the code as released is to be run
+the same way from the service once the reference box is updated, and the notes after these say what it gave. sudo
+allowed those calls by a sudoers rule of that box broader than the four lines this release ships, so the four lines
+were run apart: the template rendered as the installer renders it, in a container with sudo 1.9.15p5, the box's
+version, and an nvidia-smi of the test's own. The cockpit's four argv ran there as root,
+and thirteen neighbours were refused: another clock, a fifth digit, a floor of 1, an option after the cap, a second
+comma, an escaped comma, `-lgc` alone, `-rgc -i 0`, `-q`, `--gpu-reset`, nvidia-smi alone, and two other commands. Then
+one generation of 700 tokens on the 27B lane, three times: with no cap the GPU ran at 2,541 MHz and 41.5 W for 32.6 s,
+under the cap of 2,000 MHz at 1,989 MHz and 21.8 W for 33.6 s, and with the cap lifted at 2,522 MHz and 43.4 W for 32.5
+s. One run each: a first look at the 27B, not a measurement of it. It also showed that the reading lags a change of
+cap: an idle GPU read 2,502 MHz two seconds after the cap of 2,000 was set, and 1,989 MHz just after it was lifted. The
+campaign's idle readings show that it then follows the cap (after 51 to 111 s of rest, 2,392 MHz under 2,400 and 1,989
+under 2,000), so the view names its row "Clock read" and says under it what the reading does.
+
+**Tests.** `dashboard/tests/test_cockpit_gpu_clock.py`: the four values and no other (a value with an option after it,
+a pair, spaces, five digits), the exact argv called, with a sudo and an nvidia-smi of the test's own on the PATH (a set
+and a reset answered in the real one's words), the file written and removed, a folder in its place, the cap set again
+at the cockpit's start, a machine without nvidia-smi, where None forgets a kept cap, a cap set or lifted while its file
+could not be written or removed (a full disk, a folder made read-only, a folder in the file's place: the message says
+what the next start sets, read from the file left), a cap its file already names not written again, a sudo that
+refuses, an nvidia-smi that refuses (its reason quoted, not its warning) or does not answer (the cap said not known),
+the exit code the event feed gives (1 for a job that failed on its file after a call that ended 0, a 0 its log keeps),
+and the sudoers template rendered: its lines are the argv the cockpit calls and `visudo -cf` accepts them.
+`dashboard/tests/test_gpu_clock_page.py`: the panel, its figures (the ones of docs/cockpit.md), its states (None lit
+once the start's try failed, a lamp live only while the start sets the cap, a cap lifted from the view), its sheet, its
+keys and its name for a screen reader. `tests/test_gpu_clock_removal.py`: the uninstall lifts the cap before the
+sudoers lines go, and the "Remove with" line, run, lifts a cap kept after it was printed.
+`dashboard/tests/touch-check.mjs`: nothing overflows at 375 px. Each test of the three new files fails without the
+code, checked with 89 broken versions of it, one behavior at a time, all run again after the final review.
+
+**The CI.** On 2026-11-11 the step that installs Chrome on GitHub's arm64 runner hung four times in apt-get, on a name
+the runner could not resolve (ports.ubuntu.com), until each attempt was cancelled by hand. The fifth passed in 29 s. It
+now ends by itself after 10 minutes, and the download of Google's key has a deadline and three tries
+(`curl --retry 3 --max-time 60`). apt's own tries and timeouts (3, and 30 s) were already the runner's, and bound no
+name that does not resolve: none is added. `tests/test_chrome_step.py` holds the two guards, and fails when either is
+removed: the step's `timeout-minutes`, a whole number of at most 15, and on the curl line a `--max-time` and a
+`--retry` of 1 or more.
+
+**The final review.** A second review, of the whole release, found three defects and a fix that overstated itself. A
+cap set or lifted whose file could not be written or removed said what the next start sets from the change asked, not
+from the file left: a full disk said nothing would set again a cap its file still named, and a lift whose file was a
+folder said the next start would set one. The message now reads the file, and a cap its file already names is not
+written again, so a start on a full disk no longer fails the cap it has just set. A cap set whose file was not kept
+read "failed (exit code 0)" in the dock and the Logs view: the job ends 1, and the call's 0 stays in its log. A kept
+cap whose try failed at the start stayed lit while the GPU ran at its own clocks: None is lit then, and the state still
+says the kept cap is not set. And the CI's fix above is brought back to what bounds the step: the options it gave apt
+were the runner's own. The review added 4 tests and changed 5 others.
+
+**The code review.** A code review of the branch followed. Its first finding, that the cockpit could not end a `sudo
+nvidia-smi` that hangs and would wait for it for good, was tried on the reference box and does not hold: sudo 1.9.15p5
+keeps its caller's real user ID, and the cockpit's user ended a `sudo sleep` it had started. One finding is fixed: when
+the job that sets the kept cap again cannot be started at the cockpit's start, the view said "being set" for good, and
+now says the kept cap is not set and that its last try failed. One limit is added to docs/cockpit.md: that start was
+run from a start of the cockpit, not from a cold boot of the box. One test is new.
+
+**What an update does.** The cockpit's sudoers file is written again with its four new lines, by the update's own sudo,
+checked by `visudo` before it lands, as at every update that installs the cockpit (`--no-cockpit`, `--no-service` and
+`--no-start` leave it as it was: a cockpit that runs there anyway says so when sudo refuses, and names
+`./dashboard/install-dashboard.sh`). No cap is set: the setting starts at None, and nothing changes for a box that does
+not use it. The cockpit restarts, as at every release. Engines, lanes and the proxy do not change.
+
+**After the push.** The pull request ran GitHub's CI on its runners before `main` moved: 95 steps, none skipped, in 10
+min 36 s. Merged as a fast-forward, `main` passed its own run on 6fd0f5a at the first try (95 steps, none skipped, 10
+min 39 s). On the reference box the final tree passed the CI in 570 s (53 steps, none skipped) and, beside it, the pass
+in one process in 1,834 s. The reference box updated in 1 min 37 s by the README's command (get.alzeo.ai): the 27B and
+the proxy kept running, the cockpit restarted and serves v1.47.0, its sudoers file was written again with the four new
+lines, and of the configuration nothing else changed but the record of what is installed. No cap was set.
+
+The cap was then run from the cockpit's service, on the code as released, as the notes above say. By the Machine view's
+own path (a session, the CSRF token, the action), 2,400 MHz was set: the job ended 0 in one second with nvidia-smi's
+words in its log, the file kept `{"cap": "2400"}`, and nvidia-smi read 2,392 MHz four seconds later. The cockpit's
+service was restarted: a job of origin `boot` set the cap again, the audit log has its argv (`sudo -n
+/usr/bin/nvidia-smi -lgc 0,2400`), and the view's state said 2,400 MHz, set at the start. None then lifted it: the file
+was removed, and nvidia-smi read 2,411 MHz four seconds later. The reference box still carries the broader sudoers rule
+of the study, so this run does not show the four lines alone, which the run in a container does. On the 27B the
+production checks passed, and so did the eight real clients (Claude Code, opencode, Hermes, pi, the OpenAI and
+Anthropic SDKs, fetch under Node and under Bun, LiteLLM). The cockpit showed no banner on any of its views and no
+JavaScript error, and its panel read "none, lifted at 11:46: the GPU runs at its own clocks". No client matrix was run:
+this release touches no lane, no engine, no unit and not the proxy.
+
+## v1.46.4 (2026-11-11): the Qwen3.8 Flash-Next FP4-Local lane answers at the lean effort by default, as the other Qwen lanes do
+
+**At `xhigh`, the lane often answered nothing.** A request that names no reasoning effort got `xhigh` on the Qwen3.8
+Flash-Next FP4-Local lane, the default its model card ships and the one it served since v1.37.0 (Hasan's choice of
+2026-10-19), where the 27B and flash lanes give `lean` (LEAN.md). Measured on the reference box on 2026-11-11, through
+the proxy, 4 requests at a time, at the card's sampling (temperature 1.0, top_p 0.95, top_k 20): asked for a short
+story of about 800 characters, in English and in French, within 5,000 tokens, the lane answered nothing 12 times of 16
+at its default and 12 of 16 with `xhigh` asked by name, 24 of 32 in all, every token spent reasoning, where the model
+counts the letters one by one; at `lean`, `medium` and `low`, it answered 24 times of 24. A long JSON answer (a drug's
+interactions) came back 4 times of 4 at the default, but with 21,260 tokens out in median, 19,145 of them reasoning, in
+1,007 s, and asked for `xhigh` by name 2 answers of 4 came back empty at 32,000 tokens, 3 of 3 at temperature 0; at
+`lean` 8 times of 8 in readable JSON, with 1,427 tokens, 819 of them reasoning, in 59 s, and in 97 s at `medium`, 87 s
+at `low`. One limit stays at every level that reasons: a story of exactly 300 characters came back empty 13 times of 16
+at `xhigh` or at the default, and 11 of 12 at `lean`, `medium` and `low`. The length of a prompt is not the cause:
+listing the release headings of the first 6,000 to 48,000 characters of this CHANGELOG (1,828 to 13,681 tokens of
+prompt), the lane was right 24 times of 24, 16 at `xhigh` and 8 at `medium`, with 129 to 345 tokens of reasoning.
+
+**`lean` by default, `xhigh` an option.** `install-flash-local.sh` writes the lane's chat template with `lean` as its
+default, as on the other Qwen lanes, and says so to the patcher (`LEAN_DEFAULT=1`): left unset, `patch-template.py`
+keeps the default of the template already installed, and every box would have stayed at `xhigh`. Where a template that
+defaulted to `xhigh` is about to default to `lean`, the installer says it once, with the command that keeps `xhigh`,
+and says nothing to a run that names a level. `FLASH_LOCAL_EFFORT=xhigh` gives the template the card's `xhigh` back,
+`lean` or empty the default, and any other value is refused with the two it takes. The choice is kept for the runs
+after in `~/.config/qwen38/flash-local-effort`, as the window of `FLASH_LOCAL_CONTEXT` is in a file of its own: a Load
+from the cockpit writes the template again with none of the user's environment. It is kept with the template that took
+it, by a stage and by `--units-only` alike, so a run refused after its template was written (a window refused) does not
+leave a template without its choice, and where no template is written (`--prepare`, and `--units-only` before the
+checkpoint is in the cache) by the render of the unit. `--uninstall` removes it with the lane's other files.
+`./install.sh` does not read the variable, says so and names the command, as it does for the window. opencode's
+provider for the lane (`oc-flash-local.py`) keeps the order of its four levels, `xhigh` first as since v1.37.0:
+opencode sends no level when none is picked, so the order decides no request, and another one would have rewritten the
+generated config and restarted the Agent view's server on every box at its update. `pi-gen.py` starts omp, which sends
+its level with every request, at the lane's default as its installer chose it (`lean`, or the `xhigh` kept), read in
+that choice and not in the template, which an update writes after omp's config. The CI's check of every lane's template
+(`tests/lane-templates-check.py`) renders this one at `lean`. The lane's page, its model page, the README,
+BENCHMARKS.md, `docs/clients.md`, `docs/opencode.md`, `docs/pi.md` and the cockpit's note on the lane say `lean` where
+they said `xhigh`, and the lane's page has a section on the level, with these measures. The figures measured at `xhigh`
+keep their numbers and say their level: `bench.sh`'s reference for the lane, a greedy median of 55.1 to 55.4 tok/s
+(2026-10-20), was measured at `xhigh`, and a run of `bench.sh`, which names no level, now measures `lean` and says it
+compares with that reference only on a box that keeps `xhigh`. The lane's measures at `lean` (47.4 tok/s alone and
+106.6 in all at 8 requests on real text, GSM8K and HumanEval) are its default's again.
+
+**Tests.** `tests/test_flash_local_stage.py`: the template a stage writes has `lean` as its default, and a
+`LEAN_DEFAULT=0` left in the shell does not change it; `FLASH_LOCAL_EFFORT=xhigh` writes `xhigh`, kept for the stage
+after with no variable, and `lean` or empty takes it back; an unknown value is refused and changes neither the template
+nor the choice; a template written as v1.46.3 wrote it goes to `lean` at the next run (the patcher alone keeps it at
+`xhigh`), which says so once; a level given with a window that is refused is kept with its template, by a stage and by
+`--units-only`; a run that names a level is not told the lane went to `lean`; `--units-only` keeps the choice before
+the checkpoint is in the cache, and `--prepare` keeps it too; the provider a Load adds keeps the order of its levels;
+`install.sh` unsets `FLASH_LOCAL_EFFORT` and names the command. `tests/test_pi_gen.py`: omp starts at the level the
+lane's installer chose, whatever the template installed says and whatever order the artifact lists.
+`tests/test_flash_local_uninstall.py`: `--uninstall` removes the choice. `tests/test_lane_templates_check.py`: the
+check reads the lane at `LEAN_DEFAULT=1`. Each of these tests, new or changed, fails on v1.46.3 and passes here, but
+the one of the order, which guards what v1.46.3 did.
+
+**Two tests of the pair, steadied.** The first run of `main` on v1.46.3 failed on two tests of
+`tests/test_proxy_pair_one_model_inprocess.py` that had passed eleven minutes earlier. One sends two requests in a row
+to a box whose engine dies: a handler leaves the pair's count a moment after its client read the last byte, and sent in
+that moment the second request went to the other box, whose answer has no death in it. The test waits for the count to
+be 0 before each read: with a generation counted 0.5 s longer, the test as it was fails as on the runner and this one
+passes. The other waited for "refused this box's certificate" in the journal of a box whose certificate the other box
+refuses. Under TLS 1.3 the refusal comes after this box's side of the handshake, and when the other box had closed the
+connection before the request went out, this box said "does not answer (EOF occurred in violation of protocol)": the
+request ran here either way, as it must. The test takes the alert or the end of the connection (that EOF, a reset, a
+broken pipe) and still refuses a box said to have had the request. Saying the refusal in that case too is left to a
+version that changes the proxy.
+
+**What an update does.** The lane's chat template is written again with `lean` as its default where its checkpoint is
+in the cache, and the installer says so once (elsewhere, and on a box updated with `--no-flash-local`, the lane's next
+Load writes it), and its unit is written again for one comment, which named `xhigh`. A vLLM lane that serves is not
+restarted by an update: it serves the template it started with, `xhigh` by default, until its next start, which the
+installer says ("NOTE: Qwen3.8 Flash-Next FP4-Local runs older files than the ones installed now (its unit, its runtime
+or its start scripts); it runs these after: sudo systemctl restart qwen38-flash-local.service   (or Load it again from
+the cockpit)") and the cockpit shows. `FLASH_LOCAL_EFFORT=xhigh ./install-flash-local.sh --units-only`, then a Load of
+the lane, keeps the card's level, and an update keeps the level chosen. A box installed with `LEAN_DEFAULT=0` keeps
+`xhigh` on the 27B and flash lanes; that setting never reached this lane, whose own is `FLASH_LOCAL_EFFORT`, and it
+goes to `lean` there too. A client can always name a level per request (`reasoning_effort`). The generated opencode
+config does not change, so the Agent view's server is not restarted for this lane, and a turn that picks no variant
+names no level, as before. omp's generated config is written with `lean` for the lane at the update itself: omp names
+its level with every request, so its turns are at `lean` once that config is copied again where omp reads it
+(docs/pi.md), on a lane that still serves its old template too. The proxy does not change; the cockpit restarts, as at
+every release, and its note on the lane says `lean`.
+
+**After the push.** The pull request ran GitHub's CI on its runners before `main` moved: 95 steps, none skipped, in 10
+min 54 s. Merged as a fast-forward, `main` passed its own run on 8f309a3 at the first try (95 steps, none skipped, 11
+min 7 s): the two tests of the pair steadied here held. On the reference box the final tree passed the CI in 564 s (53
+steps, none skipped) and, beside it, the pass in one process in 1,833 s. The reference box updated in 1 min 36 s by the
+README's command (get.alzeo.ai): the 27B and the proxy kept running, the cockpit restarted and serves v1.46.4, the
+Agent view's server was kept, and the installer said the change of level once, with the command that keeps `xhigh`.
+FP4-Local was not serving: its template was written with `lean`, its unit for its comment, and of the configuration
+nothing else changed but the record of what is installed. The client matrix then loaded each of the seven text lanes
+from the cockpit's path and ran the eight real clients on each (Claude Code, opencode, Hermes, pi, the OpenAI and
+Anthropic SDKs, fetch under Node and under Bun, LiteLLM): 56 cases of 56 passed, in 1 h 11 min, FP4-Local ready in 652
+s.
+
+The matrix shows that the clients work, not that the default moved, so the lane was loaded once more and asked. A
+one-word request that names no level cost the 109 prompt tokens of one that names `lean` (53 at `xhigh`). At that
+default the eight "about 800 characters" requests were all answered, and so were the eight long JSON answers, each one
+parsed, in a median of 93.8 s and 2,283 output tokens, 1,537 of them reasoning (59 s and 1,427 tokens for the morning's
+eight at `lean`, 1,007 s and 21,260 at the default of v1.46.3). The four "exactly 300 characters" requests spent their
+5,000 tokens reasoning, as at every level that reasons. An agent's conversation that grows (a system prompt of 40,000
+tokens, four turns, through the proxy) found its prefix in the cache from the second turn, with reasoning and without:
+22 to 127 tokens computed again, and a first token in 0.31 to 0.43 s against 17.7 s cold. The 27B came back in 223 s.
+On it the production checks passed, and so did the eight real clients. The cockpit showed no banner on any of its
+views, and no JavaScript error.
+
+## v1.46.3 (2026-11-11): a room check says GiB where it counts in GiB, and each vLLM lane's installer names its lane by its official name
+
+**A room check counted in GiB and said GB.** Every room check of the installers, of a lane's first Load and of the
+switch holds what `df -BG` prints, which is GiB, against a need counted in GiB, and its refusal said both in "GB":
+"Need ~45 GB free for the checkpoints and caches [...] found 44 GB" on a disk that has 47.2 GB free, where the README
+gives the same check as 49 GB. v1.46.1 gave each size one figure in its unit and left these messages, which its review
+listed. They say GiB now: the five refusals of `install.sh` (the checkpoints and caches, the Docker image, the two on
+one disk, the flash lane's PLE table alone and beside the image), the three of `install-image.sh`, the three of
+`vllm-lane.sh`, the ones of `install-video.sh` and `install-speech.sh`, a first Load's two (`lanes.sh`,
+`prepare-lane.sh`), and the three refusals and the "download failed" line of `switch-model.sh`. So do the parts those
+refusals name, "the 31 GiB Docker image" of `install.sh` and the video checkpoint's share in the switch's, and the line
+of `install-image.sh` and of `install-video.sh` that says what is left of the checkpoint to download, which they count
+in whole GiB. The comments that quoted or described these figures follow them. `ckpt-fetch.py`, which
+compares in bytes the free space it is handed in GiB and a need in GB of 10^9 bytes, says each side in its own unit:
+"10 GiB free in the cache, and org/model needs about 34 GB more". `ple-table.py` divides bytes by 10^9 and keeps its
+GB. No check asks for more or for less than it did: the words change, the numbers do not.
+
+**The vLLM lanes are named by their official names.** The installers of Kolibri-1, Nemotron 3.5 Bolt and Nemotron 3.5
+Super VL named their lane "Kolibri", "Nemotron" and "Super VL" in the sentences they share (`VLANE_SHORT` in
+`vllm-lane.sh`: a lane that starts at boot and whose new unit mounts what is not there yet, a lane that runs older
+files than the ones installed, and the line of `lanes.sh` that gives the boot back to the lane that had it). They name
+it as every other line of a run does. The first step of three installers said "Preflight (Bolt:", "(Super VL:" and
+"(FP4-Local:", `check-pins.sh` headed three lanes' pins "Kolibri lane", "Nemotron lane" and "Nemotron Super lane", and
+three refusals of `switch-model.sh` said "the Kolibri checkpoint" and "the Kolibri unit": the official names there too.
+
+**Three figures and two sentences.** `vllm-lane.sh` said "79 GB to download" of what is left of a lane's pin, which is
+rounded up: "about 79 GB to download". The copies of the Qwen3.8 Flash-Next FP4-Local lane's n-gram table are 32.31 GB,
+which the README's list of sizes, all rounded up, gave as 32 and the installer's help added as 962 GB for the whole box
+with the cache on another disk: 33 and 963, as the lane's own pin says. `docs/pi.md` told a pi user who has a
+`models.json` to merge "the `qwen38` and `flashnext` providers" of a file that carries one provider per installed lane,
+seven today. `pi-gen.py`'s header said Kolibri alone is sent its effort, where its table sends theirs to Kolibri-1, the
+two Nemotron lanes and Ornith 1.5 122B.
+
+**Left as it is, and why.** "about 34 GB" for the image checkpoints (33.13 and 32.49), "about 26 GB" and "about 77 GB"
+in the cockpit's notes for Nemotron 3.5 Bolt and Super VL (25.08 and 76.38) are the lanes' pins, rounded up, said with
+"about". The Qwen3.8 Flash-Next FP4-Local checkpoint (102.26) stays "102 GB", and its table's seven files (32.31) "32
+GB", where the docs and the cockpit say their size: a size is said to the nearest GB, and a sum or a room rounds up
+(103 and 33 in the lane's pin). The image lane's "46 GB (34 checkpoint, 12 runtime and its build)"
+is the sum of two figures rounded up (33.13 and 11.81), and the help, the README, the lane's page and two tests say
+it the same way. The two comments "31 GB of weights" in the image lane's unit template count in GiB: a template's
+comment is written into the unit, and changing them would rewrite that unit on every box for two words.
+
+**Tests.** `tests/test_room_unit_and_lane_names.py`, new: no script says "GB" of a figure `df -BG` gave, of a need
+held against one, of what is left of a checkpoint counted in GiB or of the Docker image in its label (the rule is shown
+to read the old wording and to pass the new: it finds 24 lines in v1.46.2 and none now), the scripts still have their
+room messages, each vLLM lane's installer names its lane by the title `lane_registry.py` gives it, as do the first
+step of four of them and `check-pins.sh`. Nine test files that quoted the messages quote them in GiB, and one of them
+the "about" of a download.
+
+**What an update does.** Scripts, documentation and tests only: no unit template, no file of the proxy and none of the
+cockpit changes. The cockpit restarts, as at every release: it reads the release's number in CHANGELOG.md at its start.
+
+**After the push.** The pull request ran GitHub's CI on its runners before `main` moved: 95 steps, none skipped, in 10
+min 41 s. Merged as a fast-forward, `main` failed its first run on ecf0c33, on two tests of
+`tests/test_proxy_pair_one_model_inprocess.py`, which this version does not touch and which had passed eleven minutes
+earlier on the pull request: in `single`, a proxy of the test could not open its pair port ("Address already in use"),
+and in `suite`, a test of a stream that dies while its client reads did not find the engine's error in what the client
+had read. The failed jobs were run again and passed: 95 steps, none skipped. The two tests are unstable on the runners:
+a defect of the tests, to be fixed in a later version, not of this one. On the reference box the final tree passed the
+CI in 564 s (53 steps, none skipped) and, beside it, the pass in one process in 1,827 s. The reference box updated in 1
+min 35 s by the README's command (get.alzeo.ai): the 27B and the proxy kept running, the cockpit restarted and serves
+v1.46.3, no unit changed, and of the configuration only the record of what is installed. On the 27B the production
+checks passed, and so did the eight real clients: Claude Code, opencode, Hermes, pi, the OpenAI and Anthropic SDKs,
+fetch under Node and under Bun, and LiteLLM. The cockpit showed no banner on any of its views, and no JavaScript error.
+Nothing that serves changed, so the client matrix was not run again.
 
 ## v1.46.2 (2026-11-10): the CI of a push takes a little over nine minutes where it took thirty, and the pass it no longer makes runs every night and before a release
 

@@ -7,8 +7,8 @@ Requires=docker.service
 # directions (Conflicts= alone orders nothing; measured with throwaway units on the
 # reference box's systemd 255, 2026-09-24). Until v1.18.7 only the image lane said so,
 # and two text lanes could run side by side, or both start at boot if both were enabled.
-Conflicts=qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
-After=network-online.target docker.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
+Conflicts=qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
+After=network-online.target docker.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 
 [Service]
 Type=simple
@@ -35,6 +35,10 @@ ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-secrets.sh
 # (usage.prompt_tokens_details.cached_tokens, and cache_read_input_tokens beside input_tokens on
 # /v1/messages), which the engine counts anyway. Asked in discussion #49, measured on this lane
 # on 2026-10-24: every client did its task, and the throughput did not move.
+# --enable-linear-replayssm-spec --hybrid-cache-checkpoints-level 3: the ReplaySSM ring for the DFlash
+# draft, and checkpoints kept at every prefix, which v1.0.0 needs to hold v0.5.22's pool and multi-agent
+# rate (measured on the box against v0.5.22, mes-20261202-1346: pool 905,273 to 1,102,114 tokens; 24 agents
+# x 4 turns 81.0 to 96.4 tok/s, first token p50 65.2 to 45.4 s; GSM8K 250 0.988 to 0.992).
 ExecStart=/bin/bash -c 'exec /usr/bin/docker run --rm --name qwen38-sglang --gpus all \
   --memory 100g --memory-swap 100g --shm-size 16g --network host --ipc=host \
   -e TORCHINDUCTOR_CACHE_DIR=/cache/inductor -e SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 -e HF_HUB_OFFLINE=1 \
@@ -59,6 +63,7 @@ ExecStart=/bin/bash -c 'exec /usr/bin/docker run --rm --name qwen38-sglang --gpu
     --mamba-radix-cache-strategy extra_buffer --mamba-ssm-dtype bfloat16 \
     --max-mamba-cache-size 96 --max-running-requests 8 \
     --num-continuous-decode-steps 2 --sleep-on-idle \
+    --enable-linear-replayssm-spec --hybrid-cache-checkpoints-level 3 \
     --enable-metrics --enable-cache-report \
     --reasoning-parser qwen3 --tool-call-parser qwen3_coder \
     --chat-template /out/chat-template-sglang.jinja \

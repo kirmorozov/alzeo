@@ -27,6 +27,13 @@ LANES = {
     "qwen38-nemotron-super.service": ("qwen38-nemotron-super.service.template",),
     "qwen38-flash-local.service": ("qwen38-flash-local.service.template",),
     "qwen38-ornith-122b.service": ("qwen38-ornith-122b.service.template",),
+    "qwen38-flash-unsloth.service": ("qwen38-flash-unsloth.service.template",),
+    "qwen38-image-h3.service": ("qwen38-image-h3.service.template",),
+    "qwen38-transcribe.service": ("qwen38-transcribe.service.template",),
+    "qwen38-lfm25.service": ("qwen38-lfm25.service.template",),
+    "qwen38-lfm3.service": ("qwen38-lfm3.service.template",),
+    "qwen38-inkling.service": ("qwen38-inkling.service.template",),
+    "qwen38-qwen4-35b.service": ("qwen38-qwen4-35b.service.template",),
 }
 ALL = set(LANES)
 

@@ -1,0 +1,10 @@
+[2026-11-29 02:34:09] Hybrid SWA model detected. architectures=['Inkling2LoopForConditionalGeneration']
+[2026-11-29 02:34:09] Failed to get GPU memory capacity from nvidia-smi. Falling back to torch.cuda.mem_get_info(). Reported total GPU memory per devi
+[2026-11-29 02:34:12] DSpark draft weights are bundled in the target checkpoint; defaulting --speculative-draft-model-path to --model-path (thinkingma
+[2026-11-29 02:34:16] server_args={'model_path': 'thinkingmachines/Inkling-2-Mini', 'tokenizer_path': 'thinkingmachines/Inkling-2-Mini', 'tokenizer_mo
+[2026-11-29 02:34:32 PID135] Init parallel begin.
+[2026-11-29 02:34:34 PID135] Init parallel ends. elapsed=2.32 s
+[2026-11-29 02:34:44] Multimodal processor concurrency enabled with 2 isolated worker threads (auto).
+[2026-11-29 02:34:51 PID135] Memory baseline taken. mem usage=0.00 GB
+[2026-11-29 02:34:51 PID135] Load weight begin. avail mem=113.40 GB
+[2026-11-29 02:34:53 PID135] Found local HF snapshot for thinkingmachines/Inkling-2-Mini at /root/.cache/huggingface/hub/models--thinkingmachines--Ink

@@ -21,7 +21,11 @@ import installer_wall as wall  # noqa: E402
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SIDE = {"install-image.sh": "image", "install-video.sh": "video", "install-kolibri.sh": "kolibri",
         "install-nemotron-super.sh": "nemotron-super", "install-flash-local.sh": "flash-local",
-        "install-ornith-122b.sh": "ornith-122b"}
+        "install-ornith-122b.sh": "ornith-122b", "install-flash-unsloth.sh": "flash-unsloth",
+        "install-image-h3.sh": "image-h3", "install-transcribe.sh": "transcribe", "install-lfm25.sh": "lfm25",
+        "install-lfm3.sh": "lfm3", "install-inkling.sh": "inkling", "install-qwen4-35b.sh": "qwen4-35b",
+        "install-embeddings.sh": "embeddings",
+        "install-clipstral.sh": "clipstral", "install-ocr.sh": "ocr"}
 SOURCE = '. "$HERE/lanes.sh"\n'
 
 
@@ -98,10 +102,10 @@ class TheSwitch(unittest.TestCase):
         src = '. "$REPO_DIR/lanes.sh"\n'
         after = text.split(src, 1)[1].splitlines()
         self.assertTrue(after[1].startswith('[ "$(box_mem_class)" != 64 ] || target_fits "$CHOICE"'), after[1])
-        for choice, goes in (("stock", True), ("uncensored", True), ("nemotron", True), ("fp8", False),
+        for choice, goes in (("stock", True), ("uncensored", True), ("arete", True), ("daisyrose", True), ("nemotron", True), ("fp8", False),
                              ("uncensored-fp8", False), ("flash", False), ("image-turbo", False),
                              ("video", False), ("kolibri-nvfp4", False), ("nemotron-super", False),
-                             ("flash-local", False), ("ornith-122b", False)):
+                             ("flash-local", False), ("ornith-122b", False), ("flash-unsloth", False)):
             with self.subTest(choice):
                 rc, out, err = bash(f'CHOICE={choice}\n{after[1]}\necho "went on"', "64")
                 self.assertEqual(rc == 0 and out == "went on\n", goes, err)
@@ -463,7 +467,8 @@ class TheRunSaysIt(unittest.TestCase):
         # lane's own installer; a lane that fits, with its unit, goes on to it
         units = wall.units_dir({"qwen38-nemotron.service": "[Service]\n"})
         script = wall.walled("prepare-lane.sh", at=PREPARE_SIDE, units=units)
-        for lane in ("image", "video", "kolibri", "nemotron-super", "flash-local", "ornith-122b"):
+        for lane in ("image", "video", "kolibri", "nemotron-super", "flash-local", "ornith-122b", "flash-unsloth", "image-h3",
+                     "transcribe", "lfm25", "lfm3", "inkling", "qwen4-35b", "embeddings", "clipstral", "ocr"):
             with self.subTest(lane):
                 env, record = wall.fenced_env(QWEN38_MEMORY_CLASS="64")
                 r = subprocess.run(["bash", script, lane], capture_output=True, text=True, timeout=60, env=env)
@@ -493,6 +498,7 @@ class TheRunSaysIt(unittest.TestCase):
     def test_the_lanes_that_fit_come_from_boxmem(self):
         r = subprocess.run([sys.executable, "-I", str(REPO / "boxmem.py"), "fitting", "--class", "64"],
                            capture_output=True, text=True)
+        # the embed lane is not among them: never measured on a 64 GB box, as the other lanes refused there
         self.assertEqual(r.stdout.split(), ["27b", "nemotron", "speech"])
         self.assertNotIn("the 27B and Nemotron 3.5 Bolt here", INSTALL, "a second list of them in install.sh")
 

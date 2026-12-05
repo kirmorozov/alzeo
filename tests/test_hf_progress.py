@@ -278,9 +278,10 @@ FETCH = (REPO / "ckpt-fetch.py").read_text()
 def reporting_from(file):
     """ckpt-fetch.py's reporting(), as it runs from `file`: it loads hf-progress.py beside itself."""
     tree = ast.parse(FETCH)
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reporting")
+    fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("progress", "reporting")]
     ns = {"__file__": str(file)}
-    exec(compile("import contextlib, importlib.util, os\n" + ast.get_source_segment(FETCH, fn), "ckpt-fetch.py", "exec"), ns)
+    exec(compile("import contextlib, importlib.util, os\n" + "\n".join(ast.get_source_segment(FETCH, fn) for fn in fns),
+                 "ckpt-fetch.py", "exec"), ns)
     return ns["reporting"]
 
 
@@ -307,8 +308,9 @@ class EveryFetchCountsItsBytes(unittest.TestCase):
     def test_a_container_gets_the_file_only_when_it_is_there(self):
         # beside ckpt-fetch.py in /opt/qwen38, where the docker callers mount both
         self.assertIn('if [ -f "$REPO_DIR/hf-progress.py" ]; then', SWITCH)
-        self.assertEqual(SWITCH.count('-v "$REPO_DIR/hf-progress.py:/opt/qwen38/hf-progress.py:ro")'), 5,
-                         "the text lanes', Kolibri's, Nemotron's, Flash FP4-Local's and Ornith's")
+        self.assertEqual(SWITCH.count('-v "$REPO_DIR/hf-progress.py:/opt/qwen38/hf-progress.py:ro")'), 9,
+                         "the text lanes', Kolibri's, Nemotron's, Flash FP4-Local's, Ornith's, LFM2.5's, LFM3's, Inkling's "
+                         "and Qwen4 35B-A3B's")
         self.assertIn('"${DL_TOKEN_ARGS[@]}" "${DL_PROGRESS_ARGS[@]}"', SWITCH)
         self.assertNotIn("QWEN38_REPO_DIR", SWITCH, "the script finds it beside itself")
         install = (REPO / "install.sh").read_text()
@@ -332,9 +334,11 @@ class EveryFetchCountsItsBytes(unittest.TestCase):
     def test_bars_go_only_without_a_terminal(self):
         self.assertIn('DL_NO_BARS=""; [ -t 1 ] || DL_NO_BARS=1', SWITCH)
         # the text lanes', the image lane's, the video lane's, the Kolibri lane's, the Nemotron lane's,
-        # the Qwen3.8 Flash-Next FP4-Local lane's (its checkpoint and, on its DFlash2 target, its drafter)
-        # and the Ornith lane's
-        self.assertEqual(SWITCH.count('HF_HUB_DISABLE_PROGRESS_BARS="$DL_NO_BARS"'), 8, "all eight fetches")
+        # the Qwen3.8 Flash-Next FP4-Local lane's two (its checkpoint and, on its DFlash2 target, its drafter),
+        # the Ornith lane's, the MiniMax-H3-Image lane's two (its checkpoint
+        # and its text encoder), the Liquid AI LFM2.5 24B-A2B lane's (its checkpoint and its draft, in one loop), the
+        # Liquid AI LFM3 lane's, the Inkling 2 Mini lane's and the Qwen4 35B-A3B lane's
+        self.assertEqual(SWITCH.count('HF_HUB_DISABLE_PROGRESS_BARS="$DL_NO_BARS"'), 14, "all fourteen fetches")
 
 
 @contextlib.contextmanager

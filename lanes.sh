@@ -12,6 +12,16 @@
 # one record there is no chain to follow, and no loop to close.
 LANES_UNIT_DIR="${LANES_UNIT_DIR:-/etc/systemd/system}"
 
+# Through a company proxy (http_proxy, and no no_proxy), curl sent each local probe there, the box's key in its
+# Authorization header, and took the proxy's page for the engine's answer (found 2026-11-30): this box's own addresses
+# never go through one, for every script that sources this one.
+if [ -n "${http_proxy:-}${HTTP_PROXY:-}${https_proxy:-}${HTTPS_PROXY:-}${all_proxy:-}${ALL_PROXY:-}" ]; then
+  for _v in no_proxy NO_PROXY; do
+    case ",${!_v:-}," in *,127.0.0.1,*|",*,") ;; *) export "$_v=127.0.0.1,localhost${!_v:+,${!_v}}" ;; esac
+  done
+  unset _v
+fi
+
 # The box's memory class and the lanes that fit it, from boxmem.py beside this file: 128, or 64 for
 # the 64 GB DGX Spark NVIDIA's partners ship from 2026-10-23, which gets only the lanes that fit it.
 _lanes_dir(){ case "${BASH_SOURCE[0]}" in */*) echo "${BASH_SOURCE[0]%/*}" ;; *) echo . ;; esac; }
@@ -185,12 +195,55 @@ text_lane_prepared(){  # $1 flash|27b
 # there, the unit keeps its date, the one lane_serves_older and engine-inputs.py go by, which leaves
 # those lines out too. Prints same, deps (only those lines changed) or new.
 UNIT_DEP_KEYS='^(Description|Documentation|Wants|Requires|Requisite|BindsTo|PartOf|Conflicts|After|Before)='
+# An update downloads nothing large (decisions 1404 and 1408 to 1410 of Hasan, 2026-11-16 and 17): an installer that
+# sets PENDING_PUT=1 on an installed box puts a lane's new unit in place only when this box has everything it reads.
+# When it does not, while the unit in place has all it reads (the lane serves, or can, as it is), the new one waits in
+# $CONFIG_DIR/pending/<unit>, what it lacks beside it (<unit>.needs): the lane keeps serving what it served, at its next
+# boot too, and its Load from the cockpit downloads what it lacks, then puts that unit in place. Prints pending.
+# A unit in place that already lacks what it reads (a lane never loaded, or emptied) has nothing to keep: the new one
+# goes in place, and the lane's Load prepares it, as before. Nor when unit_needs cannot conclude on the unit in place
+# (docker did not answer, the cache cannot be read: an "unknown" line): it keeps serving what it served, the new one
+# waits, never the reverse (review of v1.52.0, 2026-11-19). PENDING_FORCE=1 waits the new unit even when it reads
+# nothing the box lacks, and even when the unit in place already lacks what it reads too (install.sh's
+# side_install, when a side lane's runtime moved: the new unit must not run on the old venv at the lane's next
+# boot, and the wait is what tells the lane's Load to prepare, the venv again, then pose it).
+# Whether a rendered unit or launcher waits for its lane's Load while the one in place stays: this very decision,
+# one reading for unit_put and for install.sh's flash launcher, not two copies that diverge (fourth review of
+# v1.52.0, 2026-11-19, GLM 5.3: the launcher's own test read an "unknown" line, not empty, as "the launcher in
+# place lacks its image", and the new launcher, which read a checkpoint absent, went in place; and a PENDING_FORCE
+# unit went in place when the unit in place already lacked what it reads, losing the moved runtime in silence).
+unit_put_waits(){  # $1 the rendered unit or launcher, $2 the one in place
+  local new_needs old_needs
+  [ "${PENDING_FORCE:-0}" = 1 ] && return 0
+  new_needs="$(unit_needs "$1")"; old_needs="$(unit_needs "$2")"
+  # an "unknown" line on the unit in place: unit_needs could not conclude on it (docker did not answer, the
+  # cache cannot be read), so it keeps serving what it served and the new unit waits for its Load, never the
+  # reverse (review of v1.52.0, 2026-11-19: a docker down during the update made the unit in place look
+  # emptied, and the new unit, whose checkpoint was not there, went in place)
+  { [ -z "$old_needs" ] || ! printf '%s\n' "$old_needs" | grep -qv '^unknown '; } && [ -n "$new_needs" ]
+}
+# The revision an image or video unit says it serves of a repository (X-Checkpoint=, its template says why); nothing for
+# a unit without the line, or one that names another repository.
+unit_checkpoint_rev(){  # $1 a unit, $2 the repository
+  { grep -m1 -F "X-Checkpoint=$2@" "$1" 2>/dev/null || true; } | { grep -E '^X-Checkpoint=' || true; } | sed 's/.*@//'
+}
 unit_put(){  # $1 the rendered unit, $2 where it goes (root's: read and written with sudo)
   # Each step returns on its failure: a function run in $(...) does not stop at one under set -e,
   # and the caller, which assigns what it prints, stops on that return.
-  local old
-  if [ -f "$2" ] && sudo cmp -s "$1" "$2"; then echo same; return 0; fi
-  if [ -f "$2" ] && cmp -s <(sudo cat "$2" | grep -vE "$UNIT_DEP_KEYS" || true) <(grep -vE "$UNIT_DEP_KEYS" "$1" || true); then
+  # PENDING_FORCE=1 (install.sh's side_install, when a side lane's runtime moved): the rendered unit waits
+  # even when it reads nothing the box lacks and is identical to the one in place, or it would run on the old
+  # venv at the lane's next boot (review of v1.52.0, 2026-11-19, GLM 5.3).
+  local old keys="$UNIT_DEP_KEYS"
+  if [ "${PENDING_FORCE:-0}" != 1 ] && [ -f "$2" ] && sudo cmp -s "$1" "$2"; then unit_pending_clear "$2"; echo same; return 0; fi
+  if [ "${PENDING_PUT:-0}" = 1 ] && [ -f "$2" ] && unit_put_waits "$1" "$2"; then
+    unit_pending_put "$1" "$2" || return 1
+    echo pending; return 0
+  fi
+  unit_pending_clear "$2"
+  # a unit from before its X-Checkpoint line takes it, and the words that say it, as it takes those lines: the engine
+  # serves what it served
+  if [ -f "$2" ] && grep -q '^X-Checkpoint=' "$1" && ! sudo cat "$2" | grep '^X-Checkpoint=' >/dev/null; then keys="$keys|^X-Checkpoint=|^#"; fi
+  if [ -f "$2" ] && cmp -s <(sudo cat "$2" | grep -vE "$keys" || true) <(grep -vE "$keys" "$1" || true); then
     old="$(stat -c %Y "$2")" || return 1
     sudo install -m 644 "$1" "$2" || return 1
     sudo touch -m -d "@$old" "$2" || return 1
@@ -198,6 +251,275 @@ unit_put(){  # $1 the rendered unit, $2 where it goes (root's: read and written 
   fi
   sudo install -m 644 "$1" "$2" || return 1
   echo new
+}
+
+# One bounded call to docker: a daemon that does not answer (suspended, not refusing) must not hold an update
+# forever, and a probe that ran out answers like one that refused, which unit_needs says "unknown", never
+# "missing" (fourth review of v1.52.0, 2026-11-19, GLM 5.3, "à vérifier": the two probes of unit_needs had no
+# delay). The bound is generous for a healthy daemon, which answers both in well under a second.
+docker_probe(){  # same argv as docker
+  timeout -k 2 "${QWEN38_DOCKER_PROBE_TIMEOUT:-10}" docker "$@"
+}
+
+# What a unit reads at a path it names by itself (--model-path, or --speculative-config.model with a path):
+# nothing when the box has it whole, "path <path>" when it lacks it. A bare snapshot folder
+# (.../hub/models--<org>--<name>/snapshots/<commit>, nothing after it, as the MiniMax-H3-Image lane's unit names
+# its model, install-image-h3.sh's MODEL_SNAP) is whole only when every shard its index names is in it, read as
+# ckpt_cached reads a checkpoint by repo and revision: a begun fetch of the revision leaves the folder there
+# and must not read as whole (fourth review of v1.52.0, 2026-11-19, GLM 5.3: [ -e ] read it as whole, and
+# unit_put posed the unit reading it). Any other path exists or it does not. A container's cache path
+# (/root/.cache/huggingface/..., as a unit that mounts the host's cache there names its GGUF) is read where
+# that mount puts it on the host, as the snapshot paths below.
+unit_path_needs(){  # $1 the path as the unit names it, $2 the cache the unit mounts (its hf)
+  local f="$1" dir rev repo
+  case "$f" in /root/.cache/huggingface/*) f="$2${f#/root/.cache/huggingface}" ;; esac
+  case "$f" in
+    */hub/models--*/snapshots/*)
+      dir="${f%%/snapshots/*}"; rev="${f##*/snapshots/}"; rev="${rev%/}"
+      if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+        repo="${dir##*/models--}"; repo="${repo/--//}"
+        ckpt_cached "$dir" "$rev" "$(ckpt_served "$repo")" || echo "path $f"
+      else
+        [ -e "$f" ] || echo "path $f"
+      fi ;;
+    *) [ -e "$f" ] || echo "path $f" ;;
+  esac
+}
+
+# What a lane's unit (or launcher) reads that this box does not have: one line each, "image <ref>" (by its digest or
+# its local build's tag, as docker names it), "checkpoint <repo>@<revision>" (whole, as ckpt_cached reads it, in the
+# cache the unit mounts), "draft <repo>@<revision>" (the 27B's DFlash2 draft, draft_in_cache, and the Nemotron lanes'
+# vLLM drafter), "path <path>" (a model the unit names by its path: a GGUF part, a snapshot folder), "table <folder>
+# (...)" (the FP4-Local lane's copies of its n-gram table), "unreadable <file>" (a unit this user cannot read), "unknown
+# ..." (this cannot conclude: docker did not answer, the cache cannot be read; unit_put keeps the unit in place on such a
+# line, never the reverse). Nothing when it has it all.
+unit_needs(){  # $1 a unit or a launcher (a file: read more than once)
+  local hf img repo rev f pre snap files seen=" " hf_known=1 want tgt copies=0 gone=0 dir=""
+  # a unit this user cannot read (root's 0600, as the image lane's were before a fix) is not taken for whole: its
+  # new unit goes in place as before v1.52.0 (Vibe's blind review of v1.52.0, Mistral Large 4)
+  [ -r "$1" ] || { echo "unreadable $1"; return 0; }
+  # the cache a container mounts, or the one a native lane names in its environment (the image and video lanes: code
+  # review of v1.52.0, read in the default cache they were not)
+  hf="$(unit_hf_cache "$1")"
+  # read to the end of the line: the cache's path may hold a space (a HOME with one), as the switch reads it
+  # (cut -d= -f3-) (fifth review of v1.52.0, 2026-11-19, GLM 5.3: [^ ]+ stopped at the space)
+  [ -n "$hf" ] || hf="$({ grep -m1 -oE '^Environment=HF_HOME=.*' "$1" || true; } | cut -d= -f3- | tr -s /)"
+  hf="${hf:-${HF_CACHE:-$HOME/.cache/huggingface}}"
+  # a cache that exists but cannot be read (a disk not mounted, a permission): nothing read from it can be
+  # concluded, and the line says unknown rather than missing (review of v1.52.0, 2026-11-19: a docker that did
+  # not answer, or an unreadable cache, made the unit in place look emptied, and a new unit whose checkpoint
+  # was not there went in place)
+  [ ! -e "$hf" ] || [ -r "$hf" ] || { hf_known=0; echo "unknown cache $hf"; }
+  # a daemon that does not answer (suspended, not refusing) is not asked forever: each probe is bounded, and a
+  # probe that ran out is the "did not answer" of the line below, never a missing image (fourth review of
+  # v1.52.0, 2026-11-19, GLM 5.3, "à vérifier": these two calls had no delay at all)
+  for img in $(engine_image "$1") $({ grep -oE '[A-Za-z0-9._/-]+@sha256:[0-9a-f]{64}' "$1" || true; }) \
+             $({ grep -oE 'qwen38-(kolibri|nemotron):[A-Za-z0-9._-]+' "$1" || true; }); do
+    case "$seen" in *" $img "*) continue ;; esac
+    seen="$seen$img "
+    if docker_probe image inspect "$img" >/dev/null 2>&1; then continue; fi
+    # the daemon not answering is not the image missing: said unknown, and unit_put keeps the unit in place
+    if docker_probe info >/dev/null 2>&1; then echo "image $img"; else echo "unknown image $img (docker did not answer)"; fi
+  done
+  if [ "$hf_known" = 1 ]; then
+  repo="$({ grep -m1 -oE -- '(--model-path|vllm serve) [^ ]+' "$1" || true; } | head -1 | awk '{print $NF}')"
+  # Kolibri's and the Nemotron lanes' units name their model as the first word of its own line, before its revision
+  [ -n "$repo" ] || repo="$({ grep -m1 -oE '^[[:space:]]*[A-Za-z0-9._-]+/[A-Za-z0-9._-]+ --revision ' "$1" || true; } | awk '{print $1}')"
+  # the CPU embedding lanes' servers name their model --model-id (install-embeddings.sh), with its revision beside it
+  [ -n "$repo" ] || repo="$({ grep -m1 -oE -- '--model-id [^ ]+' "$1" || true; } | awk '{print $2}')"
+  rev="$({ grep -m1 -oE -- '--revision [^ ]+' "$1" || true; } | head -1 | cut -d' ' -f2)"
+  [ -n "$rev" ] || [ -z "$repo" ] || rev="$(unit_checkpoint_rev "$1" "$repo")"
+  case "$repo" in
+    "") ;;
+    /*) unit_path_needs "$repo" "$hf" ;;
+    *) ckpt_cached "$hf/hub/models--${repo//\//--}" "${rev:-main}" \
+         "$(ckpt_served "$repo" "$({ grep -m1 -oE -- '--model-variant [^ ]+' "$1" || true; } | cut -d' ' -f2)")" \
+         || echo "checkpoint $repo@${rev:-main}" ;;
+  esac
+  if ! draft_in_cache "$1"; then
+    echo "draft $({ grep -m1 -oE -- '--speculative-draft-model-path [^ ]+' "$1" || true; } | cut -d' ' -f2)@$({ grep -m1 -oE -- '--speculative-draft-model-revision [^ ]+' "$1" || true; } | cut -d' ' -f2)"
+  fi
+  # vLLM's drafter, the Nemotron lanes': --speculative-config.model and .revision (Vibe's blind review of v1.52.0,
+  # GLM 5.3: a new drafter pin went in place unseen, and the lane found it nowhere at its next start)
+  repo="$({ grep -m1 -oE -- '--speculative-config\.model [^ ]+' "$1" || true; } | awk '{print $2}')"
+  if [ -n "$repo" ]; then
+    rev="$({ grep -m1 -oE -- '--speculative-config\.revision [^ ]+' "$1" || true; } | awk '{print $2}')"
+    case "$repo" in
+      /*) unit_path_needs "$repo" "$hf" ;;
+      *) ckpt_cached "$hf/hub/models--${repo//\//--}" "${rev:-main}" || echo "draft $repo@${rev:-main}" ;;
+    esac
+  fi
+  # every path inside a hub snapshot the unit names, not only its model: the GGUF parts a llama.cpp lane
+  # serves, and the folders a lane loads, as the image-h3 lane's text_encoder, named by --text-encoder-path
+  # (review of v1.52.0, 2026-11-19: a pin that moved went in place unseen, and the lane found no encoder at
+  # its next start)
+  # read line by line, and the quoted form beside the plain one: a path with a space (a HOME or a cache with
+  # one) is one path whole, and a for over $(...) cut it at the space (fifth review of v1.52.0, 2026-11-19,
+  # GLM 5.3: the snapshot pattern refused the space, and a spaced cache read truncated or nowhere)
+  while IFS= read -r f; do
+    # a GGUF the unit names as its container sees it (-m /root/.cache/huggingface/... when it mounts the host's
+    # cache there, another than the default one or not: hf, unit_hf_cache's) is looked for where that mount puts
+    # it on the host: /root is 0700, so the container's path tested as it is never exists (review of v1.52.0,
+    # 2026-11-19). A path already on the host matches no mount and stays as it is.
+    case "$f" in /root/.cache/huggingface/*) f="$hf${f#/root/.cache/huggingface}" ;; esac
+    if [ -d "$f" ]; then
+      # a folder it loads is whole only when its index's shards are all there (text_encoder/ holds one)
+      if [ -f "$f/model.safetensors.index.json" ]; then ckpt_snap_cached "$f" || echo "path $f"
+      else [ -n "$(ls -A "$f" 2>/dev/null)" ] || echo "path $f"; fi
+    else
+      [ -e "$f" ] || echo "path $f"
+    fi
+  done < <({ grep -oE '/[^ \"=]*/hub/models--[^ \"/]+/snapshots/[0-9a-f]{40}/[^ \"]+' "$1" || true; }
+            { grep -oE '"[^"]*/hub/models--[^"]+/snapshots/[0-9a-f]{40}/[^"]+"' "$1" \
+                | sed -e 's/^"//' -e 's/"$//' || true; } | sort -u)
+  # The copies of its n-gram table the Qwen3.8 Flash-Next FP4-Local lane's unit mounts over the cache's own files, each
+  # there with its original's size, as its start reads them (flash-local-files.sh) and as the cockpit does
+  # (lane_startable). Deleted from the cockpit's Library, they are its Load's to copy again: an update that did not see
+  # them missing copied 32 GB back onto the disk they had just left (2026-11-30). One line for them all, and none for a
+  # copy whose original is not there: the checkpoint's own line says that.
+  while IFS= read -r f; do
+    copies=$((copies + 1)); dir="${f%%:*}"; dir="${dir%/*}"
+    want="$(stat -L -c %s "$hf${f#*:/root/.cache/huggingface}" 2>/dev/null || true)"; tgt="${f##*/}"; f="${f%%:*}"
+    if [ ! -f "$f" ] || [ ! -s "$f" ] || { [ -n "$want" ] && [ "$(stat -c %s "$f")" != "$want" ]; }; then gone=$((gone + 1))
+    # a copy of another repository's file than the blob it is served over (the MTP head diffbot retrained): the unit's
+    # check looks for its original by its name in every repository of the cache, and refuses the start without it.
+    # That repository deleted (the Library), an update saw nothing missing and installed the lane whole, downloading
+    # it again (code review of v1.61.0): it is a lack, and the update waits for the Load, which fetches it
+    elif [ "${f##*/}" != "$tgt" ] && ! compgen -G "$hf/hub/models--*/blobs/${f##*/}" > /dev/null; then gone=$((gone + 1)); fi
+  done < <({ grep -oE -- '-v [^ :]+:/root/\.cache/huggingface/hub/[^ :]+/blobs/[0-9a-f]{64}:ro' "$1" || true; } \
+             | sed -e 's/^-v //' -e 's/:ro$//')
+  [ "$gone" -eq 0 ] || echo "table $dir ($gone of the $copies copies of its n-gram table)"
+  # a unit that checks its snapshot's files itself before its engine starts, each by its name (the embed lane's
+  # preflight: snap="..."; for f in ...; do [ -f "$snap/$f" ]): each of them by that same rule, as its start
+  # stops at 78 without any, where ckpt_cached read the snapshot whole off its safetensors alone (code review of
+  # v1.60.0). A snapshot not there at all is said once, above.
+  pre="$({ grep -m1 -oE 'snap="[^"]+"; for f in [^;]+; do \[ -f "\$snap/\$f" \]' "$1" || true; })"
+  if [ -n "$pre" ]; then
+    snap="${pre#snap=\"}"; snap="${snap%%\"*}"
+    files="${pre#*; for f in }"; files="${files%%; do *}"
+    if [ -d "$snap" ]; then
+      for f in $files; do [ -f "$snap/$f" ] || echo "path $snap/$f"; done
+    fi
+  fi
+  fi
+  # a file a unit's head checks by its path before its engine starts, and refuses the start without ([ -f "..." ] || { echo
+  # "preflight: ..."): the OvisOCR3 lane's PDF reader, unpacked into a folder named by its wheel's digest, which its Load
+  # fetches. Unseen, a new pin of the reader went in place with the unit, which then would not start until a Load (v1.62).
+  while IFS= read -r f; do
+    [ -e "$f" ] || echo "path $f"
+  done < <({ grep -oE '\[ -f "[^"$]+" \] \|\| \{ echo "preflight:' "$1" | sed -e 's/^\[ -f "//' -e 's/" \] .*//' | sort -u || true; })
+  # a file the unit bind-mounts by its own source (--mount type=bind,source=...): the vLLM lanes' chat template
+  # and api key, mounted that way on purpose so that a missing source fails the start where -v made a
+  # root-owned directory in its place (their templates say why). Read where it is, a host path already. The
+  # gates (a switch, apply_pending) read unit_needs alone, and without this a wait could be posed with its
+  # mount absent (third review of v1.52.0, 2026-11-19, GLM 5.3). Line by line as above: the source is one
+  # path even with a space in it.
+  while IFS= read -r f; do
+    [ -e "$f" ] || echo "path $f"
+  done < <({ grep -oE -- '--mount type=bind,source=[^,]+' "$1" | sed -e 's/.*source=//' | sort -u || true; })
+}
+unit_pending_put(){  # $1 the rendered unit, $2 where it would go: kept beside, what it lacks with it
+  local d="${CONFIG_DIR:-$HOME/.config/qwen38}/pending" n
+  n="$(basename "$2")"
+  mkdir -p "$d" || return 1
+  cp "$1" "$d/$n.tmp" && mv "$d/$n.tmp" "$d/$n" || return 1
+  unit_needs "$1" > "$d/$n.needs" || return 1
+  # the unit in place it was rendered against: a switch since makes it stale (the cockpit's apply_pending checks)
+  sha256sum "$2" 2>/dev/null | cut -d' ' -f1 > "$d/$n.base" || true
+}
+unit_pending_says(){  # $1 where a unit goes: what its unit waiting in $CONFIG_DIR/pending lacks, in one line
+  paste -sd ';' "${CONFIG_DIR:-$HOME/.config/qwen38}/pending/$(basename "$1").needs" 2>/dev/null | sed 's/;/; /g'
+}
+unit_pending_clear(){  # $1 where a unit goes: it is in place, nothing waits for it any more
+  # the flash lane's wait is its launch script's (install.sh): its unit, which only runs that script, clears nothing
+  [ "$(basename "$1")" = qwen38-flash.service ] && [ -f "${CONFIG_DIR:-$HOME/.config/qwen38}/pending/launch-flash.sh" ] && return 0
+  rm -f "${CONFIG_DIR:-$HOME/.config/qwen38}/pending/$(basename "$1")" "${CONFIG_DIR:-$HOME/.config/qwen38}/pending/$(basename "$1").needs" \
+        "${CONFIG_DIR:-$HOME/.config/qwen38}/pending/$(basename "$1").base"
+}
+
+# The switch's steps 2, 2a and 2b after its fetch, as one function the switch and the cockpit's
+# apply_pending both call, so a checkpoint the Load fetched is patched the same way whichever of
+# the two runs them: switch-model.sh calls it with the unit in place, apply_pending
+# (patch_waiting_checkpoint) with the unit that waited, once that unit is in place, each with the
+# cache that unit mounts. A Load's prepare (prepare-lane.sh) does not call it since v1.53.1. The
+# patches are
+# idempotent (patch-yarn.py, patch-kv.py and patch-template.py all say so), so a run of both on
+# the same checkpoint, as a Load toward another target than the one that served does, changes
+# nothing twice.
+#   $1 the lane (27b|flash), $2 the switch target (arete and daisyrose say so), $3 the unit or launcher that
+#      will serve the checkpoint (read for the 1M window flag), $4 the cache it mounts,
+#      $5 the checkpoint's repo, $6 its revision.
+patch_served_checkpoint(){  # 27b|flash, target, unit, hf cache, repo, revision
+  local lane="$1" choice="$2" unit="$3" hf="$4" repo="$5" rev="$6" out
+  # 2) 1M YaRN patch on the target's cached config.json (27B pair only, and only
+  #    if its unit uses it; flash serves its native window)
+  if [ "$lane" = "27b" ] && grep -q -- '--context-length 1010000' "$unit"; then
+    python3 "$(_lanes_dir)/patch-yarn.py" "$hf" "$repo" "$rev" || die "YaRN patch failed"
+  elif [ "$lane" = "27b" ]; then
+    # A native unit crashes at load on a YaRN-patched config, and a target this box served
+    # while it was in 1m keeps its patch in the cache after the box went back to native
+    # (install.sh restores the target it installs, not the others). So the target's config
+    # is restored here, idempotently; the restore refuses, before the unit is touched, when
+    # a patched config lost its backup (found in review, 2026-09-24).
+    echo "unit does not use the 1M context flag: restoring the target's native config if it carries YaRN"
+    python3 "$(_lanes_dir)/patch-yarn.py" --restore "$hf" "$repo" "$rev" \
+      || die "the target's config carries the 1M YaRN patch and could not be restored (the unit was NOT rewritten yet)"
+  fi
+  # 2a) Arete's checkpoint declares no KV cache, and served so it gets a bf16 one and about half
+  #     the pool: the lane's fp8 declaration goes into its config, as install.sh writes it, and its
+  #     unit stays stock's, with no --kv-cache-dtype (patch-kv.py says why). After the window's
+  #     configs: a YaRN restore puts back a config saved before the declaration.
+  # DaisyRose's checkpoint declares no KV cache either (the same lane's fp8 declaration, in the same place)
+  if [ "$choice" = arete ] || [ "$choice" = daisyrose ]; then
+    python3 "$(_lanes_dir)/patch-kv.py" "$hf" "$repo" "$rev" \
+      || die "the fp8 KV cache declaration failed for $repo (the unit was NOT rewritten yet)"
+  fi
+  # 2b) regenerate the patched chat template FROM the target's own snapshot.
+  # One template file per engine; the served template always follows the served
+  # model. Read at service startup only, so writing it now is safe.
+  out="${CONFIG_DIR:-$HOME/.config/qwen38}/chat-template-sglang.jinja"
+  [ "$lane" = "flash" ] && out="${CONFIG_DIR:-$HOME/.config/qwen38}/chat-template-flashnext.jinja"
+  python3 "$(_lanes_dir)/patch-template.py" "$hf" "$out" "$rev" "$repo" \
+    || die "template patch failed for $repo (the unit was NOT rewritten yet)"
+}
+# The lane that serves or loads now, by its unit, whatever starts at boot; nothing when none does. One at most, as each
+# lane's unit is in Conflicts= with the others. A lane that loads counts (activating: its preflight waits for the GPU's
+# memory, or systemd for the next start of one that failed), and is-active does not see it.
+lane_serving(){
+  local u
+  for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
+    case "$(systemctl show -p ActiveState --value "$u" 2>/dev/null)" in
+      active|activating|reloading) echo "$u"; return 0 ;;
+    esac
+  done
+  return 0
+}
+
+lane_stopped(){  # $1 unit: true when it ran since the box started and was stopped: its last run ended well, and nothing starts it again
+  # Never one that failed (failed, or activating between two starts), nor one the boot has not reached: 0 is systemd's
+  # "never since the box started". One stopped before its engine ran (its preflight waiting for the GPU's memory) is failed to
+  # systemd, with a signal's result; one that a signal ends by itself is not, as Restart=always starts it again (systemd 255,
+  # tried on the reference box on 2026-12-01). A stop on its way ends first.
+  local at state n=0
+  state="$(systemctl show -p ActiveState --value "$1" 2>/dev/null)"
+  while [ "$state" = deactivating ] && [ "$n" -lt 90 ]; do
+    sleep 1; n=$((n + 1)); state="$(systemctl show -p ActiveState --value "$1" 2>/dev/null)"
+  done
+  case "$state:$(systemctl show -p Result --value "$1" 2>/dev/null)" in
+    inactive:success) ;;
+    failed:signal|failed:timeout) [ "$(systemctl show -p Restart --value "$1" 2>/dev/null)" = always ] || return 1 ;;
+    *) return 1 ;;
+  esac
+  at="$(systemctl show -p InactiveEnterTimestampMonotonic --value "$1" 2>/dev/null | tr -dc '0-9')"
+  [ -n "$at" ] && [ "$at" -gt 0 ]
+}
+
+beside_port_moved(){  # $1 a unit beside every lane, $2 its port before this run, $3 its port now
+  # It goes on answering on the port it started with, and the proxy and the cockpit ask the one its unit names: every request
+  # through the proxy was a 503, the card "starting" for good, and Load said it was already serving (review of v1.60.0).
+  { [ -n "$2" ] && [ "$2" != "$3" ] && systemctl is-active --quiet "$1" 2>/dev/null; } || return 0
+  if sudo systemctl restart "$1"; then echo "its port moved from $2 to $3: restarted there"
+  else echo "NOTE: $1 still answers on port $2, and its unit names $3 now: sudo systemctl restart $1"; fi
 }
 
 lane_serves_older(){  # $1 unit, $2... its files: true when it serves and one of them is newer than its start
@@ -368,18 +690,73 @@ flash_cannot_start(){
 engine_image(){  # $1 the launcher or the unit
   { grep -B1 -m1 -- 'python3 -m sglang.launch_server' "$1" 2>/dev/null || true; } | head -1 | awk '{print $1}'
 }
-# Whether a checkpoint is whole in a cache: every shard its index names is in the snapshot of the
-# revision, since a file appears there only once its blob is whole (a link to a blob gone is not).
-ckpt_cached(){  # $1 = the repo's cache folder, $2 = the revision (a commit or a ref name)
-  python3 - "$1" "$2" <<'PY'
-import json, pathlib, sys
-repo, rev = pathlib.Path(sys.argv[1]), sys.argv[2]
+# Whether a checkpoint is whole in a cache: every weights file its lane reads is in the snapshot of the
+# revision, since a file appears there only once its blob is whole (a link to a blob gone is not). The same
+# answer as the cockpit's registry.snapshot_complete and ckpt-fetch.py's complete, which tests/test_ckpt_whole.py
+# holds on every pinned layout: this read the indexes of a snapshot's first level alone, under one name, and a
+# whole MiniMax-H3 partition or Qwen-Image 2.1 Turbo read as missing at every update since v1.52.0 (2026-11-30).
+ckpt_cached(){  # $1 = the repo's cache folder, $2 = the revision (a commit or a ref name), [$3 = the patterns of what
+                # its lane serves of it (ckpt_served): all of it without]
+  python3 - "$1" "$2" "${3:-}" <<'PY'
+import fnmatch, json, pathlib, re, sys
+repo, rev, allow = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3].split()
+# what a lane loads that nothing of its repository names: Inkling 2 Mini's draft head
+UNINDEXED = {"models--thinkingmachines--Inkling-2-Mini": "mtp.safetensors"}
 ref = repo / "refs" / rev
 snap = repo / "snapshots" / (ref.read_text().strip() if ref.is_file() else rev)
+def covered(p):
+    return not allow or any(fnmatch.fnmatchcase(p.relative_to(snap).as_posix(), a) for a in allow)
+def served(name):
+    return [p for p in snap.rglob(name) if covered(p)]
+def shards(index):
+    return [index.parent / s for s in set(json.loads(index.read_text())["weight_map"].values())]
+try:
+    if (snap / "model.safetensors.index.json").is_file():
+        files = shards(snap / "model.safetensors.index.json")
+    elif (snap / "model_index.json").is_file():
+        # a diffusion repository: its weights are in the folders that hold a config.json, at any depth, behind an
+        # index of either name, or in one file; a part of a split asks for the others until its index, which comes
+        # after them, names them
+        files = [f for index in served("*.safetensors.index.json") for f in shards(index)]
+        # and what model_index.json names by itself (MiniMax-H3-Image's fused heads)
+        files += [f for n in re.findall(r'"([^"\\]+\.safetensors)"', (snap / "model_index.json").read_text())
+                  for f in [snap / n] if covered(f)]
+        for config in served("config.json"):
+            if config.parent != snap:
+                files += sorted(config.parent.rglob("*.safetensors")) or [config.parent / "its weights"]
+        for part in served("*.safetensors"):
+            m = re.fullmatch(r"(.+)-\d{5}-of-(\d{5})\.safetensors", part.name)
+            if m and not (part.parent / (m[1] + ".safetensors.index.json")).is_file():
+                files += [part.parent / f"{m[1]}-{i:05d}-of-{m[2]}.safetensors" for i in range(1, int(m[2]) + 1)]
+    else:
+        files = [snap / "model.safetensors"]
+    if repo.name in UNINDEXED:
+        files.append(snap / UNINDEXED[repo.name])
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    files = []
+sys.exit(0 if files and all(f.exists() for f in files) else 1)
+PY
+}
+# The patterns of what a lane serves of its repository, as its fetch asks for them, when not all of it: a full pull
+# of the rest may have begun beside it. MiniMax-H3's partition (--model-variant), and the folders of MiniMax-H3-Image
+# its installer lists. Nothing for a repository served whole.
+ckpt_served(){  # $1 the repository, [$2 the variant its unit serves]
+  case "$1" in
+    MiniMaxAI/MiniMax-H3) if [ "${2:-}" = ref2va ]; then echo 'Ref2VA/*'; else echo 'FL2VA/*'; fi ;;
+    MiniMaxAI/MiniMax-H3-Image) sed -n 's/^ALLOW="\(.*\)"$/\1/p' "$(_lanes_dir)/install-image-h3.sh" 2>/dev/null || true ;;
+  esac
+}
+# Whether a snapshot folder is whole, when the unit names the folder itself rather than its repository:
+# every shard its index names is in it. A folder a lane loads holds the same index (the image-h3 lane's
+# text_encoder/ does), so a begun fetch of it reads as not whole, as ckpt_cached reads a begun checkpoint.
+ckpt_snap_cached(){  # $1 = a snapshot folder
+  python3 - "$1" <<'PY'
+import json, pathlib, sys
+snap = pathlib.Path(sys.argv[1])
 try:
     shards = set(json.loads((snap / "model.safetensors.index.json").read_text())["weight_map"].values())
 except (OSError, ValueError, KeyError, TypeError, AttributeError):
-    shards = {"model.safetensors"}
+    shards = set()
 sys.exit(0 if shards and all((snap / s).exists() for s in shards) else 1)
 PY
 }
@@ -388,10 +765,65 @@ PY
 # stat can look. One reading each for every script: they were copied into a dozen places, a fix to
 # one missing from the next (found in review, 2026-10-16).
 unit_hf_cache(){  # $1... units or launchers; one slash at a time, as a unit rendered from a home with a
-  # trailing slash wrote "//" and the home is spelled without it now (install.sh, 2026-10-22)
-  { grep -hoE -- '-v [^ :]+:/root/\.cache/huggingface' "$@" 2>/dev/null || true; } \
-    | head -1 | sed -e 's/^-v //' -e 's|:/root/\.cache/huggingface$||' | tr -s /
+  # trailing slash wrote "//" and the home is spelled without it now (install.sh, 2026-10-22). The cache's
+  # path may hold a space (a HOME with one): read whole, to the colon that ends it, quotes off (sixth review
+  # of v1.52.0, 2026-11-19, GLM 5.3: [^ :]+ stopped at the space and the cache read truncated)
+  { grep -hoE -- '-v [^:]+:/root/\.cache/huggingface' "$@" 2>/dev/null || true; } \
+    | head -1 | sed -e 's/^-v //' -e 's|:/root/\.cache/huggingface$||' -e 's/^"//' -e 's/"$//' | tr -s /
 }
+# The window one request of a llama.cpp unit gets (v1.48): the -c of its engine, which its requests at once share with
+# -kvu (one request may take it whole), or which holds a window for each of its -np requests without it. Read in the
+# unit's lines, its comments left out. Nothing when it names no -c.
+llamacpp_window(){  # $1 a unit file
+  local cmd c np
+  cmd="$({ grep -v '^[[:space:]]*#' "$1" 2>/dev/null || true; } | tr '\n' ' ')"
+  c="$(printf '%s\n' "$cmd" | { grep -oE -- ' -c [0-9]+' || true; } | awk 'NR == 1 {print $2}')"
+  [ -n "$c" ] || return 0
+  np="$(printf '%s\n' "$cmd" | { grep -oE -- ' -np [0-9]+' || true; } | awk 'NR == 1 {print $2}')"
+  case " $cmd " in *" -kvu "*) ;; *) [ -z "$np" ] || [ "$np" -le 1 ] || c=$((c / np)) ;; esac
+  printf '%s\n' "$c"
+}
+# The target of the Unsloth GGUF lane a unit serves (v1.49), by the folder of Unsloth's repository its engine's -m names
+# (read in the unit's lines, its comments left out), as the lane's installer pins the first part of each target:
+# flash-unsloth-iq3 in FLASH_UNSLOTH_IQ3_PART1's folder (UD-IQ3_XXS), flash-unsloth in FLASH_UNSLOTH_PART1's
+# (UD-Q4_K_XL). Nothing for a unit that names neither, or none. One reading for the installer, which keeps the target
+# its unit serves, and for the switch and install.sh, which name it to the clients.
+flash_unsloth_target(){  # $1 a unit file, $2 install-flash-unsloth.sh
+  local m pair dir
+  m="$({ grep -v '^[[:space:]]*#' "$1" 2>/dev/null || true; } | tr '\n' ' ' | { grep -oE -- '[[:space:]]-m [^ ]+' || true; } \
+       | awk 'NR == 1 {print $2}')"
+  [ -n "$m" ] || return 0
+  for pair in "FLASH_UNSLOTH_IQ3_PART1 flash-unsloth-iq3" "FLASH_UNSLOTH_PART1 flash-unsloth"; do
+    dir="$(sed -n "s|^${pair% *}=\"\\([^/\"]*\\)/.*|\\1|p" "$2" 2>/dev/null | head -1)"
+    case "$m" in */"$dir"/*) [ -z "$dir" ] || { printf '%s\n' "${pair#* }"; return 0; } ;; esac
+  done
+  return 0
+}
+# The target the Unsloth GGUF lane declares as its default: the one line of its installer that sets it (v1.49.0),
+# read by install.sh once and by its clients' block through the same door (independent review of v1.49.0).
+flash_unsloth_default(){  # $1 install-flash-unsloth.sh
+  { sed -n 's/^FLASH_UNSLOTH_DEFAULT="\([a-z0-9-]*\)"$/\1/p' "$1" 2>/dev/null || true; } | head -1   # (the installer may be absent: a pipefail run must not die on the empty answer)
+}
+# Whether the pinned MiniMax-H3 revision already holds the text encoder's 14 shards whole in any of
+# its three text_encoder folders (the root's, FL2VA's or Ref2VA's: the same blobs), so a fetch of
+# text_encoder/ only links what is there. $1 the snapshot folder of the pinned revision. One reading
+# for the lane's installer and the switch: two copies of this heredoc meant a rename by MiniMax
+# fixed one and left the other re-downloading 63 GiB (found in review of v1.50).
+h3_encoder_cached(){  # $1 snapshot dir
+  python3 -I - "$1" <<'PY'
+import json, pathlib, sys
+snap = pathlib.Path(sys.argv[1])
+for d in (snap / "text_encoder", snap / "FL2VA" / "text_encoder", snap / "Ref2VA" / "text_encoder"):
+    try:
+        shards = set(json.loads((d / "model.safetensors.index.json").read_text())["weight_map"].values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        continue
+    if shards and all((d / s).exists() for s in shards):
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 existing(){  # $1 a path
   local p="$1"; while [ ! -e "$p" ]; do p="$(dirname "$p")"; done; printf '%s\n' "$p"
 }
@@ -434,21 +866,31 @@ video_first_start_caches(){
   done
 }
 
-# The room a text lane's checkpoint asks of its cache's disk, with its caches, whole GB still
-# needed, as install.sh counts it: 10 when the target is whole in the cache, else 45 for a 27B
+# The room a diffusion lane's runtime asks of its folder's disk, whole GiB: its installer's number when it
+# is to build, 1 when it is built at the wheel and the commit pinned (the wheel's note is written once the
+# whole runtime is in), where an update builds nothing. It was asked whole at every update (2026-11-30).
+runtime_room_gb(){  # $1 the lane's folder, $2 its wheel, $3 its SGLang commit, $4 the GiB of a build
+  if [ -x "$1/venv/bin/python" ] && [ "$(cat "$1/sglang-wheel" 2>/dev/null)" = "$2" ] \
+     && [ "$(git -C "$1/sglang" rev-parse HEAD 2>/dev/null)" = "$3" ]; then echo 1; else echo "$4"; fi
+}
+
+# The room a text lane's checkpoint asks of its cache's disk, with its caches, whole GiB still
+# needed, as install.sh counts it: 1 when the target is whole in the cache, else 45 for a 27B
 # target (its DFlash2 draft in it) and 180 for flash, what the cache holds of the repo off, 10 at
 # least. The switch checks it (switch-model.sh), and so does a first Load before its first
 # download (prepare-lane.sh). A flash checkpoint already whole was asked 54 here and 10 by
 # install.sh, and a first Load after a Download from Library was refused for want of room it
-# did not need (found in review, 2026-10-15).
+# did not need (found in review, 2026-10-15). A whole one was then asked 10, with nothing to come
+# (the caches it writes are in CONFIG_DIR): on a disk with 2 GiB left, no Load of a lane already
+# there passed (2026-11-30).
 ckpt_room_gb(){  # $1 flash|27b, $2 the HF cache, $3 the repo, $4 its revision
   local n=45 have dir="$2/hub/models--${3//\//--}"; [ "$1" = flash ] && n=180
-  if ckpt_cached "$dir" "${4:-main}"; then echo 10; return 0; fi
+  if ckpt_cached "$dir" "${4:-main}"; then echo 1; return 0; fi
   have="$({ du -s --apparent-size -B1 "$dir/blobs" 2>/dev/null || true; } | cut -f1)"
   n=$(( n - ${have:-0} / 1073741824 )); [ "$n" -ge 10 ] || n=10
   echo "$n"
 }
-# What a first Load downloads, summed on each disk before the first byte: "path|GB|what" each.
+# What a first Load downloads, summed on each disk before the first byte: "path|GiB|what" each.
 # Each part checked its own room as it came, so a disk with room for the image and the
 # checkpoint and not for the PLE table beside them took 150 GB, then stopped (found in review,
 # 2026-10-15); install.sh sums its parts on each disk too. The refusal names the disk by the
@@ -466,7 +908,7 @@ room_per_disk(){
   done
   for dev in "${!need[@]}"; do
     [ "${free[$dev]:-0}" -ge "${need[$dev]}" ] \
-      || die "need ~${need[$dev]} GB free on the disk of ${at[$dev]} for this first Load (${what[$dev]}); found ${free[$dev]:-unknown} GB. Free some space, then Load the lane again: what came already is kept."
+      || die "need ~${need[$dev]} GiB free on the disk of ${at[$dev]} for this first Load (${what[$dev]}); found ${free[$dev]:-unknown} GiB. Free some space, then Load the lane again: what came already is kept."
   done
 }
 
@@ -773,6 +1215,68 @@ PY
   return 0
 }
 forget_run_mark(){ [ -z "$RUN_MARK" ] || rm -f -- "$RUN_MARK"; return 0; }
+# runs_beside CONFIG_DIR: what runs on this box now that an install would cut or meet half way, one a line: another install
+# (its mark, run_mark), a Load or a Download of this account (switch-model.sh, prepare-lane.sh), which the cockpit's restart
+# at the end of an install stops with the cockpit's other jobs.
+runs_beside(){
+  python3 -I - "$1" "$$" <<'PY' 2>/dev/null || true
+import json, os, re, sys
+def stat_of(pid):  # the fields of /proc/<pid>/stat after the name in parentheses: the 4th is the parent, the 22nd the start
+    with open(f"/proc/{pid}/stat") as f:
+        s = f.read()
+    return s[s.rindex(")") + 2:].split()
+mine, pid = set(), int(sys.argv[2])
+while pid > 1:                      # this run and what started it: a Load that runs the installer is not beside it
+    mine.add(pid)
+    try:
+        pid = int(stat_of(pid)[1])
+    except (OSError, ValueError, IndexError):
+        break
+for name in sorted(os.listdir(sys.argv[1]) if os.path.isdir(sys.argv[1]) else []):
+    m = re.fullmatch(r"install-running\.(\d+)\.json", name)
+    if not m or int(m.group(1)) in mine:
+        continue
+    try:
+        with open(os.path.join(sys.argv[1], name)) as f:
+            started = str(json.load(f)["start"])
+        if stat_of(int(m.group(1)))[19] == started:
+            print(f"another install (pid {m.group(1)})")
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+for d in os.listdir("/proc"):
+    if not d.isdigit() or int(d) in mine:
+        continue
+    try:
+        if os.stat(f"/proc/{d}").st_uid != os.getuid():
+            continue
+        with open(f"/proc/{d}/environ", "rb") as f:     # another home's Load is another box's, the suite's
+            home = next((e[5:].decode(errors="replace") for e in f.read().split(b"\0") if e.startswith(b"HOME=")), None)
+        if home is not None and os.path.realpath(home) != os.path.realpath(os.environ.get("HOME") or "/"):
+            continue
+        with open(f"/proc/{d}/cmdline", "rb") as f:
+            argv = [a.decode(errors="replace") for a in f.read().split(b"\0")[:-1]]
+    except OSError:
+        continue
+    # a script that runs, by its name or by a shell, not one an editor has open; and what prepare-lane.sh becomes
+    names = [os.path.basename(a) for a in argv]
+    i = next((k for k, a in enumerate(argv) if k and not a.startswith("-")), 0) if names[:1] and names[0] in ("bash", "sh", "dash") else 0
+    if names[i:i + 1] and (names[i] in ("switch-model.sh", "prepare-lane.sh")
+                           or (re.fullmatch(r"install-[a-z0-9-]+\.sh", names[i]) and "--prepare" in argv)):
+        print(f"{' '.join([names[i], *argv[i + 1:i + 3]])} (pid {d})")
+PY
+}
+# The mount point /etc/fstab has over $1 that is not mounted now; nothing when there is none. A cache on a disk that did not
+# mount is an empty folder of the system disk, and an update fetched every weight again under the mount point (2026-11-30).
+unmounted_disk_of(){
+  local p m
+  p="$(realpath -m -- "$1")"
+  while read -r _ m _; do
+    case "$m" in /|none|swap|"") continue ;; esac
+    m="$(printf '%b' "${m//\\/\\0}")"          # fstab writes a space \040
+    case "$p/" in "${m%/}"/*) mountpoint -q -- "$m" || { echo "$m"; return 0; } ;; esac
+  done < <(grep -vE '^[[:space:]]*(#|$)' "${QWEN38_FSTAB:-/etc/fstab}" 2>/dev/null)
+  return 0
+}
 
 # A diffusion lane's own sockets (v1.40.6): torch's TCPStore listens on every interface whatever its rendezvous
 # address (port 30005), and gloo's and NCCL's bootstrap took the box's LAN address until the unit pinned it to lo

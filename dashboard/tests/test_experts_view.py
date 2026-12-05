@@ -52,7 +52,8 @@ def load_cockpit(config_dir: Path, experts_file: Path):
     os.environ.update(
         COCKPIT_DRY_RUN="1", COCKPIT_CONFIG_DIR=str(config_dir), COCKPIT_REPO_DIR=str(REPO),
         COCKPIT_PORT="0", COCKPIT_AGENT_PORT="0", COCKPIT_AUTOHEAL="0",
-        COCKPIT_ENGINE=CLOSED, COCKPIT_PROXY=CLOSED, COCKPIT_IMAGE=CLOSED, HOME=str(config_dir),
+        COCKPIT_ENGINE=CLOSED, COCKPIT_PROXY=CLOSED, COCKPIT_IMAGE=CLOSED, COCKPIT_IMAGE_H3=CLOSED,
+        COCKPIT_VIDEO=CLOSED, COCKPIT_TRANSCRIBE=CLOSED, HOME=str(config_dir),
         COCKPIT_EXPERTS_FILE=str(experts_file),
     )
     sys.path.insert(0, str(DASH))

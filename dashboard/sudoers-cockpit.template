@@ -2,11 +2,12 @@
 # Rendered by the dashboard installer to /etc/sudoers.d/qwen38-cockpit
 # (validated with visudo -c before install; removed by uninstall).
 # The cockpit runs unprivileged; these lines are the entire privileged
-# surface: start/stop/restart of the units of this repo (the six serving
-# units and the opencode web server of the Agent tab), the
-# operations switch-model.sh performs (27B, image, Kolibri and Nemotron unit installs from
-# fixed staging paths, enable/disable, daemon-reload, the keepalive ceiling drop-in), one
-# read-only forensics wrapper, and one fixed kernel-journal read.
+# surface: start/stop/restart of the units of this repo (each lane's, the speech
+# lane's, the proxy's and the opencode web server of the Agent tab), the
+# operations switch-model.sh performs (27B, image, video, MiniMax-H3-Image, Kolibri and Nemotron
+# unit installs from fixed staging paths, enable/disable, daemon-reload, the keepalive ceiling drop-in), one
+# read-only forensics wrapper, one fixed kernel-journal read, and the GPU clock cap of the
+# Machine view (the end of this file).
 # Deliberately free of wildcards now: a glob on install sources once allowed
 # any file, and a glob on sed arguments is still root (its w command writes
 # any file), so switch-model.sh stages at fixed paths and edits the keepalive
@@ -42,6 +43,39 @@ __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-flash-local.serv
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-ornith-122b.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-ornith-122b.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-ornith-122b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-flash-unsloth.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-flash-unsloth.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-flash-unsloth.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-image-h3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-image-h3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-image-h3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-transcribe.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-transcribe.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-transcribe.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-speech.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-speech.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-speech.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-lfm25.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-lfm25.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-lfm25.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-lfm3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-lfm3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-lfm3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-inkling.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-qwen4-35b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-inkling.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-qwen4-35b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-inkling.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-qwen4-35b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-embed.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-embed.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-embed.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-clipstral.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-clipstral.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-clipstral.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start qwen38-ocr.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop qwen38-ocr.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart qwen38-ocr.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl start opencode-web.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl stop opencode-web.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl restart opencode-web.service
@@ -63,6 +97,28 @@ __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-flash-local.servi
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-flash-local.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-ornith-122b.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-ornith-122b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-flash-unsloth.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-flash-unsloth.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-image-h3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-image-h3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-transcribe.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-transcribe.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-speech.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-speech.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-lfm25.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-lfm25.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-lfm3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-lfm3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-inkling.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-qwen4-35b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-inkling.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-qwen4-35b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-embed.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-embed.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-clipstral.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-clipstral.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl enable qwen38-ocr.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl disable qwen38-ocr.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/systemctl daemon-reload
 __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-sglang.service.switch-stage /etc/systemd/system/qwen38-sglang.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-image.service.switch-stage /etc/systemd/system/qwen38-image.service
@@ -71,6 +127,26 @@ __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qw
 __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-nemotron-super.service.switch-stage /etc/systemd/system/qwen38-nemotron-super.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-flash-local.service.switch-stage /etc/systemd/system/qwen38-flash-local.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-ornith-122b.service.switch-stage /etc/systemd/system/qwen38-ornith-122b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-flash-unsloth.service.switch-stage /etc/systemd/system/qwen38-flash-unsloth.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-video.service.switch-stage /etc/systemd/system/qwen38-video.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-image-h3.service.switch-stage /etc/systemd/system/qwen38-image-h3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-transcribe.service.switch-stage /etc/systemd/system/qwen38-transcribe.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-lfm25.service.switch-stage /etc/systemd/system/qwen38-lfm25.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-lfm3.service.switch-stage /etc/systemd/system/qwen38-lfm3.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-inkling.service.switch-stage /etc/systemd/system/qwen38-inkling.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-qwen4-35b.service.switch-stage /etc/systemd/system/qwen38-qwen4-35b.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-embed.service.switch-stage /etc/systemd/system/qwen38-embed.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-clipstral.service.switch-stage /etc/systemd/system/qwen38-clipstral.service
+__USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 __HOME__/.config/qwen38/qwen38-ocr.service.switch-stage /etc/systemd/system/qwen38-ocr.service
 __USER__ ALL=(root) NOPASSWD: /usr/bin/install -m 644 -D __HOME__/.config/qwen38/keepalive-ceiling.conf.switch-stage /etc/systemd/system/qwen38-keepalive.service.d/ceiling.conf
 __USER__ ALL=(root) NOPASSWD: /usr/local/bin/qwen38-pyspy-scheduler ""
 __USER__ ALL=(root) NOPASSWD: /usr/bin/journalctl -k --since -1h --no-pager -o short-iso
+# The GPU clock cap (decision of 2026-11-11): the three caps the cockpit offers, no floor and that
+# ceiling, and the reset that lifts it; exactly cockpit.py's GPU_CLOCK_ARGV. In sudoers a comma
+# separates commands, so the one inside "0,2400" is escaped; sudo matches it against the
+# cockpit's plain "0,2400" (run by sudo 1.9.15p5 on this file rendered, 2026-11-11: the four calls
+# allowed, another clock, an option after the cap and nvidia-smi's other options refused).
+__USER__ ALL=(root) NOPASSWD: /usr/bin/nvidia-smi -lgc 0\,2400
+__USER__ ALL=(root) NOPASSWD: /usr/bin/nvidia-smi -lgc 0\,2200
+__USER__ ALL=(root) NOPASSWD: /usr/bin/nvidia-smi -lgc 0\,2000
+__USER__ ALL=(root) NOPASSWD: /usr/bin/nvidia-smi -rgc

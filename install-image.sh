@@ -78,6 +78,7 @@ LANE_DIR="${IMAGE_LANE_DIR:-$(installed WorkingDirectory | tr -s /)}"; LANE_DIR=
 VENV="$LANE_DIR/venv"
 SRC="$LANE_DIR/sglang"
 WHEEL_NOTE="$LANE_DIR/sglang-wheel"   # the wheel release the venv's dependencies come from (step 3)
+SOURCE_NOTE="$LANE_DIR/sglang-source" # the SGLang commit the venv runs from (step 3), as the video and image-h3 lanes note theirs: install.sh's side_runtime_waits reads it to say a moved source waits for the lane's Load
 RUNTIME_NOTE="$LANE_DIR/runtime-changed"   # touched whenever this script changes the runtime the lane runs (step 3)
 PORT="${IMAGE_PORT:-$(unit_flag --port)}"; PORT="${PORT:-30020}"
 # The checkpoint and its revision, pinned like the rest: the revision this lane was
@@ -157,7 +158,7 @@ if [ "$ACTION" = uninstall ]; then
     # disabled by that switch: removing it left no engine at all, the next boot included,
     # and said nothing (found in review, 2026-09-24). The lane before images comes back.
     TEXT_ENABLED=0
-    for u in qwen38-sglang.service qwen38-flash.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service; do
+    for u in qwen38-sglang.service qwen38-flash.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
       systemctl is-enabled --quiet "$u" 2>/dev/null && TEXT_ENABLED=1
     done
     if [ "$WAS_BOOT" -eq 1 ] && [ "$TEXT_ENABLED" -eq 0 ]; then
@@ -170,7 +171,7 @@ if [ "$ACTION" = uninstall ]; then
   # Only what this script put there: LANE_DIR can be a directory shared with other work,
   # and removing it whole took the rest with it (found in review, 2026-09-24).
   if [ -d "$LANE_DIR" ]; then
-    rm -rf "$VENV" "$SRC" "$WHEEL_NOTE"
+    rm -rf "$VENV" "$SRC" "$WHEEL_NOTE" "$SOURCE_NOTE" "$RUNTIME_NOTE"
     echo "runtime removed: $VENV and $SRC"
     rmdir "$LANE_DIR" 2>/dev/null || echo "kept $LANE_DIR: it holds files the image lane did not put there"
   fi
@@ -204,7 +205,7 @@ install_service(){
   RENDER="$(mktemp)"; trap 'rm -f "$RENDER"' EXIT
   sed -e "s|__USER__|$(id -un)|g" -e "s|__GROUP__|$(id -gn "$(id -un)")|g" \
       -e "s|__IMAGE_LANE_DIR__|$LANE_DIR|g" -e "s|__IMAGE_VENV__|$VENV|g" \
-      -e "s|__IMAGE_MODEL__|$MODEL|g" -e "s|__IMAGE_PORT__|$PORT|g" \
+      -e "s|__IMAGE_MODEL__|$MODEL|g" -e "s|__IMAGE_REV__|$MODEL_REV|g" -e "s|__IMAGE_PORT__|$PORT|g" \
       -e "s|__IMAGE_BIND__|$IMAGE_BIND|g" -e "s|__IMAGE_IP_DENY__|$IMAGE_IP_DENY|g" -e "s|__IMAGE_IP_ALLOW__|$IMAGE_IP_ALLOW|g" -e "s|__HF_CACHE__|$HF_CACHE|g" \
       -e "s|__HOME__|$HOME|g" \
       "$HERE/$UNIT.template" > "$RENDER"
@@ -224,10 +225,11 @@ install_service(){
   fi
   UNIT_PUT="$(unit_put "$RENDER" "$INSTALLED")"
   case "$UNIT_PUT" in
+    pending) echo "its new unit waits for its Load, the one in place kept: it lacks $(unit_pending_says "$INSTALLED") (decision 1408)" ;;
     same) echo "unit unchanged"
           sudo chmod 644 "$INSTALLED" ;;   # a unit installed before this fix is still 0600
     deps) sudo systemctl daemon-reload
-          echo "unit updated: only the lines naming the other lanes changed, which the lane does not read" ;;
+          echo "unit updated: only lines the lane does not read changed (the other lanes it names, its checkpoint's revision)" ;;
     *)    sudo systemctl daemon-reload
           echo "unit installed at $INSTALLED" ;;
   esac
@@ -235,13 +237,15 @@ install_service(){
   # or an earlier update changed them (said nothing for the image and video lanes until found in review,
   # 2026-10-14). The runtime's dates: runtime-changed, touched at each change since v1.30, and the notes
   # of the wheel, which said the changes before.
-  LANE_FILES=("$INSTALLED" "$RUNTIME_NOTE" "$WHEEL_NOTE" "$CONFIG_DIR/engine-preflight.sh")
+  LANE_FILES=("$INSTALLED" "$RUNTIME_NOTE" "$WHEEL_NOTE" "$SOURCE_NOTE" "$CONFIG_DIR/engine-preflight.sh")
   # A serving image lane restarts to run them (Hasan, 2026-10-30, v1.40.6): about 70 s, and an image being made
   # then is lost. Its own sockets' filter came in with a unit, which a lane that kept serving never read. The
   # video lane, 12 to 15 min to boot, keeps its NOTE.
   if [ "$SMOKE" -eq 0 ] && lane_serves_older "$UNIT" "${LANE_FILES[@]}"; then
-    echo "the image lane serves older files than the ones installed now (its unit, its runtime or its start scripts): restarting it (about 70 s)"
-    sudo systemctl restart "$UNIT" \
+    # not under a run of install.sh that starts and stops no lane (QWEN38_KEEPS_SERVING)
+    [ -z "${QWEN38_KEEPS_SERVING:-}" ] || echo "NOTE: the image lane, started by hand, goes on serving with the files it started with: its next start takes the new ones"
+    [ -n "${QWEN38_KEEPS_SERVING:-}" ] || echo "the image lane serves older files than the ones installed now (its unit, its runtime or its start scripts): restarting it (about 70 s)"
+    [ -n "${QWEN38_KEEPS_SERVING:-}" ] || sudo systemctl restart "$UNIT" \
       || echo "NOTE: the image lane did not restart; it runs the older files until: sudo systemctl restart $UNIT"
   fi
   # Installed, not switched to: the lane this box serves stays the lane it serves. The image
@@ -274,6 +278,7 @@ python3 -c 'import venv, ensurepip' 2>/dev/null || die "python3-venv is missing 
 # 24.04 container, the reference box having had them from an install by hand).
 [ -f "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])')/Python.h" ] || die "python3-dev is missing (xatlas, which this lane needs, is built here against Python's headers). Fix: sudo apt-get install -y python3-dev"
 [ -s "$CONFIG_DIR/api-key" ] || die "no API key at $CONFIG_DIR/api-key. Run ./install.sh first: the cockpit is the authenticated door in front of this lane, and it reads that file."
+RUNTIME_GB="$(runtime_room_gb "$LANE_DIR" "$WHEEL" "$PIN" "$RUNTIME_GB")"   # 1 once built at these pins (lanes.sh)
 # Measured where each part lands, not under $HOME (install.sh had fixed the same bug):
 # the checkpoint goes to HF_CACHE, the runtime and its build to the lane's folder. What the
 # cache already holds comes off the checkpoint's share, by bytes: the folder alone said
@@ -282,7 +287,7 @@ python3 -c 'import venv, ensurepip' 2>/dev/null || die "python3-venv is missing 
 # existing: lanes.sh's (the nearest folder of a path that exists)
 free_gb(){ { df -BG --output=avail "$(existing "$1")" 2>/dev/null || true; } | tail -1 | tr -dc '0-9'; }
 HAVE_B="$({ du -s --apparent-size -B1 "$HF_CACHE/hub/models--${MODEL//\//--}/blobs" 2>/dev/null || true; } | cut -f1)"
-# what is left, in whole GB (a complete 30.86 GiB checkpoint is 0 left, not 1)
+# what is left, in whole GiB (a complete 30.86 GiB checkpoint is 0 left, not 1)
 WEIGHTS_NEED=$(( (WEIGHTS_GB * 1073741824 - ${HAVE_B:-0}) / 1073741824 )); [ "$WEIGHTS_NEED" -ge 0 ] || WEIGHTS_NEED=0
 # --prepare builds the runtime only: the checkpoint's room is the switch's to check, as it
 # fetches it. --units-only downloads nothing.
@@ -293,12 +298,12 @@ if [ "$MODE" = units ]; then
 elif [ "$(stat -L -c %d "$(existing "$HF_CACHE")")" = "$(stat -L -c %d "$(existing "$LANE_DIR")")" ]; then
   WANT=$((WEIGHTS_NEED + RUNTIME_GB))
   [ "${FREE_W:-0}" -ge "$WANT" ] \
-    || die "${FREE_W:-?} GB free on the disk of $HF_CACHE and $LANE_DIR, this needs about $WANT GB ($WEIGHTS_NEED for the checkpoint, $RUNTIME_GB for the runtime and its build). Free some space, or point HF_CACHE or IMAGE_LANE_DIR at a bigger disk."
+    || die "${FREE_W:-?} GiB free on the disk of $HF_CACHE and $LANE_DIR, this needs about $WANT GiB ($WEIGHTS_NEED for the checkpoint, $RUNTIME_GB for the runtime and its build). Free some space, or point HF_CACHE or IMAGE_LANE_DIR at a bigger disk."
 else
   [ "${FREE_W:-0}" -ge "$WEIGHTS_NEED" ] \
-    || die "${FREE_W:-?} GB free under HF_CACHE=$HF_CACHE, the checkpoint needs about $WEIGHTS_NEED GB more. Free some space, or point HF_CACHE at a bigger disk."
+    || die "${FREE_W:-?} GiB free under HF_CACHE=$HF_CACHE, the checkpoint needs about $WEIGHTS_NEED GiB more. Free some space, or point HF_CACHE at a bigger disk."
   [ "${FREE_R:-0}" -ge "$RUNTIME_GB" ] \
-    || die "${FREE_R:-?} GB free under $LANE_DIR, the runtime and its build need about $RUNTIME_GB GB. Free some space, or point IMAGE_LANE_DIR at a bigger disk."
+    || die "${FREE_R:-?} GiB free under $LANE_DIR, the runtime and its build need about $RUNTIME_GB GiB. Free some space, or point IMAGE_LANE_DIR at a bigger disk."
 fi
 if [ "$MODE" = units ]; then
   echo "OK: $(uname -m), key present; the runtime and the checkpoint come with the lane's first Load"
@@ -309,7 +314,7 @@ if [ "$MODE" = units ]; then
   echo "  a terminal : ./install-image.sh --prepare, then ./switch-model.sh image and the commands it prints"
   exit 0
 fi
-echo "OK: $(uname -m), key present, checkpoint $([ "$MODE" = prepare ] && echo "left to the Load's switch" || { [ "$WEIGHTS_NEED" -eq 0 ] && echo 'already cached'; } || echo "$WEIGHTS_NEED GB to download") into $HF_CACHE"
+echo "OK: $(uname -m), key present, checkpoint $([ "$MODE" = prepare ] && echo "left to the Load's switch" || { [ "$WEIGHTS_NEED" -eq 0 ] && echo 'already cached'; } || echo "$WEIGHTS_NEED GiB to download") into $HF_CACHE"
 
 step "2/6 Runtime ($LANE_DIR)"
 mkdir -p "$LANE_DIR"
@@ -396,6 +401,10 @@ if [ "$CURRENT" != "$PIN" ]; then
 else
   echo "source already at ${PIN:0:12}"
 fi
+# the note side_runtime_waits reads (install.sh): a pin that moved waits for the lane's Load instead of
+# running the new unit on the old source at its next boot (seventh pass of the v1.52.0 reviews, 2026-11-19:
+# the video and image-h3 lanes wrote it, the image lane did not)
+[ "$(cat "$SOURCE_NOTE" 2>/dev/null)" = "$PIN" ] || printf '%s\n' "$PIN" > "$SOURCE_NOTE"
 for P in "${PATCHES[@]}"; do
   PF="$HERE/image-sglang/$P.patch"
   if git -C "$SRC" apply --reverse --check "$PF" >/dev/null 2>&1; then
@@ -482,7 +491,7 @@ step "6/6 Proving it serves (one image, then the box goes back to the lane it wa
 # was serving on video with no engine at all after the smoke test (found in review,
 # 2026-09-26).
 WAS_LLM=""
-for u in qwen38-sglang.service qwen38-flash.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service; do
+for u in qwen38-sglang.service qwen38-flash.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
   systemctl is-active --quiet "$u" 2>/dev/null && WAS_LLM="$u"
 done
 # If this lane was already serving, the test leaves it serving: stopping it on the way out

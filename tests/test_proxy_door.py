@@ -203,7 +203,8 @@ class TheDoor(unittest.TestCase):
                     self.assertIn(("POST", "/v1/chat/completions"), [s[:2] for s in Engine.seen])
                 else:
                     self.assertEqual(status, 401, raw[:200])
-                    self.assertEqual(raw, b'{"error":"Unauthorized"}', "the engine's own answer")
+                    self.assertEqual(json.loads(raw)["error"]["code"], "invalid_api_key", raw[:200])
+                    self.assertNotIn(KEY.encode(), raw)
                     self.assertEqual(Engine.seen, [], "a refused request reached the engine")
 
     def test_a_large_body_without_the_key_is_refused_with_no_count_and_no_relay(self):

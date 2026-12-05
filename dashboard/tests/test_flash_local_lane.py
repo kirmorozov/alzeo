@@ -100,7 +100,8 @@ class Base(unittest.TestCase):
         # the Nemotron lanes' units, not installed here: their panel is not this lane's
         cls.ck.NEMOTRON_UNIT_PATH = cls.box / "absent-nemotron.service"
         cls.ck.NEMOTRON_SUPER_UNIT_PATH = cls.box / "absent-nemotron-super.service"
-        cls.ck.ORNITH_UNIT_PATH = cls.box / "absent-ornith-122b.service"
+        cls.ck.ORNITH_122B_UNIT_PATH = cls.box / "absent-ornith-122b.service"
+        cls.ck.FLASH_UNSLOTH_UNIT_PATH = cls.box / "absent-flash-unsloth.service"
         cls.real_run = cls.ck.run
 
     @classmethod
@@ -208,9 +209,10 @@ class WhatItDoesNotHave(Base):
         self.assertTrue(out["skipped"], out)
         self.assertIn("the Qwen3.8 Flash-Next FP4-Local lane is checked by vLLM's own /health", out["why"])
 
-    def test_flush_abort_and_fit_are_refused_in_its_name(self):
+    def test_flush_and_fit_are_refused_in_its_name_and_abort_all_is_not(self):
         self.serving("ready")
-        for name in ("flush_cache", "abort_all", "fit_opencode"):
+        self.assertIsNone(self.ck.b12x_cannot("abort_all"), "the proxy stops its generations")
+        for name in ("flush_cache", "fit_opencode"):
             with self.subTest(name=name):
                 why = self.ck.b12x_cannot(name)
                 self.assertTrue(why and why.startswith("The Qwen3.8 Flash-Next FP4-Local lane"), why)
@@ -247,6 +249,20 @@ class ItsUnit(Base):
         self.assertEqual(self.ck.lc.LANE_PROVIDER[U], "flash-local")
         argv = self.ck.ACTIONS["prepare"]["argv"]({"target": "flash-local"})
         self.assertEqual(argv[-1], "flash-local")
+
+    def test_its_clients_and_the_unsloth_lanes_are_set_alone_by_an_action_of_their_own(self):
+        # the Load of such a lane that serves without being the boot lane sets its clients with it before the restart,
+        # where a switch would point the boot at it (base.js, laneJourneySteps): the two lanes whose clients follow
+        # their unit's window, the Unsloth GGUF lane by each of its two targets (v1.49), and no other target
+        self.assertEqual(self.ck.ACTIONS["clients"]["params"],
+                         {"target": ["flash-local", "flash-unsloth", "flash-unsloth-iq3"]})
+        for t in ("flash-local", "flash-unsloth", "flash-unsloth-iq3"):
+            self.assertEqual(self.ck.ACTIONS["clients"]["argv"]({"target": t}),
+                             ["bash", str(REPO / "switch-model.sh"), t, "--clients"])
+        code, body = self.ck.start_action("clients", {"target": "kolibri"})
+        self.assertEqual((code, body), (400, {"error": "invalid target"}))
+        self.assertEqual(self.ck.job_phrase("clients", {"target": "flash-local"}),
+                         "set the clients for flash-local's window")
 
     def test_the_flash_lanes_prefix_does_not_take_it(self):
         # "flash-local".startswith("flash"): read by prefix, its Load prepared and switched the

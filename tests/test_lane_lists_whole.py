@@ -6,16 +6,17 @@ removes them carries its own list of them: some thirty lists in a dozen files, s
 page's JavaScript. A lane added and forgotten in one of them was a box left with no engine: the image
 and video installers' lists did not name the eighth lane (found in review, 2026-10-20). The lanes are
 the unit templates that name the others in Conflicts=, and every list must name, exactly, all of
-them, all but its own lane, the text lanes, the vLLM lanes, or one of five narrower families, each
+them, all but its own lane, the text lanes, the vLLM lanes, or one of six narrower families, each
 read from what it is about: the lanes that keep a lane-before link, the units conformity.py reads,
-the lanes whose unit mounts the Hugging Face cache, the lanes that are not SGLang's text lanes, and
-the vLLM lanes that run b12x. A list names a lane by its unit, with or without ".service", or by the constant that holds it
+the lanes whose unit mounts the Hugging Face cache, the lanes that are not SGLang's text lanes and
+those that are, and the vLLM lanes that run b12x. A list names a lane by its unit, with or without ".service", or by the constant that holds it
 (FLASH_LOCAL_UNIT, lc.KOLIBRI_UNIT): read by units alone, the lists made of names were never checked
 (found in review, 2026-10-20). A tenth lane added to the templates and missed in one list fails here,
 with the file and the line, and so does a list that lost a lane, unless what it kept is itself a
 family: a list of the other lanes in the image installer that lost the video lane is the text
 lanes, which the same file lists for good (found in review, 2026-10-20). Telling those apart takes
-binding each list to its family, one by one, which this does by name for the vLLM and b12x lists."""
+binding each list to its family, one by one, which this does by name for the vLLM and b12x lists, and for the
+text lanes on another engine than SGLang (OTHER_TEXT_UNITS: vLLM's and llama.cpp's, v1.48)."""
 import ast
 import pathlib
 import re
@@ -28,8 +29,11 @@ BARE = re.compile(r"\bqwen38-[a-z0-9-]+(?![a-z0-9.:/-])")
 # the lines whose bare names are no lanes: the repositories of the images this repo built or tagged,
 # named like the lanes that built them (uninstall.sh's inventory)
 NOT_LANES = re.compile(r"^\s*LOCAL_IMAGE_REPOS=")
-# the two lanes that serve images and video rather than text
-DIFFUSION = {"qwen38-image.service", "qwen38-video.service"}
+# the lanes that serve images and video rather than text
+DIFFUSION = {"qwen38-image.service", "qwen38-video.service", "qwen38-image-h3.service"}
+# the lane that hears speech on the GPU (NVIDIA Nemotron Transcribe, llama.cpp on a port of its own): an engine in
+# Conflicts= with the others, and no text lane
+TRANSCRIBE = {"qwen38-transcribe.service"}
 
 
 def engine_lanes() -> set:
@@ -43,19 +47,33 @@ def engine_lanes() -> set:
 
 
 ENGINE = engine_lanes()
-TEXT = ENGINE - DIFFUSION
+TEXT = ENGINE - DIFFUSION - TRANSCRIBE
 # the lanes whose installer stands on vllm-lane.sh
 VLLM = {f"qwen38-{p.name[len('install-'):-len('.sh')]}.service" for p in REPO.glob("install-*.sh")
         if re.search(r"^\s*(\.|source)\s+\S*vllm-lane\.sh", p.read_text(), re.M)}
+# the lanes whose installer stands on llamacpp-lane.sh (llama.cpp's server, v1.48)
+LLAMACPP = {f"qwen38-{p.name[len('install-'):-len('.sh')]}.service" for p in REPO.glob("install-*.sh")
+            if re.search(r"^\s*(\.|source)\s+\S*llamacpp-lane\.sh", p.read_text(), re.M)}
 # the lanes a switch away from them leaves a lane-before link for (lanes.sh walks those links)
 LANE_BEFORE = {f"qwen38-{x}.service" for p in REPO.glob("*.sh") for x in re.findall(r"lane-before-([a-z0-9-]+)\b", p.read_text())}
 # the units conformity.py reads to say whether a box is in its recommended state
 CONFORMITY = set(UNIT.findall((REPO / "conformity.py").read_text())) & ENGINE
 # the lanes that are not SGLang's text lanes: the cockpit's canary, pool guard and autoheal leave them out
-NOT_SGLANG = DIFFUSION | VLLM
+NOT_SGLANG = DIFFUSION | VLLM | LLAMACPP
+# the text lanes on another engine than SGLang, vLLM's and llama.cpp's (v1.48): the cockpit adds them to lc.TEXT_UNITS
+# to name every text lane, in a list named for them (OTHER_TEXT_UNITS), held to this family by its name, since without
+# the name a copy that lost the llama.cpp lane would read as the vLLM lanes
+OTHER_TEXT = TEXT & NOT_SGLANG
+# SGLang's text lanes, the cockpit's lc.TEXT_UNITS: install.sh's two, and the Liquid AI LFM2.5 24B-A2B lane on the 27B's
+# image, whose unit the cockpit reads the way it reads theirs (UNIT_PATHS, TEXT_BOOT_DEFAULT_S)
+SGLANG_TEXT = TEXT - NOT_SGLANG
 # the vLLM lanes whose engine runs b12x, as their installers say: the cockpit's table of that family
 B12X = {u for u in VLLM if "b12x" in (REPO / f"install-{u[len('qwen38-'):-len('.service')]}.sh").read_text()}
-# the lanes whose unit mounts the Hugging Face cache (the flash lane's launcher mounts it for its unit)
+# the lanes whose unit mounts the Hugging Face cache (the flash lane's launcher mounts it for its unit).
+# The lanes beside the engines mount it too, the embed lanes on the CPU and the OCR lane on the GPU with its own share: not
+# ones of ENGINE (no Conflicts=), as the speech lane is not, and their models are fetched into the cache they mount
+# (install-embeddings.sh, install-clipstral.sh, install-ocr.sh).
+BESIDE = {"qwen38-embed.service", "qwen38-clipstral.service", "qwen38-ocr.service"}
 HF_UNITS = {("qwen38-flash.service" if t.name == "qwen38-flash-launch.sh.template"
              else t.name[:-len(".template")].replace("qwen38-sglang-1m.", "qwen38-sglang.").replace("qwen38-sglang-64.", "qwen38-sglang."))
             for t in REPO.glob("qwen38-*.template")
@@ -64,8 +82,12 @@ HF_UNITS = {("qwen38-flash.service" if t.name == "qwen38-flash-launch.sh.templat
 CHOICE_LANE = {"kolibri": "qwen38-kolibri.service", "kolibri-nvfp4": "qwen38-kolibri.service",
                "nemotron": "qwen38-nemotron.service", "nemotron-super": "qwen38-nemotron-super.service",
                "flash-local": "qwen38-flash-local.service", "ornith-122b": "qwen38-ornith-122b.service",
+               "flash-unsloth": "qwen38-flash-unsloth.service", "flash-unsloth-iq3": "qwen38-flash-unsloth.service",
                "image": "qwen38-image.service",
-               "image-turbo": "qwen38-image.service", "video": "qwen38-video.service"}
+               "image-turbo": "qwen38-image.service", "video": "qwen38-video.service",
+               "image-h3": "qwen38-image-h3.service", "transcribe": "qwen38-transcribe.service",
+               "lfm25": "qwen38-lfm25.service", "lfm3": "qwen38-lfm3.service", "inkling": "qwen38-inkling.service",
+               "qwen4-35b": "qwen38-qwen4-35b.service"}
 
 
 # The two families one lane apart (the vLLM lanes less Kolibri are the b12x lanes) are told by the
@@ -74,7 +96,10 @@ CHOICE_LANE = {"kolibri": "qwen38-kolibri.service", "kolibri-nvfp4": "qwen38-kol
 # A list named for one of them must be that family whatever its size (a b12x table of three that lost
 # one was two, below the check's threshold), and the b12x family is taken from a list so named only:
 # the cockpit's NEMOTRON_LANES is that family's table, named before FP4-Local joined it.
-NAMED_FAMILIES = (("b12x", "B12X"), ("nemotron_lanes", "B12X"), ("vllm", "VLLM"))
+# the diffusion lanes (image, MiniMax-H3-Image, video) are a family of their own since Library deletes their
+# runtimes' caches (the cockpit's DIFFUSION_UNITS, v1.51.0): a list named for them is that family
+NAMED_FAMILIES = (("b12x", "B12X"), ("nemotron_lanes", "B12X"), ("vllm", "VLLM"), ("other_text", "OTHER_TEXT"),
+                  ("diffusion", "DIFFUSION"))
 
 
 def family_of(name):
@@ -89,11 +114,11 @@ def whole(named: set, own: set, name=None) -> bool:
     """A list is whole when it names all the lanes, all but one of its own, the text lanes (all but
     one of its own among them), the vLLM lanes, or one of the narrower families whole; a list named
     for a family is that family."""
-    named = named & ENGINE
+    named = named & (ENGINE | BESIDE)
     fam = family_of(name)
     if fam is not None:
         return named == fam
-    if named in (ENGINE, TEXT, VLLM, NOT_SGLANG, LANE_BEFORE, CONFORMITY, HF_UNITS):
+    if named in (ENGINE, ENGINE | BESIDE, TEXT, VLLM, NOT_SGLANG, SGLANG_TEXT, LANE_BEFORE, CONFORMITY, HF_UNITS):
         return True
     return any(named == ENGINE - {o} or named == TEXT - {o} for o in own)
 
@@ -103,10 +128,10 @@ def missing(named: set, name=None, own=frozenset()) -> list:
     smallest family it falls short of (the vLLM lanes for one that lost Kolibri, not all nine),
     all but its own lane counted among them: a list of the other lanes that lost one named its
     own lane too, which it must leave out (found in review, 2026-10-20)."""
-    named = named & ENGINE
+    named = named & (ENGINE | BESIDE)
     fam = family_of(name)
     if fam is None:
-        fams = [ENGINE, TEXT, VLLM, NOT_SGLANG, LANE_BEFORE, CONFORMITY, HF_UNITS]
+        fams = [ENGINE, ENGINE | BESIDE, TEXT, VLLM, NOT_SGLANG, SGLANG_TEXT, LANE_BEFORE, CONFORMITY, HF_UNITS]
         fams += [ENGINE - {o} for o in own] + [TEXT - {o} for o in own]
         fam = min((f for f in fams if named <= f), key=len, default=ENGINE)
     return sorted(u[7:-8] for u in fam - named) or [f"no {sorted(u[7:-8] for u in named - fam)}"]
@@ -293,14 +318,23 @@ def js_literals(text: str):
 class TheLanesAreWhatTheTemplatesSay(unittest.TestCase):
     def test_the_lanes_and_their_families_are_found(self):
         self.assertGreaterEqual(len(ENGINE), 9, ENGINE)
-        for family in (LANE_BEFORE, CONFORMITY, HF_UNITS):
+        for family in (LANE_BEFORE, CONFORMITY):
             self.assertGreaterEqual(len(family), 3, family)
             self.assertTrue(family < ENGINE, family)
+        # the embed lane mounts the cache and is no engine: the one lane of HF_UNITS outside ENGINE
+        self.assertGreaterEqual(len(HF_UNITS), 3, HF_UNITS)
+        self.assertTrue(HF_UNITS <= ENGINE | BESIDE, HF_UNITS)
+        self.assertLessEqual(BESIDE, HF_UNITS)
         self.assertTrue(DIFFUSION <= ENGINE)
         self.assertEqual(VLLM, {"qwen38-kolibri.service", "qwen38-nemotron.service",
                                 "qwen38-nemotron-super.service", "qwen38-flash-local.service",
-                                "qwen38-ornith-122b.service"})
-        self.assertEqual(B12X, VLLM - {"qwen38-kolibri.service"})
+                                "qwen38-ornith-122b.service", "qwen38-lfm3.service"})
+        # the Liquid AI LFM3 lane runs vLLM's own nightly, without b12x, as the Kolibri lane runs none
+        self.assertEqual(B12X, VLLM - {"qwen38-kolibri.service", "qwen38-lfm3.service"})
+        # and the llama.cpp lanes, none of them a vLLM lane
+        self.assertEqual(LLAMACPP, {"qwen38-flash-unsloth.service", "qwen38-transcribe.service"})
+        self.assertLess(TRANSCRIBE, ENGINE)
+        self.assertFalse(LLAMACPP & VLLM)
 
     def test_each_lane_conflicts_with_every_other_and_starts_after_them(self):
         for t in sorted(REPO.glob("qwen38-*.service.template")):
@@ -339,7 +373,8 @@ class EveryListNamesThemAll(unittest.TestCase):
                 elif re.match(r"^fi\b", line):
                     block = set()
                 bare = set() if NOT_LANES.match(line) else {b + ".service" for b in BARE.findall(line)}
-                named = (set(UNIT.findall(line)) | bare) & ENGINE
+                # the embed lane is no engine but mounts the cache: a list of the cache's units names it
+                named = (set(UNIT.findall(line)) | bare) & (ENGINE | BESIDE)
                 if "launch-flash.sh" in line:
                     named.add("qwen38-flash.service")   # the flash lane's mounts are in its launcher
                 if len(named) >= 3 and not whole(named, own_file | block):
@@ -353,12 +388,15 @@ class EveryListNamesThemAll(unittest.TestCase):
         consts = {}
         for tree in trees.values():
             for node in tree.body:
-                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value in ENGINE:
+                if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value in ENGINE | BESIDE:
                     for t in node.targets:
                         if isinstance(t, ast.Name):
                             self.assertEqual(consts.setdefault(t.id, node.value.value), node.value.value, t.id)
         self.assertLessEqual({"IMAGE_UNIT", "VIDEO_UNIT", "KOLIBRI_UNIT", "NEMOTRON_UNIT", "NEMOTRON_SUPER_UNIT",
-                              "FLASH_LOCAL_UNIT", "ORNITH_UNIT"}, set(consts), consts)
+                              "FLASH_LOCAL_UNIT", "ORNITH_UNIT", "FLASH_UNSLOTH_UNIT", "IMAGE_H3_UNIT", "TRANSCRIBE_UNIT",
+                              "LFM25_UNIT", "LFM3_UNIT", "INKLING_UNIT", "QWEN4_35B_UNIT", "EMBED_UNIT", "CLIPSTRAL_UNIT",
+                              "OCR_UNIT"},
+                             set(consts), consts)
 
         def unit_of(e):
             if isinstance(e, ast.Constant):
@@ -375,7 +413,7 @@ class EveryListNamesThemAll(unittest.TestCase):
                     items = [k for k in node.keys if k is not None]
                 else:
                     continue
-                named = {unit_of(e) for e in items} & ENGINE
+                named = {unit_of(e) for e in items} & (ENGINE | BESIDE)
                 name = assigned.get(id(node))
                 if checked(named, name):
                     read[f"{p.name}:{node.lineno}"] = named

@@ -21,6 +21,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { portOf, portsOf } from './localports.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -33,9 +34,12 @@ const CHROME = process.env.CHROME || ['/usr/bin/google-chrome', '/usr/bin/chromi
   '/snap/bin/chromium'].find(existsSync);
 // install.sh pins the linux-arm64 asset, the one a DGX Spark runs; the CI runner is x86_64, so the bench
 // carries that asset's digest for the same release (GitHub's digest, checked against the download on
-// 2026-10-23, and 1.19.5's on 2026-10-30). A new pin in install.sh fails here until its x64 digest is added:
+// 2026-10-23, 1.19.5's on 2026-10-30 and 1.19.6's on 2026-11-18, 2.3.2's on 2026-11-22, 2.4.3's on 2026-12-01). A new pin in install.sh fails here until its x64 digest is added:
 // two pins, one release.
-const X64_SHA256 = { '1.19.5': '588310a336fa3b9df36b3f0225b26f679d453efaad0cf3d66c3651ef3ec1647a' };
+const X64_SHA256 = { '1.19.5': '588310a336fa3b9df36b3f0225b26f679d453efaad0cf3d66c3651ef3ec1647a',
+  '1.19.6': '47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057',
+  '2.3.2': '563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0',
+  '2.4.3': '1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7' };   // read on the API 2026-12-01
 const checks = [];
 const ok = (name, cond, detail = '') => { checks.push({ name, ok: !!cond, detail: String(detail).slice(0, 220) }); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -44,6 +48,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // so on 127.0.0.1 the relay's Origin rewrite would go untested. 127.0.0.2 is loopback all the same: nothing
 // outside the machine reaches it.
 const HOST = '127.0.0.2';
+// the far end of a tunnel: an address of its own, where nothing of the cockpit listens
+const FAR = '127.0.0.4';
 // Ports (review of PR #60, 2026-10-29): a number read from a socket that is then closed is anyone's until the
 // server binds it, and ci-local.sh runs the workflow's jobs side by side. opencode starts on port 0, the kernel's
 // own free port, read back once it listens (localports.mjs). The cockpit's port and its relay's have to be known
@@ -80,9 +86,15 @@ setTimeout(() => stop(1, `the bench did not finish within ${RUN_LIMIT_S} s`), RU
 
 // ── the pinned opencode, this machine's asset ────────────────────────────────
 const installSh = readFileSync(join(REPO, 'install.sh'), 'utf8');
-const VERSION = installSh.match(/^OPENCODE_VERSION="\$\{OPENCODE_VERSION:-([0-9.]+)\}"/m)?.[1];
-const ARM64_SHA256 = installSh.match(/^OPENCODE_SHA256="\$\{OPENCODE_SHA256:-([0-9a-f]{64})\}"/m)?.[1];
-if (!VERSION || !ARM64_SHA256) stop(2, 'install.sh names no OPENCODE_VERSION or OPENCODE_SHA256 default');
+// AGENT_BENCH_PIN=2 benches the 2.x pin (OPENCODE2_VERSION and OPENCODE2_SHA256), the OpenCode v1.56.0 installs by
+// default; unset or 1, the 1.x pin a box keeps with --opencode 1. The CI runs both: with only the 1.x pin benched, the
+// 2.3.2 page the relay passed without the phone layer went unseen (2026-11-22).
+const PIN = process.env.AGENT_BENCH_PIN || '1';
+if (PIN !== '1' && PIN !== '2') stop(2, `AGENT_BENCH_PIN is ${PIN}: 1 (the 1.x pin) or 2 (the 2.x pin)`);
+const VAR = PIN === '2' ? 'OPENCODE2' : 'OPENCODE';
+const VERSION = installSh.match(new RegExp(`^${VAR}_VERSION="\\$\\{${VAR}_VERSION:-([0-9.]+)\\}"`, 'm'))?.[1];
+const ARM64_SHA256 = installSh.match(new RegExp(`^${VAR}_SHA256="\\$\\{${VAR}_SHA256:-([0-9a-f]{64})\\}"`, 'm'))?.[1];
+if (!VERSION || !ARM64_SHA256) stop(2, `install.sh names no ${VAR}_VERSION or ${VAR}_SHA256 default`);
 const ASSET = { arm64: 'opencode-linux-arm64.tar.gz', x64: 'opencode-linux-x64.tar.gz' }[process.arch];
 const SHA256 = { arm64: ARM64_SHA256, x64: X64_SHA256[VERSION] }[process.arch];
 if (!ASSET) stop(2, `no opencode release asset for ${process.arch}`);
@@ -149,9 +161,22 @@ const unitPath = join(root, 'opencode-web.service');
 // as install-agent.sh builds it since v1.40.4: the shell rules after its "*" (oc-merge-limits.py)
 const AUTO_PERMISSION = execFileSync('python3', [join(HERE, '..', '..', 'oc-merge-limits.py'), '--agent-auto-permission'],
   { encoding: 'utf8' }).trim();
-const AUTO_LINE = `Environment='OPENCODE_PERMISSION=${AUTO_PERMISSION}'`;
+// the unit lines are the ones install-agent.sh renders for the major under test (2026-11-14 and 15,
+// measured on 2.3.0): 1.x takes its approvals in OPENCODE_PERMISSION and its cap in the environment,
+// 2.x reads neither and takes the approvals in the content it merges last, in lower-case logs
+const IS_V2 = /^2\./.test(UNDER_TEST || '');
+const AUTO_CONTENT = IS_V2 ? execFileSync('python3', [join(HERE, '..', '..', 'oc-merge-limits.py'), '--agent-auto-config-content'],
+  { encoding: 'utf8' }).trim() : null;
+const AUTO_LINE = IS_V2 ? `Environment='OPENCODE_CONFIG_CONTENT=${AUTO_CONTENT}'` : `Environment='OPENCODE_PERMISSION=${AUTO_PERMISSION}'`;
+const CAP_LINE = IS_V2 ? "# OpenCode 2 sends max_completion_tokens from the model's limit.output in the config\n" +
+  "# (measured on 2.3.0 the 2026-11-14): there is no 32000 ceiling to lift here, and\n" +
+  "# OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX is read by nobody of it."
+  : "# Same cap as the oc launcher: without it long thinking is cut at 32000 tokens\n" +
+  "# and the turn ends silently.\nEnvironment=OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=32000";
+const SERVE_FLAGS = IS_V2 ? '--print-logs --log-level info' : '--print-logs --log-level INFO';
 const unitText = readFileSync(join(HERE, '..', 'opencode-web.service.template'), 'utf8')
   .replaceAll('__OPENCODE_BIN__', OC).replaceAll('__AUTO_LINE__', AUTO_LINE).replaceAll('__HOME__', home)
+  .replaceAll('__CAP_LINE__', CAP_LINE).replaceAll('__SERVE_FLAGS__', SERVE_FLAGS)
   .replaceAll('__PATH__', process.env.PATH).replaceAll('__OUTPUT_TOKEN_MAX__', '32000').replaceAll('__USER__', 'bench')
   .replaceAll('__GROUP__', 'bench').replaceAll('__OPENCODE_PORT__', String(OC_PORT));
 writeFileSync(unitPath, unitText);
@@ -168,7 +193,8 @@ ocServer = spawn(exe, ocArgs, {
   // the unit's environment (dashboard/opencode-web.service.template), every path under the bench's root,
   // and AGENT_AUTO=1's permission line, which our boxes run with
   env: { PATH: process.env.PATH, HOME: home, TMPDIR: scratch, ...xdg, OPENCODE_SERVER_USERNAME: 'opencode', OPENCODE_SERVER_PASSWORD: password,
-         OPENCODE_CONFIG: ocConfig, OPENCODE_PERMISSION: AUTO_PERMISSION, OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: '32000',
+         OPENCODE_CONFIG: ocConfig, ...(IS_V2 ? { OPENCODE_CONFIG_CONTENT: AUTO_CONTENT }
+           : { OPENCODE_PERMISSION: AUTO_PERMISSION, OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: '32000' }),
          OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_PROJECT_CONFIG: '1',
          OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_LSP_DOWNLOAD: '1' },
 });
@@ -191,6 +217,20 @@ ok(`opencode serve answers on loopback, version ${UNDER_TEST}`, health && health
 if (!health) stop(1, readFileSync(join(root, 'opencode.log'), 'utf8').slice(-1500));
 ok('opencode serve refuses a request without its password',
    (await fetch(`http://127.0.0.1:${OC_PORT}${healthPath}`, { signal: AbortSignal.timeout(5000) })).status === 401);
+// 1.x: at the first instance a home of its own sees, it installs its plugin package from npm, whose files hold its one thread
+// (185 MB and 43 s on 2026-12-01: every page hung meanwhile, and a check of one read the release for broken). Waited for
+// here, so that no check below times what npm sends that day; the next starts of that home do none of it.
+if (!IS_V2) {
+  const get = path => fetch(`http://127.0.0.1:${OC_PORT}${path}`, { headers: { authorization: basic }, signal: AbortSignal.timeout(1500) })
+    .then(r => r.ok, () => false);
+  await get('/session/status');
+  const t0 = Date.now(), gone = () => Date.now() - t0, put = join(xdg.XDG_CONFIG_HOME, 'opencode', 'node_modules', '.package-lock.json');
+  let quick = 0;
+  while (!(quick >= 10 && (existsSync(put) || gone() > 30000)) && gone() < 240000) {
+    const t = Date.now(); quick = await get(healthPath) && Date.now() - t < 500 ? quick + 1 : 0; await sleep(1000);
+  }
+  ok('opencode is done with what its first instance installs', quick >= 10, `still busy after ${Math.round(gone() / 1000)} s`);
+}
 
 // ── a dry-run cockpit whose Agent relay binds loopback ───────────────────────
 const cfgDir = join(root, 'config');
@@ -199,6 +239,11 @@ mkdirSync(cfgDir); mkdirSync(fence);
 const key = randomBytes(24).toString('hex');
 writeFileSync(join(cfgDir, 'api-key'), key + '\n', { mode: 0o600 });
 writeFileSync(join(cfgDir, 'opencode-web.env'), `OPENCODE_SERVER_USERNAME=opencode\nOPENCODE_SERVER_PASSWORD=${password}\n`, { mode: 0o600 });
+// Since v1.56.0 install.sh writes opencode.major on every box it installs ("1" after --opencode 1, "2" otherwise),
+// and the cockpit names the pin of that major; with no marker it names the 2.x pin, the default. A box serving 1.x
+// carries "1": the bench writes the marker of the major it runs (the CI of 449a5015 on 2026-11-22 read 33/34, the
+// line said "this repo tests 2.3.2" beside the 1.19.6 it served, on a config with no marker no box has).
+writeFileSync(join(cfgDir, 'opencode.major'), (Number(UNDER_TEST.split('.')[0]) >= 2 ? '2' : '1') + '\n');
 for (const cmd of ['docker', 'systemctl', 'journalctl', 'nvidia-smi', 'sudo', 'git', 'curl', 'tailscale', 'opencode']) {
   writeFileSync(join(fence, cmd), '#!/bin/sh\nexit 1\n'); chmodSync(join(fence, cmd), 0o755);
 }
@@ -212,7 +257,7 @@ for (let attempt = 1; ; attempt++) {
            COCKPIT_AGENT_PORT: String(RELAY_PORT), COCKPIT_AGENT_BIND: HOST, COCKPIT_AGENT_UPSTREAM: `http://127.0.0.1:${OC_PORT}`,
            COCKPIT_AGENT_UNIT_PATH: unitPath,
            COCKPIT_AUTOHEAL: '0', COCKPIT_AUTOFIT: '0', COCKPIT_UPDATE_CHECK: '0',
-           COCKPIT_ENGINE: CLOSED, COCKPIT_PROXY: CLOSED, COCKPIT_IMAGE: CLOSED, COCKPIT_VIDEO: CLOSED, HOME: root, TMPDIR: scratch, PATH: `${fence}:${process.env.PATH}` },
+           COCKPIT_ENGINE: CLOSED, COCKPIT_PROXY: CLOSED, COCKPIT_IMAGE: CLOSED, COCKPIT_IMAGE_H3: CLOSED, COCKPIT_VIDEO: CLOSED, COCKPIT_TRANSCRIBE: CLOSED, HOME: root, TMPDIR: scratch, PATH: `${fence}:${process.env.PATH}` },
     stdio: ['ignore', 'ignore', 'ignore'], detached: true,
   });
   // both listening, or another try: a cockpit whose port was taken ends, one whose relay's was taken goes on without it
@@ -286,7 +331,7 @@ chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-pipe', '--no-first
   '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
   '--disable-default-apps', '--no-default-browser-check', '--disable-domain-reliability', '--no-pings',
   '--disable-client-side-phishing-detection', '--disable-features=OptimizationHints,Translate,MediaRouter',
-  `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE ${HOST}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
+  `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE ${HOST} , EXCLUDE ${FAR}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
   env: { ...process.env, TMPDIR: scratch } });
 let id = 0; const pending = new Map(); const events = [];
 let inbox = '';
@@ -306,7 +351,7 @@ const send = (method, params = {}, sessionId) => new Promise((resolve, reject) =
   chrome.stdio[3].write(JSON.stringify({ id: i, method, params, sessionId }) + '\0');
 });
 chrome.once('exit', () => { for (const call of pending.values()) call.reject(new Error('the browser exited')); pending.clear(); });
-async function openTab({ w, h: ht, dpr = 1, mobile = false }) {
+async function openTab({ w, h: ht, dpr = 1, mobile = false, at = BASE }) {
   const { result: { targetId } } = await send('Target.createTarget', { url: 'about:blank' });
   const { result: { sessionId } } = await send('Target.attachToTarget', { targetId, flatten: true });
   await send('Runtime.enable', {}, sessionId); await send('Page.enable', {}, sessionId); await send('Network.enable', {}, sessionId);
@@ -314,7 +359,7 @@ async function openTab({ w, h: ht, dpr = 1, mobile = false }) {
   await send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 0 }, sessionId);
   await send('Emulation.setEmitTouchEventsForMouse', { enabled: mobile, configuration: mobile ? 'mobile' : 'desktop' }, sessionId);
   // one cookie for the cockpit and its relay: cookies are per host, not per port
-  await send('Network.setCookie', { name: 'cockpit', value: cookie, url: BASE, httpOnly: true, sameSite: 'Strict' }, sessionId);
+  await send('Network.setCookie', { name: 'cockpit', value: cookie, url: at, httpOnly: true, sameSite: 'Strict' }, sessionId);
   const evalJs = async expression => {
     const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
     if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || 'eval threw');
@@ -360,6 +405,41 @@ try {
   ok('tab: no 4xx or 5xx from the relay', !fromRelay.some(r => r.status >= 400), fromRelay.filter(r => r.status >= 400).map(r => `${r.status} ${r.url}`).join(' | '));
   ok('tab: the cockpit page raised no exception', d.jsErrors().length === 0, d.jsErrors().join(' | '));
 
+  // 1b. the other ways in. The cockpit and its relay are told to answer on HOST, as a box's on its tailnet address, and
+  // the box's own screen opens them by localhost: the frame was a grey screen there, and the cockpit refused the page
+  // itself (2026-11-30). Then a tunnel that carries the cockpit's port alone: a reason in place of the frame, and the
+  // frame by itself once the tunnel carries the relay's.
+  const shown = `JSON.stringify({ src: document.getElementById('ag-iframe')?.src || null, cap: document.getElementById('ag-cap')?.textContent.trim(),
+    ways: [...document.querySelectorAll('#ag-ways:not([hidden]) pre')].map(p => p.textContent) })`;
+  const l = await openTab({ w: 1400, h: 900, at: `http://localhost:${PORT}` });
+  await l.go(`http://localhost:${PORT}/#agent`);
+  ok('localhost: the frame points at the relay on localhost', await l.waitFor(`document.getElementById('ag-iframe')?.src === 'http://localhost:${RELAY_PORT}/'`, 30000), await l.evalJs(shown));
+  await sleep(5000);
+  const local = l.responses().filter(r => r.url.startsWith(`http://localhost:${RELAY_PORT}`));
+  ok('localhost: opencode loaded in it, its event stream too, and nothing was refused', local.some(r => r.status === 200 && r.mimeType === 'text/html')
+     && local.some(r => /\/(global|api)\/event(\?|$)/.test(r.url) && r.status === 200) && !local.some(r => r.status >= 400),
+     local.filter(r => r.status >= 400).map(r => `${r.status} ${r.url}`).join(' | ') || `${local.length} responses`);
+  const carry = (port, to) => new Promise((res, rej) => {
+    const srv = net.createServer(a => { const b = net.connect(to, '127.0.0.1'); const end = () => { a.destroy(); b.destroy(); };
+      a.pipe(b); b.pipe(a); for (const x of [a, b]) { x.on('error', end); x.on('close', end); } });
+    srv.once('error', rej); srv.listen(port, FAR, () => res(srv)); srv.unref();
+  });
+  let farPort = 0;
+  for (let i = 0; i < 5 && !farPort; i++) { const p = belowEphemeral(); if (p === PORT || p === RELAY_PORT || p + 1 === RELAY_PORT) continue; try { await carry(p, PORT); farPort = p; } catch { /* taken: another */ } }
+  const u = await openTab({ w: 1400, h: 900, at: `http://${FAR}:${farPort}` });
+  await u.go(`http://${FAR}:${farPort}/#agent`);
+  ok('tunnel of one port: a reason and its command, and no frame on a port that answers nothing',
+     await u.waitFor(`document.querySelectorAll('#ag-ways:not([hidden]) pre').length > 0 && !document.getElementById('ag-iframe')`, 30000)
+     && JSON.parse(await u.evalJs(shown)).ways[0].startsWith(`ssh -N -L ${farPort + 1}:127.0.0.1:${RELAY_PORT} `), await u.evalJs(shown));
+  await carry(farPort + 1, RELAY_PORT);
+  ok('tunnel of both: the frame opens by itself, on the port after the page\'s',
+     await u.waitFor(`document.getElementById('ag-iframe')?.src === 'http://${FAR}:${farPort + 1}/' && document.getElementById('ag-cap')?.textContent.trim() === 'ready'`, 20000), await u.evalJs(shown));
+  await sleep(3000);
+  const far = u.responses().filter(r => r.url.startsWith(`http://${FAR}:${farPort + 1}`));
+  ok('tunnel of both: the browser let the cockpit frame it there', far.some(r => r.status === 200 && r.mimeType === 'text/html')
+     && far.some(r => /\/(global|api)\/event(\?|$)/.test(r.url) && r.status === 200), far.map(r => r.status).join(','));
+  ok('the other ways in: the pages raised no exception', l.jsErrors().length + u.jsErrors().length === 0, [...l.jsErrors(), ...u.jsErrors()].join(' | '));
+
   // 2. a terminal through the relay: opencode checks the Origin of every terminal connection since 1.19,
   // and the relay has to present one it accepts. The toggle lives on a session page: an empty session is
   // made in the bench's working directory (no message is sent, so no model is asked), the line is typed only
@@ -404,9 +484,26 @@ try {
         for (const t0 = Date.now(); Date.now() - t0 < 10000 && !existsSync(marker); await sleep(300)) { /* the shell writes it */ }
       }
     }
+    // v2: what was listed, under which location, and what each DELETE answered, said with the count (the bench's
+    // first 2.3.0 runs read 0 with no error, 2026-11-15: an empty list or a refused DELETE, told apart here).
+    // The web app of 2.3.2 opens its terminal as a persistent one of the session (packages/client/src/solid/pty.ts:
+    // api.experimental.persistentPty), listed by GET /api/experimental/session/:id/terminal and removed by DELETE
+    // /api/experimental/persistent-pty/:id (packages/protocol/src/groups/persistent-pty.ts, read 2026-11-22): the
+    // bench read /api/pty there and listed 0. A 2.x without that route keeps the /api/pty reading below.
     ptys = await t.evalJs(v2
-      ? `fetch(${JSON.stringify('/api/pty?' + locQ)}).then(r => r.json()).then(async j => { let n = 0; for (const s of (j.data || [])) {
-          if (s && s.id && (await fetch('/api/pty/' + s.id + ${JSON.stringify('?' + locQ)}, { method: 'DELETE' })).ok) n++; } return n; }).catch(e => -1)`
+      ? `fetch('/api/experimental/session/${sid}/terminal').then(async r => { if (!r.ok) return null;
+          const j = await r.json(); let n = 0; const said = [];
+          for (const s of (j.data || [])) { if (!(s && s.id)) continue;
+            const d = await fetch('/api/experimental/persistent-pty/' + s.id, { method: 'DELETE' });
+            said.push(d.status); if (d.ok) n++; }
+          ptyWhy = 'listed ' + (j.data || []).length + ' persistent under the session, DELETE ' + (said.join(',') || 'none');
+          return n; }).catch(e => null).then(n => n !== null ? n :
+        fetch(${JSON.stringify('/api/pty?' + locQ)}).then(r => r.json()).then(async j => { let n = 0; const said = [];
+          for (const s of (j.data || [])) { if (!(s && s.id)) continue;
+            const r = await fetch('/api/pty/' + s.id + ${JSON.stringify('?' + locQ)}, { method: 'DELETE' });
+            said.push(r.status); if (r.ok) n++; }
+          ptyWhy = 'listed ' + (j.data || []).length + ' under ' + JSON.stringify(j.location) + ', DELETE ' + (said.join(',') || 'none');
+          return n; }).catch(e => -1))`
       : `fetch(${JSON.stringify('/pty?' + dirQ)}).then(r => r.json()).then(async l => { let n = 0; for (const s of (l || [])) {
           if (s && s.id && (await fetch('/pty/' + s.id + ${JSON.stringify('?' + dirQ)}, { method: 'DELETE' })).ok) n++; } return n; }).catch(e => -1)`);
     gone = await t.evalJs(v2 ? `fetch('/api/session/${sid}', { method: 'DELETE' }).then(r => r.status).catch(e => 'err ' + e)`
@@ -417,7 +514,8 @@ try {
      hs.map(m => m.params.response.status).join(',') || 'no handshake');
   ok('terminal: a command typed in it runs in the shell', existsSync(marker) && readFileSync(marker, 'utf8').trim() === 'AGENT-BENCH-42',
      focused ? (existsSync(marker) ? readFileSync(marker, 'utf8').trim() : 'no marker') : 'the terminal never held the focus: nothing typed');
-  ok('terminal: its session is removed through the relay', ptys >= 1, String(ptys));
+  ok('terminal: its session is removed through the relay', ptys >= 1,
+     v2 ? `${ptys} (${await t.evalJs('typeof ptyWhy === "string" ? ptyWhy : "no answer"').catch(() => 'unread')})` : String(ptys));
   ok('terminal: the empty session is deleted through the relay', gone === 200 || gone === 204, String(gone));
   ok('terminal: the pages raised no exception', t.jsErrors().length === 0, t.jsErrors().join(' | '));
 

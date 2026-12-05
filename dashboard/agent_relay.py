@@ -2,13 +2,14 @@
 """Agent relay: opencode's web interface behind the cockpit's own login.
 
 `opencode serve` listens on loopback with a Basic password that never leaves the
-box. This relay is the only thing that reaches it. It binds one address (the
-tailnet address by default), accepts a request only with a valid cockpit session
+box. This relay is the only thing that reaches it. It listens on the box's own
+loopback and on one configured address (the tailnet address by default), accepts
+a request only with a valid cockpit session
 cookie (or, behind a reverse proxy that does the Basic-auth, the proxy's secret
 header: RelayConfig.magic, dashboard/proxy.md), presents the Basic credentials
-upstream, and streams the answer back: plain responses, server-sent events, and
-the WebSocket upgrade the terminal panel uses. The browser sees one host for the
-cockpit and the relay (cookies
+upstream, and streams the answer back:
+plain responses, server-sent events, and the WebSocket upgrade the terminal
+panel uses. The browser sees one host for the cockpit and the relay (cookies
 ignore ports), so the Agent tab frames the interface with no second login and
 no Basic-auth prompt, which Chrome would block inside a cross-origin frame.
 
@@ -19,8 +20,11 @@ them without a browser.
 from __future__ import annotations
 
 import base64
+import errno
 import hmac
 import http.client
+import importlib.util
+import posixpath
 import http.server
 import json
 import re
@@ -29,18 +33,26 @@ import socket
 import socketserver
 import subprocess
 import threading
+import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-RELAY_VERSION = "1.1"
+RELAY_VERSION = "1.2"
 
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
               "te", "trailer", "transfer-encoding", "upgrade"}
 # Request headers the relay never forwards: the cockpit session must not reach
 # opencode, the client's own Authorization is replaced by ours, Host and Origin name
 # the upstream, lengths are re-set, and the referrer says nothing about the cockpit.
+# accept-encoding is not in this set: it is dropped per request (forward_request_headers),
+# only on the credential routes, where the relay reads the JSON of the answer to scrub it and
+# a gzip answer it cannot verify is a 502 the browser would never understand (measured 2.3.0;
+# independent review of the v2 migration, finding 5: ask for identity, refuse only a server
+# that lies anyway). Everywhere else the client's Accept-Encoding passes, as it did before
+# the v2 migration: a box that never passes --opencode sees no change at the relay
+# (blind review of 2026-11-20, D6).
 REQUEST_DROP = HOP_BY_HOP | {"host", "origin", "cookie", "authorization", "content-length", "referer"}
 # Response headers the relay owns (Date and Server come from this server).
 RESPONSE_DROP = HOP_BY_HOP | {"content-length", "date", "server"}
@@ -53,6 +65,26 @@ CHUNK = 64 * 1024
 CONNECT_TIMEOUT = 5.0
 HANDSHAKE_LIMIT = 64 * 1024
 INJECT_LIMIT = 256 * 1024         # an HTML document we rewrite must stay this small (the SPA index is ~3 KB)
+# OpenCode 2's /api/config, /api/provider and /api/model return the provider options after
+# resolving {file:...} references: the box's API key in clear (seen on 2.3.0, 2026-11-13, and
+# again in the sandbox of 2026-11-14: the canary key came back from each of those three).
+# /api/credential is documented to list stored integration credentials "including its secret
+# value" (empty on a box that signed into none: we scrub it the same, the answer is nobody's
+# to read in a browser). The SPA only GETs these; scrub them here, before the browser sees
+# one. A secret-bearing answer we cannot read (compressed, not JSON, larger than this) is
+# refused, not passed.
+SECRET_PATHS = ("/config", "/config/providers", "/provider", "/model",
+                "/api/config", "/api/provider", "/api/model", "/api/credential",
+                "/api/experimental/config", "/api/experimental/artifacts/providers",
+                "/api/integration")
+SECRET_KEYS = frozenset({"apikey", "api_key", "api-key", "authorization", "password",
+                         "secret", "client_secret", "clientsecret", "access_token",
+                         "refresh_token", "token"})
+# Keys that are only secret on one path: "value" carries a credential in /api/credential's
+# items, but it is a plain member everywhere else (models, costs) and must keep its shape.
+SECRET_KEYS_EXTRA = {"/api/credential": frozenset({"value"})}
+SCRUB_LIMIT = 16 * 1024 * 1024   # 1.x answers /provider with the whole model catalog: 7,400,464 bytes
+                                 # measured on the box's 1.19.5 (2026-11-15); above this an answer is refused
 # A client that sends nothing for this long, mid-request or between two, is let go. With
 # no limit a request sent in part held its thread, and a descriptor, for good: 100 of
 # them held 100 threads, in a process whose 1,024 descriptors its collectors and memory
@@ -71,6 +103,10 @@ INJECTED_FILES = {
 }
 MOBILE_TAGS = (b'<link rel="stylesheet" href="/__cockpit/agent-mobile.css">'
                b'<script src="/__cockpit/agent-mobile.js"></script>')
+# Asked by the cockpit's page before it frames anything: which cockpit's relay answers here, and does the session
+# reach it. A port nothing answers on framed a grey screen (the cockpit opened by localhost on the box's own display,
+# 2026-11-30), and a port another program holds framed that program and sent it the session.
+PROBE_PATH = "/__cockpit/relay"
 
 
 # ── pure helpers ─────────────────────────────────────────────────────────────
@@ -144,9 +180,15 @@ def read_credentials(path: Path) -> tuple[str, str] | None:
 
 
 def forward_request_headers(items, upstream_host: str, auth: str,
-                            websocket: bool = False, drop=()) -> list[tuple[str, str]]:
+                            websocket: bool = False, secret: bool = False,
+                            page: bool = False, drop=()) -> list[tuple[str, str]]:
+    """page: a GET whose Accept names text/html, the document the relay links the phone
+    layer into. OpenCode 2.3.2 compresses it with Brotli when asked (measured 2026-11-22),
+    and the standard library cannot read Brotli to rewrite it: a page asks for identity,
+    like a credential route; scripts and API calls keep the client's compression (D6)."""
     items = list(items)
-    gone = REQUEST_DROP | {d.lower() for d in drop if d}
+    gone = REQUEST_DROP | ({"accept-encoding"} if secret or page else set()) \
+        | {d.lower() for d in drop if d}
     out = [(k, v) for k, v in items if k.lower() not in gone]
     out.append(("Host", upstream_host))
     if any(k.lower() == "origin" for k, _ in items):
@@ -181,13 +223,25 @@ def forward_response_headers(items, drop=()) -> list[tuple[str, str]]:
     return out
 
 
-def frame_policy(host_header: str | None, cockpit_port: int, cockpit_public: str | None = None) -> str:
+def cockpit_origins(host_header: str | None, cockpit_port: int, seen_at=()) -> list[str]:
+    """The cockpit's own pages on the host name this request came by: its port, then each host and port it answered a
+    signed-in browser at (seen_at: a tunnel or a proxy can show it on another port, over TLS). Nothing on another host
+    name: the session cookie is per host, so no page of another one carries it here."""
+    name = (host_name(host_header) or "127.0.0.1").lower()
+    out = [f"http://{name}:{cockpit_port}"]
+    for at in seen_at:
+        if host_name(at) == name:
+            out += [o for o in (f"http://{at}", f"https://{at}") if o not in out]
+    return out
+
+
+def frame_policy(host_header: str | None, cockpit_port: int, seen_at=(),
+                 cockpit_public: str | None = None) -> str:
     """Only the cockpit on the same host may frame the interface (clickjacking
     guard). The upstream policy has no frame-ancestors, so this one governs. With a
     public URL configured (dashboard/proxy.md) the cockpit's proxy host is allowed
     too: a page served through it frames the relay through it, on another host."""
-    name = host_name(host_header) or "127.0.0.1"
-    policy = f"frame-ancestors 'self' http://{name}:{cockpit_port}"
+    policy = "frame-ancestors 'self' " + " ".join(cockpit_origins(host_header, cockpit_port, seen_at))
     if cockpit_public:
         policy += f" {cockpit_public}"
     return policy
@@ -196,6 +250,56 @@ def frame_policy(host_header: str | None, cockpit_port: int, cockpit_public: str
 def split_upstream(url: str) -> tuple[str, int]:
     u = urllib.parse.urlsplit(url if "://" in url else "http://" + url)
     return u.hostname or "127.0.0.1", u.port or 80
+
+
+def normalized_target(path: str) -> str:
+    """The path opencode's router answers: /./api/config, /api//config, /foo/../api/config and
+    /api/%63onfig all reach /api/config. Both the secret test and the keys to scrub read THIS path,
+    never the raw one (review of v1.56.0, finding 1: the keys read the raw path, so an odd spelling
+    of /api/credential was scrubbed without "value", the credential itself)."""
+    p = urllib.parse.unquote(path.split("?", 1)[0])
+    if not p.startswith("/"):
+        p = "/" + p
+    p = posixpath.normpath(p)
+    return re.sub(r"/{2,}", "/", p)       # normpath keeps a leading "//" (POSIX); the router does not
+
+
+def is_secret_path(path: str) -> bool:
+    """A path whose JSON answer can carry provider credentials. Classified on the NORMALIZED target:
+    opencode's router answers /./api/config, /api//config and /foo/../api/config as /api/config, so
+    those spellings are exactly as secret (a raw match let them through unscrubbed; independent
+    review of the v2 migration, finding 6)."""
+    p = normalized_target(path)
+    return any(p == s or p.startswith(s + "/") for s in SECRET_PATHS)
+
+
+def secret_keys_for(path: str) -> frozenset:
+    """The member names to replace on this path: the usual ones, plus the extras of every
+    secret-bearing prefix it falls under (/api/credential and its items, measured 2026-11-14),
+    on the normalized target, as is_secret_path reads it."""
+    p = normalized_target(path)
+    extra = frozenset()
+    for prefix, keys in SECRET_KEYS_EXTRA.items():
+        if p == prefix or p.startswith(prefix + "/"):
+            extra |= keys
+    return SECRET_KEYS | extra
+
+
+def scrub_secrets(value, keys: frozenset = SECRET_KEYS):
+    """value with every credential-bearing member replaced, recursively. The shape is kept:
+    the SPA reads providers and models, never the key it would send."""
+    if isinstance(value, dict):
+        return {k: ("***" if str(k).lower() in keys else scrub_secrets(v, keys))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_secrets(v, keys) for v in value]
+    return value
+
+
+def scrub_json(raw: bytes, keys: frozenset = SECRET_KEYS) -> bytes:
+    """The JSON document in raw with its credentials replaced; ValueError when it is not one."""
+    return json.dumps(scrub_secrets(json.loads(raw or b"null"), keys),
+                      separators=(",", ":")).encode()
 
 
 def injected_asset(path: str) -> tuple[str, str] | None:
@@ -261,6 +365,8 @@ class RelayConfig:
     cockpit_port: int                                      # for frame-ancestors and the sign-in hint
     magic: tuple[str, str] | None = None                   # (header, secret) the reverse proxy injects
     cockpit_public: str | None = None                      # the cockpit's public URL behind the proxy
+    ident: str = ""                                        # this process's relay, what PROBE_PATH answers
+    seen_at: Callable[[], list[str]] = list                # host:port the cockpit answered signed-in browsers at
 
     @property
     def upstream_host(self) -> str:
@@ -280,26 +386,38 @@ class RelayConfig:
 
 
 def health(cfg: RelayConfig, timeout: float = 3.0) -> dict:
-    """GET /global/health on the upstream with the credentials: what the Agent
-    panel shows as the server state."""
+    """What the Agent panel shows as the server state. OpenCode 2 has /api/info (version,
+    pid, capabilities) and no JSON /global/health; 1.x has /global/health and no /api/info.
+    A 200 that is not JSON answers nothing (OpenCode 2 serves its HTML page on every path it
+    does not know, issue #55704, measured on 2.3.0 the 2026-11-14): counting that as healthy
+    would say a dead server is up."""
     creds = cfg.credentials()
     if not creds:
         return {"healthy": False, "error": "no credentials file"}
-    conn = http.client.HTTPConnection(*cfg.upstream, timeout=timeout)
-    try:
-        conn.request("GET", "/global/health", headers={"Authorization": basic_auth(*creds)})
-        resp = conn.getresponse()
-        raw = resp.read(4096)
-        if resp.status == 401:
-            return {"healthy": False, "error": "credentials refused (restart opencode-web.service after editing the env file)"}
-        if resp.status != 200:
-            return {"healthy": False, "error": f"HTTP {resp.status}"}
-        data = json.loads(raw or b"{}")
-        return {"healthy": bool(data.get("healthy")), "version": data.get("version")}
-    except (OSError, http.client.HTTPException, ValueError) as e:
-        return {"healthy": False, "error": f"{type(e).__name__}: {str(e)[:80]}"}
-    finally:
-        conn.close()
+    for path in ("/api/info", "/global/health"):
+        conn = http.client.HTTPConnection(*cfg.upstream, timeout=timeout)
+        try:
+            conn.request("GET", path, headers={"Authorization": basic_auth(*creds)})
+            resp = conn.getresponse()
+            raw = resp.read(4096)
+            if resp.status == 401:
+                return {"healthy": False, "error": "credentials refused (restart opencode-web.service after editing the env file)"}
+            if resp.status == 200:
+                if "json" not in (resp.getheader("Content-Type") or "").lower():
+                    continue        # the SPA page on a path this version does not know
+                data = json.loads(raw or b"{}")
+                if not isinstance(data, dict):
+                    return {"healthy": False, "error": f"{path} answered {type(data).__name__}, not an object"}
+                if path == "/api/info":
+                    return {"healthy": True, "version": data.get("version")}
+                return {"healthy": bool(data.get("healthy")), "version": data.get("version")}
+            if resp.status != 404:
+                return {"healthy": False, "error": f"HTTP {resp.status}"}
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            return {"healthy": False, "error": f"{type(e).__name__}: {str(e)[:80]}"}
+        finally:
+            conn.close()
+    return {"healthy": False, "error": "no JSON health answer (HTTP 404 on every probe)"}
 
 
 def upstream_json(cfg: RelayConfig, path: str, timeout: float = 3.0):
@@ -329,13 +447,83 @@ def permission_is_auto(permission) -> bool:
     return isinstance(permission, dict) and permission.get("*") == "allow"
 
 
+_OCP_SPEC = importlib.util.spec_from_file_location(
+    "oc_permissions", str(Path(__file__).resolve().parents[1] / "oc-permissions.py"))
+_ocp = importlib.util.module_from_spec(_OCP_SPEC)
+_OCP_SPEC.loader.exec_module(_ocp)
+
+
+def _v2_wild(text: str, pattern: str) -> bool:
+    """OpenCode 2's wildcard: THE server's reading, shared with oc-merge-limits.py so the guard line
+    here and the installer's verification answer one question (measured on the 2.3.0 binary and read
+    in its bundle the 2026-11-15: "*" any run, "?" exactly one character, brackets and dot literal,
+    whole-text match; a review of the v2 migration found the two matchers had drifted, finding 7)."""
+    return _ocp.server_match(text, pattern)
+
+
+def _v2_rule_matches(rule, action: str, resource: str) -> bool:
+    """A rule matches when both its action and its resource wildcard-match
+    (measured in the sandbox of 2026-11-14: {action:"shell",resource:"*host*",effect:"deny"}
+    holds a command naming that host and nothing else)."""
+    a, r = rule.get("action"), rule.get("resource")
+    if not isinstance(a, str) or not isinstance(r, str):
+        return False
+    return _v2_wild(action, a) and _v2_wild(resource, r)
+
+
+GUARDED_ACTIONS = ("shell", "webfetch")   # the OpenCode 2 actions the guard's patterns are denied to
+
+
+def config_docs_auto_state(entries, deny_patterns=None) -> dict | None:
+    """What OpenCode 2's served /api/config says about tool calls, for the Agent line.
+    The documents merge in the order the server lists them and the last matching rule
+    wins (measured 2026-11-14): the unit's injected content is the document with no path.
+    Returns {"auto": is a shell call allowed, "deny_ok": every guard still denies, None
+    with no pattern to check} or None when the answer is not documents we can read. deny_patterns are the command
+    patterns our guard denies: they must still evaluate to deny whoever allowed what after."""
+    if not isinstance(entries, list) or not entries:
+        return None
+    rules = []
+    for e in entries:
+        if not isinstance(e, dict):
+            return None
+        if "info" not in e:
+            continue        # a directory entry carries no document (measured on 2.3.0)
+        info = e.get("info")
+        if not isinstance(info, dict):
+            return None
+        perms = info.get("permissions")
+        if perms is None:
+            continue
+        if not isinstance(perms, list) or not all(isinstance(r, dict) for r in perms):
+            return None
+        rules.extend(perms)
+
+    def evaluate(action: str, resource: str):
+        got = None
+        for rule in rules:
+            if _v2_rule_matches(rule, action, resource):
+                effect = rule.get("effect")
+                if effect in ("allow", "deny", "ask"):
+                    got = effect
+        return got     # None: no rule matched, the server's own default applies (ask)
+
+    auto = evaluate("shell", "echo x") == "allow"
+    # no pattern to check (the guard's list could not be read) proves nothing: None, never True
+    # for the shell and for webfetch (v1.57.0, decision 1561: the fetches of 2026-11-21 left through webfetch,
+    # which the shell rules never saw): the guard is in force only when both are denied these hosts
+    deny_ok = (all(evaluate(action, p) == "deny" for action in GUARDED_ACTIONS for p in deny_patterns)
+               if deny_patterns else None)
+    return {"auto": auto, "deny_ok": deny_ok}
+
+
 # ── the relay ────────────────────────────────────────────────────────────────
 SIGN_IN_PAGE = """<!doctype html><meta charset="utf-8"><title>Alzeo cockpit</title>
 <style>body{{font:15px/1.5 system-ui,sans-serif;background:#0e1014;color:#ece9e1;display:grid;place-items:center;min-height:100vh;margin:0}}
 main{{max-width:44ch;padding:32px;text-align:center}}a{{color:#d9b45e}}</style>
 <main><h1 style="font-size:18px">Cockpit session required</h1>
 <p>This is the agent relay of the Alzeo cockpit. Sign in to the cockpit at
-<a href="{cockpit}">{cockpit}</a>, then come back to the Agent view.</p></main>"""
+<a href="{cockpit}" target="_top">{cockpit}</a>, then come back to the Agent view.</p></main>"""
 
 
 def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
@@ -356,8 +544,10 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
 
         # ---- gate ----
         def relay(self):
-            host = self.headers.get("Host")
-            if not origin_allowed(self.headers.get("Origin"), host):
+            host, origin = self.headers.get("Host"), self.headers.get("Origin")
+            if self.command == "GET" and self.path.split("?", 1)[0] == PROBE_PATH:
+                return self.identity(origin)
+            if not origin_allowed(origin, host):
                 return self.refuse(403, "origin not allowed")
             # a manifest fetch carries no body: one that does is not that fetch, and went to
             # opencode with the Basic credentials and no session, up to MAX_BODY of it
@@ -391,8 +581,15 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
             self.close_connection = True
             wants_page = self.command == "GET" and "text/html" in (self.headers.get("Accept") or "")
             if wants_page and code == 401:
-                cockpit = cfg.cockpit_public + "/" if cfg.cockpit_public else \
-                    f"http://{host_name(self.headers.get('Host')) or '127.0.0.1'}:{cfg.cockpit_port}/"
+                if cfg.cockpit_public:
+                    cockpit = cfg.cockpit_public + "/"
+                else:
+                    # where this browser was last answered by the cockpit on this name (a tunnel or a proxy shows it on another
+                    # port, or over TLS), else its own port
+                    name = (host_name(self.headers.get("Host")) or "127.0.0.1").lower()
+                    at = next((a for a in reversed(cfg.seen_at()) if host_name(a) == name), f"{name}:{cfg.cockpit_port}")
+                    tls = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+                    cockpit = f"http{'s' if tls else ''}://{at}/"
                 payload = SIGN_IN_PAGE.format(cockpit=cockpit).encode()
                 ctype = "text/html; charset=utf-8"
             else:
@@ -407,6 +604,30 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
             self.end_headers()
             if self.command != "HEAD":
                 self.wfile.write(payload)
+
+        def identity(self, origin: str | None):
+            """Which cockpit's relay this is, and whether the session reached it. The cockpit's page is another origin
+            (its port is), so this answer, and no other, can be read from there: by a page the cockpit served on this
+            host name, and by no other page, whatever its port."""
+            # one answer, then the connection ends: a body sent with the question is not read
+            self.close_connection = True
+            host = self.headers.get("Host")
+            theirs = (origin or "").strip().lower() in cockpit_origins(host, cfg.cockpit_port, cfg.seen_at())
+            if not theirs and not origin_allowed(origin, host):
+                return self.refuse(403, "origin not allowed")
+            payload = json.dumps({"relay": cfg.ident, "session": cfg.is_authed(self.headers.get("Cookie"))}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Origin")
+            if theirs:
+                self.send_header("Access-Control-Allow-Origin", (origin or "").strip())
+                self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Connection", "close")
+            self.own_headers()
+            self.end_headers()
+            self.wfile.write(payload)
 
         def serve_asset(self, asset: tuple[str, str]):
             """The cockpit's own injected asset, read fresh from disk each time
@@ -427,7 +648,8 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
 
         def own_headers(self):
             self.send_header("Content-Security-Policy",
-                             frame_policy(self.headers.get("Host"), cfg.cockpit_port, cfg.cockpit_public))
+                             frame_policy(self.headers.get("Host"), cfg.cockpit_port,
+                                          cfg.seen_at(), cfg.cockpit_public))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             # opencode's event streams ride this relay: an nginx proxy manager in
@@ -445,6 +667,9 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
                 conn.sock.settimeout(None)
                 conn.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
                 for k, v in forward_request_headers(self.headers.items(), cfg.upstream_host, auth,
+                                                    secret=is_secret_path(self.path),
+                                                    page=self.command == "GET"
+                                                    and "text/html" in (self.headers.get("Accept") or ""),
                                                     drop=(cfg.magic[0],) if cfg.magic else ()):
                     conn.putheader(k, v)
                 if body or self.command in ("POST", "PUT", "PATCH"):
@@ -454,6 +679,57 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
             except (OSError, http.client.HTTPException) as e:
                 conn.close()
                 return self.refuse(502, f"agent server unreachable ({type(e).__name__}); is opencode-web.service running?")
+            # every method but HEAD (a HEAD carries no body to leak): a script injected in
+            # the tab can POST to a secret route, and the answer of a POST is not less secret
+            # (blind review of 2026-11-20, D5)
+            # every 2xx answer with a body, not only 200: a 201 or 206 carries the same secrets (review of
+            # v1.56.0, finding 10); 204, 205 and an empty body carry none
+            has_body = resp.status not in (204, 205) and resp.length != 0
+            scrub_it = (self.command != "HEAD" and 200 <= resp.status < 300 and has_body
+                        and is_secret_path(self.path))
+            if scrub_it:
+                # OpenCode 2 resolves {file:...} in the answers to these routes: the key came
+                # back in clear from /api/config, /api/provider and /api/model on 2.3.0.
+                # Read that answer here, scrub it, and send the length of what we send.
+                ctype = (resp.getheader("Content-Type") or "").lower()
+                enc = (resp.getheader("Content-Encoding") or "").strip().lower()
+                if "json" not in ctype:
+                    if "text/html" in ctype and enc in ("", "identity"):
+                        # 1.x answers its page routes (its /model is the SPA page, measured on the box
+                        # the 2026-11-15) with text/html: no key in a page, nothing to read. Any other
+                        # unreadable answer is refused below: what cannot be read is not relayed.
+                        scrub_it = False
+                    else:
+                        return self.refuse(502, "the agent server sent an unreadable answer for a "
+                                               "secret-bearing path (ValueError: not plain JSON); not relayed")
+            if scrub_it:
+                try:
+                    declared = resp.length
+                    if declared is None and not resp.chunked:
+                        raise ValueError("length unknown")
+                    if declared is not None and declared > SCRUB_LIMIT:
+                        raise ValueError("larger than the scrub limit")
+                    want = declared if declared is not None else SCRUB_LIMIT + 1
+                    raw = resp.read(want)
+                    if declared is None and (len(raw) > SCRUB_LIMIT or resp.read(1)):
+                        raise ValueError("larger than the scrub limit")
+                    if declared is not None and len(raw) != want:
+                        raise ValueError("cut short")
+                    payload = scrub_json(raw, secret_keys_for(self.path))
+                except (OSError, http.client.HTTPException, ValueError) as e:
+                    # fail closed: an answer we cannot read is one we cannot scrub
+                    return self.refuse(502, "the agent server sent an unreadable answer for a "
+                                       f"secret-bearing path ({type(e).__name__}: {str(e)[:80]}); not relayed")
+                self.send_response(resp.status, resp.reason)
+                for k, v in forward_response_headers(resp.getheaders(),
+                                                     drop=("cache-control", "content-encoding")):
+                    self.send_header(k, v)
+                self.own_headers()
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             rewrite = wants_html_rewrite(self.command, resp.status,
                                          resp.getheader("Content-Type"),
                                          resp.getheader("Content-Encoding"),
@@ -562,6 +838,7 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
                 lines = [f"{self.command} {self.path} HTTP/1.1"]
                 lines += [f"{k}: {v}" for k, v in forward_request_headers(
                     self.headers.items(), cfg.upstream_host, auth, websocket=True,
+                    secret=is_secret_path(self.path),
                     drop=(cfg.magic[0],) if cfg.magic else ())]
                 up.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
                 head = b""
@@ -666,10 +943,139 @@ class RelayServer(BoundedThreadingMixIn, http.server.HTTPServer):
     request_queue_size = 128
 
 
+class OnIPv6:
+    """A server of one IPv6 address, and of that address alone: a socket of theirs takes IPv4's too where the system does
+    not say otherwise (bindv6only)."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+
+class RelayServer6(OnIPv6, RelayServer):
+    pass
+
+
 def serve(cfg: RelayConfig, bind: str, port: int) -> RelayServer:
     """Bind now (raises OSError if the address is not ours yet); the caller runs
     serve_forever in its own thread."""
-    return RelayServer((bind, port), make_handler(cfg))
+    return (RelayServer6 if ":" in bind else RelayServer)((bind, port), make_handler(cfg))
+
+
+# ── one listener per address ─────────────────────────────────────────────────
+LOOPBACK, LOOPBACK6 = "127.0.0.1", "::1"
+EVERY_INTERFACE = ("0.0.0.0", "")
+
+
+def literal(addr: str) -> str:
+    """An address as a URL writes it: an IPv6 one in its brackets."""
+    return f"[{addr}]" if ":" in (addr or "") else addr
+
+
+def listen_on(configured: str) -> list[str]:
+    """Where a server given an address listens: on the box's own loopback, first, and on that address; or on each of
+    several, a comma between them (the relay on the tailnet and on a LAN: "tailscale,192.168.1.10"). Never another
+    address of the network than those given, and nothing beside every interface, which has the loopback. With the
+    cockpit and its relay on the tailnet address alone, the box's own screen and an SSH tunnel found nothing at all,
+    and neither did anyone while Tailscale was down (2026-11-30). And on the loopback's IPv6 address where the box has
+    one, for http://[::1]: before the others, as the last one is the address it was given."""
+    given = [LOOPBACK if a == "localhost" else a for a in (x.strip() for x in configured.split(",")) if a] or [""]
+    every = [a for a in given if a in EVERY_INTERFACE]
+    given = [a for a in given if a != LOOPBACK6]
+    return ([LOOPBACK6] if address_here(LOOPBACK6) else []) + (every[:1] or list(dict.fromkeys([LOOPBACK, *given])))
+
+
+def address_here(addr: str) -> bool:
+    """Whether addr is still an address of this box. A listening socket outlives the address it was bound to and
+    hears nothing more, so a socket of its own asks."""
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind((addr, 0))
+    except OSError as e:
+        return e.errno not in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT)     # no such address, no IPv6 at all
+    return True
+
+
+class Listener:
+    """One address of a server, with a state of its own. sync() brings it in line with the box, and is called again
+    and again: it listens as soon as the address is there (Tailscale can come up after the cockpit), says why when it
+    cannot (the port is taken), and moves to another address when it changed. Whatever one does, the others listen on."""
+
+    def __init__(self, make: Callable, port: int, resolve: Callable[[], str | None], missing: str = ""):
+        self.make = make                # (address, port) -> a server bound to it, or OSError
+        self.port = port
+        self.resolve = resolve          # () -> the address as it is now, None while there is none
+        self.missing = missing          # what to say while there is none
+        self.server = None
+        self.state = {"addr": None, "listening": False, "error": None, "since": None}
+
+    def sync(self) -> bool:
+        addr = self.state["addr"]
+        if self.server is not None and address_here(addr):
+            if not self.state["listening"]:         # it was away and is back
+                self.state = {"addr": addr, "listening": True, "error": None, "since": time.time()}
+            return True
+        now = self.resolve()
+        if self.server is not None:
+            if not now or now == addr:
+                # away (Tailscale stopped or restarting): the socket is kept, and hears again the moment it is back
+                self.state = {"addr": addr, "listening": False, "error": f"{addr} is not an address of this box now", "since": None}
+                return False
+            self.close()
+        if not now:
+            self.state = {"addr": None, "listening": False, "error": self.missing, "since": None}
+            return False
+        try:
+            server = self.make(now, self.port)
+        except OSError as e:
+            self.state = {"addr": now, "listening": False, "since": None,
+                          "error": f"cannot bind {literal(now)}:{self.port}: {e.strerror or e}"}
+            return False
+        self.server = server
+        self.state = {"addr": now, "listening": True, "error": None, "since": time.time()}
+        threading.Thread(target=self._serve, args=(server,), daemon=True).start()
+        return True
+
+    def _serve(self, server):
+        try:
+            server.serve_forever()
+        finally:
+            server.server_close()
+            if self.server is server:       # it ended by itself: bound again at the next sync
+                self.server = None
+                self.state = dict(self.state, listening=False, error="it stopped listening", since=None)
+
+    def close(self):
+        server, self.server = self.server, None
+        self.state = dict(self.state, listening=False, since=None)
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+
+RETRY_S, RETRY_MAX_S = 5.0, 30.0
+
+
+def sync_all(listeners, said: dict, say=print) -> bool:
+    """One look at every listener, what changed said once; True when all of them listen."""
+    up = True
+    for ln in listeners:
+        up = ln.sync() and up
+        now = ln.state["error"] or f"listening on {literal(ln.state['addr'])}:{ln.port}"
+        if said.get(ln) != now:
+            said[ln] = now
+            say(now + ("; retrying" if ln.state["error"] else ""))
+    return up
+
+
+def keep_listening(listeners, say=print, pause=time.sleep, said: dict | None = None):
+    """For the life of the process. Every RETRY_S while all listen, a look at each address that starts no program;
+    less and less often while one waits, whose address is asked of ip and tailscale."""
+    said, delay = {} if said is None else said, RETRY_S
+    while True:
+        delay = RETRY_S if sync_all(listeners, said, say) else min(delay * 1.5, RETRY_MAX_S)
+        pause(delay)
 
 
 if __name__ == "__main__":   # dev: python3 agent_relay.py 127.0.0.1 30091 (no session check)

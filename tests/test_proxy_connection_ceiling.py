@@ -19,13 +19,21 @@ is, and that it is never counted, is checked on its own.
 """
 import http.server
 import importlib.util
+import json
 import os
+import re
+import resource
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import localports  # noqa: E402
 
 
 def _keep_env(cls):
@@ -118,10 +126,15 @@ class ConnectionCeiling(unittest.TestCase):
         return s
 
     def closed_at_once(self, s, within=3.0):
-        """True when the proxy ends this connection without being asked anything."""
+        """True when the proxy ends this connection without being asked anything, its 503 said (v6.63)."""
         s.settimeout(within)
+        self.turned_away = b""
         try:
-            return s.recv(1) == b""
+            while True:
+                c = s.recv(4096)
+                if not c:
+                    return self.turned_away == b"" or self.turned_away.startswith(b"HTTP/1.1 503 ")
+                self.turned_away += c
         except ConnectionResetError:
             return True
         except socket.timeout:
@@ -161,6 +174,46 @@ class ConnectionCeiling(unittest.TestCase):
             s.settimeout(0.3)
             with self.assertRaises(socket.timeout, msg="a connection under the ceiling was closed"):
                 s.recv(1)
+
+    def test_past_its_ceiling_it_is_told_so_and_its_client_reads_it(self):
+        """The connection was closed on it: "Empty reply from server" (curl, 2026-11-30)."""
+        self.mod._counted_peer = lambda addr: True
+        for _ in range(3):
+            self.silent()
+        for _ in range(8):                      # a client that sends its request at once, as they do
+            s = self.silent()
+            s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: p\r\nContent-Length: 2000\r\n\r\n" + b"x" * 2000)
+            self.assertTrue(self.closed_at_once(s))
+            head, _, body = self.turned_away.partition(b"\r\n\r\n")
+            self.assertTrue(head.startswith(b"HTTP/1.1 503 "), self.turned_away[:100])
+            self.assertIn(b"Retry-After: ", head)
+            error = json.loads(body)["error"]
+            self.assertEqual(error["code"], "too_many_connections")
+            self.assertIn("PROXY_MAX_CONN_PER_ADDRESS", error["message"])
+        self.assertLessEqual(len(self.proxy._turned_away), self.mod.TURNED_AWAY_MAX)
+
+    def test_those_turned_away_hold_few_descriptors_for_a_second(self):
+        self.mod._counted_peer = lambda addr: True
+        for _ in range(3):
+            self.silent()
+        for _ in range(60):
+            self.silent()
+        self.assertLessEqual(len(self.proxy._turned_away), self.mod.TURNED_AWAY_MAX)
+        deadline = time.time() + self.mod.TURNED_AWAY_S + 3
+        while self.proxy._turned_away and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(self.proxy._turned_away), 0)
+
+    def test_no_thread_starts_for_one(self):
+        self.mod._counted_peer = lambda addr: True
+        for _ in range(3):
+            self.silent()
+        time.sleep(0.2)
+        before = threading.active_count()
+        for _ in range(20):
+            self.silent()
+        time.sleep(0.2)
+        self.assertLessEqual(threading.active_count(), before)
 
     def test_a_slot_comes_back_when_its_connection_ends(self):
         self.mod._counted_peer = lambda addr: True
@@ -282,6 +335,62 @@ class ConnectionCeiling(unittest.TestCase):
         for _ in range(8):                               # past both ceilings of this harness
             self.silent()
         self.assertTrue(self.health().startswith(b"HTTP/1.1 200"))
+
+
+class NoDescriptorLeft(unittest.TestCase):
+    """accept() fails at once and leaves its connection in the queue: the proxy came back to it in a loop
+    with no pause, a core at 100 % and no line in the journal (measured under ulimit -n 64, 2026-11-30)."""
+
+    def test_the_unit_gives_the_proxy_more_than_systemd_s_own_limit(self):
+        unit = (HERE.parents[1] / "qwen38-keepalive.service.template").read_text()
+        self.assertGreaterEqual(int(re.search(r"^LimitNOFILE=(\d+)$", unit, re.M).group(1)), 65536)
+
+    def test_it_waits_says_so_once_and_serves_again(self):
+        engine = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Engine)
+        engine.daemon_threads = True
+        threading.Thread(target=engine.serve_forever, daemon=True).start()
+        self.addCleanup(engine.server_close)
+        self.addCleanup(engine.shutdown)
+        with tempfile.TemporaryDirectory() as home, open(os.path.join(home, "journal"), "w+") as journal:
+            proc, port = localports.spawn(lambda port: subprocess.Popen(
+                [sys.executable, "-u", str(HERE.parents[1] / "keepalive-proxy.py"), str(port)],
+                env={"PATH": os.environ.get("PATH", ""), "HOME": home, "PROXY_BIND": "127.0.0.1",
+                     "UPSTREAM": f"http://127.0.0.1:{engine.server_port}"},
+                stdout=journal, stderr=journal,
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))))
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            held = []
+            self.addCleanup(lambda: [c.close() for c in held])
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                try:
+                    socket.create_connection(("127.0.0.1", port), 1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            for _ in range(80):
+                held.append(socket.create_connection(("127.0.0.1", port), 5))
+
+            def cpu():
+                with open(f"/proc/{proc.pid}/stat") as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+                return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+            time.sleep(1.0)
+            before = cpu()
+            time.sleep(2.0)
+            used = cpu() - before
+            for c in held:
+                c.close()
+            self.assertLess(used, 0.6, "seconds of CPU in 2 s of waiting for a descriptor")
+            journal.seek(0)
+            said = [ln for ln in journal.read().splitlines() if "a connection waits" in ln]
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("LimitNOFILE", said[0])
+            time.sleep(1.0)
+            with socket.create_connection(("127.0.0.1", port), 5) as c:
+                c.sendall(b"GET /health HTTP/1.1\r\nHost: p\r\n\r\n")
+                self.assertTrue(c.recv(100).startswith(b"HTTP/1.1 200"))
 
 
 if __name__ == "__main__":

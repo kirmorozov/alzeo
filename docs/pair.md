@@ -41,9 +41,10 @@ one its SSH server sees, give that one: `--back 192.168.100.1`.
 ## What a client sees
 
 - A request that names a model of one of this repo's lanes (`qwen3.8-27b`, `qwen3.8-flash-next`,
-  `qwen3.8-flash-next-fp4`, `ornith-1.5-122b`, `nemotron-3.5-bolt`, `nemotron-3.5-super-vl`,
-  `kolibri-1`) goes to the box that serves it, streamed or not, in the OpenAI and Anthropic dialects and on
-  the Ollama (`/api/chat`, `/api/generate`) and SageMaker (`/invocations`) routes.
+  `qwen3.8-flash-next-fp4`, `qwen3.8-flash-next-unsloth`, `ornith-1.5-122b`, `nemotron-3.5-bolt`,
+  `nemotron-3.5-super-vl`, `kolibri-1`, `lfm2.5-24b-a2b`, `lfm3-1.7b`, `inkling-2-mini`, `qwen4-35b-a3b`) goes to the box that
+  serves it, streamed or not, in the OpenAI and Anthropic dialects and on the Ollama (`/api/chat`,
+  `/api/generate`) and SageMaker (`/invocations`) routes.
 - Any other name (`claude-*` from Claude Code's background tasks, `gpt-*`, none) stays on the box it was
   sent to, as on a box alone.
 - `GET /v1/models` lists the models of both boxes, each with a `box` field. It never waits for the other
@@ -65,7 +66,7 @@ one its SSH server sees, give that one: `--back 192.168.100.1`.
 When both boxes load the same lane, from the same checkpoint, they share its requests, and the box they were sent
 to decides where each one goes. Each box says in the list it gives the other the checkpoint its engine serves, the
 revision (`--revision`) of the command its engine was started with: `switch-model.sh` serves the 27B's stock,
-uncensored, fp8 and uncensored-fp8 checkpoints, and Flash's three, under one name each, and two boxes that serve two
+uncensored, fp8, uncensored-fp8, arete and daisyrose checkpoints, and Flash's three, under one name each, and two boxes that serve two
 of them, or a box that says none, keep their own requests. A unit `switch-model.sh` rewrote names the checkpoint of
 its engine's next start, which the box says once its engine restarted. A request the entry sends on for a model both
 serve carries the entry's checkpoint, and the other box refuses it if it serves another one now (a switch since its

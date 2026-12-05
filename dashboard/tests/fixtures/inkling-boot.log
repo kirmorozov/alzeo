@@ -1,0 +1,38 @@
+[2026-11-29 17:35:11] Hybrid SWA model detected. architectures=['Inkling2LoopForConditionalGeneration']
+[2026-11-29 17:35:11] Failed to get GPU memory capacity from nvidia-smi. Falling back to torch.cuda.mem_get_info(). Reported total GPU memory per devi
+[2026-11-29 17:35:12] DSpark draft weights are bundled in the target checkpoint; defaulting --speculative-draft-model-path to --model-path (thinkingma
+[2026-11-29 17:35:14] server_args={'model_path': 'thinkingmachines/Inkling-2-Mini', 'tokenizer_path': 'thinkingmachines/Inkling-2-Mini', 'tokenizer_mo
+[2026-11-29 17:35:19 PID134] Init parallel begin.
+[2026-11-29 17:35:20 PID134] Init parallel ends. elapsed=0.23 s
+[2026-11-29 17:35:23] Multimodal processor concurrency enabled with 2 isolated worker threads (auto).
+[2026-11-29 17:35:25 PID134] Memory baseline taken. mem usage=0.00 GB
+[2026-11-29 17:35:25 PID134] Load weight begin. avail mem=112.75 GB
+[2026-11-29 17:35:25 PID134] Found local HF snapshot for thinkingmachines/Inkling-2-Mini at /root/.cache/huggingface/hub/models--thinkingmachines--Ink
+[2026-11-29 17:37:31 PID134] Load weight end. elapsed=126.33 s, type=Inkling2LoopForConditionalGeneration, quant=inkling2, avail mem=93.27 GB, mem usa
+[2026-11-29 17:37:36 PID134] Memory baseline taken. mem usage=0.00 GB
+[2026-11-29 17:37:36 PID134] Load weight begin. avail mem=93.11 GB
+[2026-11-29 17:37:36 PID134] Found local HF snapshot for thinkingmachines/Inkling-2-Mini at /root/.cache/huggingface/hub/models--thinkingmachines--Ink
+[2026-11-29 17:37:40 PID134] Load weight end. elapsed=4.14 s, type=Inkling2ForConditionalGenerationMTP, avail mem=91.86 GB, mem usage=1.25 GB.
+[2026-11-29 17:37:41 PID134] Mamba Cache is allocated. max_mamba_cache_size: 964, conv_state size: 2.25GB, ssm_state size: 0.00GB intermediate_ssm_sta
+[2026-11-29 17:37:41 PID134] Warmed fused Mamba slot copy kernel in 510.986 ms
+[2026-11-29 17:37:42 PID134] Full KV Cache is allocated. dtype: torch.bfloat16, #tokens: 1074176, K size: 16.39 GB, V size: 16.39 GB
+[2026-11-29 17:37:43 PID134] SWA KV Cache is allocated. dtype: torch.bfloat16, #tokens: 107392, K size: 8.20 GB, V size: 8.20 GB
+[2026-11-29 17:37:43 PID134] SWAKVPool mem usage: 49.19 GB, swa size: 107392, full size: 1074176
+[2026-11-29 17:37:43 PID134] Memory pool end. avail mem=38.59 GB
+[2026-11-29 17:37:43 PID134] Full KV Cache is allocated. dtype: torch.bfloat16, #tokens: 1074176, K size: 2.05 GB, V size: 2.05 GB
+[2026-11-29 17:37:43 PID134] SWA KV Cache is allocated. dtype: torch.bfloat16, #tokens: 107392, K size: 0.41 GB, V size: 0.41 GB
+[2026-11-29 17:37:43 PID134] SWAKVPool mem usage: 4.92 GB, swa size: 107392, full size: 1074176
+[2026-11-29 17:37:43 PID134] Memory pool end. avail mem=33.65 GB
+[2026-11-29 17:37:43 PID134] Capture target prefill CUDA graph begin. backend=full, num_tokens=[4, 8, 12, 16, 20, 24, 28, 32, 48, 64, 80, 96, 112, 128
+[2026-11-29 17:38:53 PID134] Capture target prefill CUDA graph end. elapsed=69.58 s, mem usage=13.66 GB, avail mem=19.78 GB.
+[2026-11-29 17:38:53 PID134] Capture target verify CUDA graph begin. backend=full, num_tokens_per_req=8, avail mem=19.78 GB
+[2026-11-29 17:38:59 PID134] Capture target verify CUDA graph end. bs=[1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 40, 44,
+[2026-11-29 17:38:59 PID134] Capture draft verify CUDA graph begin. backend=full, num_tokens_per_req=8, avail mem=18.46 GB
+[2026-11-29 17:39:01 PID134] Capture draft verify CUDA graph end. bs=[1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 40, 44, 
+[2026-11-29 17:39:01 PID134] max_total_num_tokens=1074176, chunked_prefill_size=8192, max_prefill_tokens=16384, max_running_requests=48, context_len=1
+[2026-11-29 17:39:01] Engine startup timings (s): load_weight=130.47, kv_cache_allocation=2.68, scheduler_e2e=222.17, cuda_graph={prefill=69.58, decod
+[2026-11-29 17:39:01] INFO:     Uvicorn running on http://127.0.0.1:30000 (Press CTRL+C to quit)
+[2026-11-29 17:39:02] INFO:     Application startup complete.
+[2026-11-29 17:39:03] INFO:     127.0.0.1:58454 - "GET /health HTTP/1.1" 503 Service Unavailable
+[2026-11-29 17:39:04 PID134] Prefill batch, #new-seq: 1, #new-token: 24, #cached-token: 0, full token usage: 0.00, window_1024 token usage: 0.00, mamb
+[2026-11-29 17:39:05] The server is fired up and ready to roll!

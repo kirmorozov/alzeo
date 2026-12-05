@@ -90,14 +90,20 @@ function s1Curl(){
   const body = JSON.stringify(s1Payload(), null, 2).split('\n').map((l, i) => i ? '  ' + l : l).join('\n');
   // the key reaches curl on its standard input (-H @-), never as an argument: any local
   // process reads a command line in /proc; printf is a builtin of sh, bash, zsh and fish
-  setText('s1-curl', "printf 'Authorization: Bearer %s\\n' \"$(cat ~/.config/qwen38/api-key)\" | "
-    + "curl -s http://127.0.0.1:30001/v1/systemone \\\n"
+  // where the proxy answers, as Now gives it (its port, TLS, client keys): a hard-coded http://127.0.0.1:30001 and the
+  // box's key met nothing on a box installed otherwise (found 2026-11-30)
+  const d = API.d, at = d ? apiBase(d).base : `http://127.0.0.1${proxyPort()}`;
+  setText('s1-curl', `printf 'Authorization: Bearer %s\\n' "${d && d.client_keys ? '$YOUR_CLIENT_KEY' : `$(cat ${d ? d.key_file : '~/.config/qwen38/api-key'})`}" | `
+    + `curl -s ${at}/v1/systemone \\\n`
     + "  -H @- -H 'Content-Type: application/json' -d " + shq(body));
   s1Sync();
 }
+const S1_MAX_STATE = 48000;    // SYSTEMONE_MAX_STATE, the cockpit's
 function s1Problem(){
   const p = s1Payload();
   if (!p.state.trim()) return 'Write the situation first: that is what the questions are asked about.';
+  const n = Array.from(p.state).length;
+  if (n > S1_MAX_STATE) return `The situation is ${fmtN(n)} characters, and this page sends at most ${fmtN(S1_MAX_STATE)}: send a longer one straight to the proxy.`;
   if (!Object.keys(p.questions).length) return 'Add at least one question.';
   const ids = s1Questions.map(q => (q.id || '').trim()).filter(Boolean);
   const twice = ids.find((id, i) => ids.indexOf(id) !== i);
@@ -176,7 +182,9 @@ async function s1Probe(){
       const t = el('span', null, why); t.style.flex = '1'; t.style.minWidth = '240px';
       // a 64 GB box holds no flash lane: the lane it offers is the 27B, which answers it too (found in
       // review, 2026-10-23)
-      const target = laneFits(UFLASH) ? 'flash' : 'stock';
+      // and the version that lane is set to, as the other views offer it: the default one's name on it pointed the boot
+      // at another checkpoint and downloaded its 136 GB unsaid (found 2026-11-30)
+      const u = laneFits(UFLASH) && (installed(UFLASH) || !installed(U27)) ? UFLASH : U27, target = laneTarget(u) || LANE_TARGETS[u][0];
       const b = el('button', 'btn primary sm', `Load ${TARGET_NAME[target]}`); b.type = 'button'; b.addEventListener('click', () => askJourney(target));
       note.append(t, b);
     }
@@ -189,6 +197,7 @@ on('lifecycle', () => {
   if (k !== s1LaneKey){ s1LaneKey = k; if (activeView === 'decide') s1Probe(); }
 });
 onShow('decide', s1Probe);
+on('api', () => { if (s1Questions.length) s1Curl(); });      // the address of the copied call, once the cockpit has read it
 // the note's Load follows the box's class, which comes with the machine panel: a probe made before it
 // offered the flash lane on a 64 GB box until the view was opened again (found in review, 2026-10-24)
 let s1BoxCls = null;
@@ -209,6 +218,6 @@ function wireDecide(){
   }));
   $('s1-run').addEventListener('click', s1Run);
   $('s1-state').addEventListener('input', s1Curl);
-  $('s1-copy').addEventListener('click', () => copyText($('s1-curl').textContent));
+  wireCopyButton($('s1-copy'), () => $('s1-curl').textContent, 'Copy the call');
   s1Load(Object.keys(S1_EXAMPLES)[0]);
 }

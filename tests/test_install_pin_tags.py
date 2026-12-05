@@ -64,6 +64,15 @@ class RetiredPinsAreUntagged(unittest.TestCase):
         self.assertIn('unpin_stale 27b "$IMAGE" || true', TEXT)
         self.assertIn('unpin_stale flash "$FLASH_IMAGE" || true', TEXT)
 
+    def test_an_update_untags_the_image_the_embeddings_lane_ran_before(self):
+        """TEI's tag stayed after the update to this repo's own server: the lane's Load restarts a lane already prepared, and
+        untags nothing (review of v1.61.0, 2026-12-02). Its plain update does, once no container runs it (the cases above)."""
+        text = (REPO / "install-embeddings.sh").read_text()
+        units = text[text.index('if [ "$MODE" = units ]; then'):]
+        units = units[:units.index("\n  exit 0\n")]
+        self.assertIn('unpin_stale embeddings "$EMBED_IMAGE" || true', units)
+        self.assertLess(units.index("install_service"), units.index("unpin_stale"))
+
     def test_a_retired_pin_of_the_lane_goes(self):
         out, removed = run([(f"qwen38-pinned:{NEW}", "sha256:NEW"), (f"qwen38-pinned:{OLD}", "sha256:OLD")])
         self.assertEqual(removed, [f"qwen38-pinned:{OLD}"], out)

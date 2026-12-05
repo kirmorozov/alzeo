@@ -20,15 +20,18 @@ system prompt as "system": the served template refuses "developer");
 pi's settings.json adds the default model,
 modelThinkingLevels "off" for the Qwen models (unset sends no effort field: the
 installed template's default, lean, or xhigh on a box installed with LEAN_DEFAULT=0
-and on the Flash FP4-Local lane) and "high" for Kolibri, which is sent
-its effort (EFFORT_FIELD), keepRecentTokens from the artifact's
-compaction block and per-lane reserveTokens = the lane's output cap. omp
+and on the Qwen3.8 Flash-Next FP4-Local lane installed with FLASH_LOCAL_EFFORT=xhigh)
+and "high" for Kolibri-1, the two Nemotron lanes, Ornith 1.5 122B, Inkling 2 Mini and Qwen4 35B-A3B, which are
+sent their effort (EFFORT_FIELD); the Liquid AI LFM2.5 24B-A2B lane, whose template reasons on every
+request and reads no level, is offered "high" alone and sent none (FIXED_LEVEL),
+keepRecentTokens from the artifact's compaction block and per-lane reserveTokens =
+the lane's output cap. omp
 gets the same values re-serialized: the same models array, thinking block
 added, inputLimits and pi's compat dropped (its schema has no room for them);
 default provider + model id -> modelRoles.default. The thinking block lists
 the template's own tiers (the artifact's variants, lean included, what pi's
 fixed enum cannot offer) with defaultLevel the installed template's default (lean, or xhigh on a
-box installed with LEAN_DEFAULT=0); compat carries
+box installed with LEAN_DEFAULT=0 and on the FP4-Local lane with FLASH_LOCAL_EFFORT=xhigh); compat carries
 thinkingFormat qwen-chat-template, qwenTemplateReasoningEffort and a
 reasoningEffortMap, which route the pick onto
 chat_template_kwargs.reasoning_effort alone, what the patched template reads
@@ -50,7 +53,8 @@ import re
 import shlex
 import sys
 
-OURS = ("qwen38", "flashnext", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b")
+OURS = ("qwen38", "flashnext", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b", "flash-unsloth",
+        "lfm25", "lfm3", "inkling", "qwen4-35b")
 RESIZE = {"maxWidth": 1568, "maxHeight": 1568, "maxBytes": 524288, "jpegQuality": 75}
 
 
@@ -162,7 +166,36 @@ PI_COMPAT = {"supportsDeveloperRole": False}
 EFFORT_FIELD = {"kolibri": ({"off": "none", "minimal": "low", "xhigh": "high"}, "high"),
                 "nemotron": ({"off": "none", "minimal": "low", "xhigh": "high"}, "high"),
                 "nemotron-super": ({"off": "none", "minimal": "low", "xhigh": "high"}, "high"),
-                "ornith-122b": ({"off": "none"}, "high")}
+                "ornith-122b": ({"off": "none"}, "high"),
+                # LFM3's template reads enable_thinking alone, as Ornith's: the proxy translates the field the same
+                # way (ornith_effort), none off and high on, and pi offers those two alone (HELD_LEVELS)
+                "lfm3": ({"off": "none"}, "high"),
+                # Inkling 2 Mini's template reads reasoning_effort by the very names pi sends (none 0.0, minimal 0.1, low
+                # 0.2, medium 0.7, high 0.9, xhigh and max 0.99; its chat_template.jinja at the pinned revision, read
+                # 2026-11-24), and reasons at high unasked: pi sends its levels as they are, its off as none (the
+                # template's lowest, which the model's card says does not turn the reasoning off), and starts at high
+                "inkling": ({"off": "none"}, "high"),
+                # Qwen4's tokenizer (its encoding_qwen4.py at the pinned revision, read 2026-12-04) takes xhigh, high, low
+                # and off by name, and reasons at high unasked: pi sends its off as off and its other levels as they are,
+                # and the proxy maps those the tokenizer refuses onto its four as SGLang's cookbook does (keepalive-proxy.py,
+                # qwen4_effort: minimal low, medium high), turning enable_thinking off with off as the tokenizer asks; it
+                # starts at high
+                "qwen4-35b": ({"off": "off"}, "high")}
+# The lanes whose template reasons on every request and reads no level and no switch: the one level a client may show
+# is the one the model holds, and no field is sent, since the template reads none. The Liquid AI LFM2.5 24B-A2B lane's
+# chat_template.jinja (at the pinned revision, read 2026-11-16) ends every generation prompt with "<think>", and the
+# variables it reads are add_generation_prompt, bos_token, messages, tools and preserve_thinking (which keeps the
+# thoughts of past turns, and turns nothing off): no enable_thinking, no reasoning_effort, nothing that cuts the
+# reasoning. Kept as it was, pi offered all its levels on it, off first, and started there (pi's "off" for an
+# unknown model). pi hides a level its model maps to null (getSupportedThinkingLevels, pi 1.2.0; thinkingLevelMap
+# since 0.72.0), so every level but this one is mapped to null; omp gets the one effort too, as its default, though
+# omp 18.4.9 offers off and auto beside a reasoning model's efforts whatever its file says (cycleThinkingLevel).
+FIXED_LEVEL = {"lfm25": "high"}
+# The levels a lane's template holds, where pi would offer others it cannot tell apart: every other level is mapped to
+# null, which pi hides. LFM3's template (at the pinned revision, read 2026-11-16) reasons or does not, by its
+# enable_thinking: off and high, where pi offered minimal, low and medium too, three levels of one reasoning.
+HELD_LEVELS = {**{prov: (level,) for prov, level in FIXED_LEVEL.items()}, "lfm3": ("off", "high")}
+PI_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def model_meta(mid, m):
@@ -177,6 +210,18 @@ def model_meta(mid, m):
     if "image" in modal:
         e["inputLimits"] = {"images": {"resize": dict(RESIZE)}}
     return e
+
+
+def kept_tokens(compaction):
+    """The tokens a compaction keeps verbatim, as the artifact says them: compaction.keep.tokens on OpenCode 2
+    (the default since v1.56.0), preserve_recent_tokens on 1.x. Only the second was read, and pi kept its own
+    20,000 on every OpenCode 2 box, where the 27B's is 212,000 (the reference box, 2026-11-30)."""
+    compaction = compaction if isinstance(compaction, dict) else {}
+    keep = compaction.get("keep")
+    for value in (keep.get("tokens") if isinstance(keep, dict) else None, compaction.get("preserve_recent_tokens")):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
 
 
 def build(artifact):
@@ -201,6 +246,12 @@ def build(artifact):
             level_map, thinking[f"{prov}/{mid}"] = EFFORT_FIELD[prov]
             meta["compat"]["supportsReasoningEffort"] = True
             meta["thinkingLevelMap"] = dict(level_map)
+        if prov in FIXED_LEVEL:
+            thinking[f"{prov}/{mid}"] = FIXED_LEVEL[prov]
+            meta["compat"]["supportsReasoningEffort"] = False
+        if prov in HELD_LEVELS:
+            meta["thinkingLevelMap"] = {**meta.get("thinkingLevelMap", {}),
+                                        **{lvl: None for lvl in PI_LEVELS if lvl not in HELD_LEVELS[prov]}}
         overrides[f"{prov}/{mid}"] = {"reserveTokens": meta["maxTokens"]}
         tiers = list((models[mid] or {}).get("variants") or {})
         if tiers:
@@ -211,7 +262,7 @@ def build(artifact):
         settings["defaultProvider"], settings["defaultModel"] = default.split("/", 1)
     settings["modelThinkingLevels"] = thinking
     comp = {"enabled": True}
-    preserve = (artifact.get("compaction") or {}).get("preserve_recent_tokens")
+    preserve = kept_tokens(artifact.get("compaction"))
     if preserve:
         comp["keepRecentTokens"] = preserve
     comp["modelOverrides"] = overrides
@@ -234,22 +285,37 @@ def build(artifact):
 # 2026-10-01). thinkingFormat "qwen-chat-template", omp's own dialect for
 # vLLM and SGLang, sends the kwargs alone. omp validates models.yml itself:
 # these spellings were fixed against its error output, not only the docs.
+# Qwen4's tokenizer names its lowest level off (the Qwen4 35B-A3B lane's variants): it rides on minimal too, as none does,
+# where omp left a tier it could not name out and no level of omp turned the reasoning off on that lane.
 OMP_LEVEL = {"lean": "minimal", "low": "low", "medium": "medium", "minimal": "minimal",
-             "high": "high", "xhigh": "xhigh", "max": "max", "none": "minimal"}
+             "high": "high", "xhigh": "xhigh", "max": "max", "none": "minimal", "off": "minimal"}
 
 
 # The patched template each Qwen lane reads, beside the configs this writes (patch-template.py). Its
 # default is the effort a request that names none gets: lean on a box installed as is, Qwen's xhigh on
-# one installed with LEAN_DEFAULT=0. omp sends its default level on every request, so it starts there:
-# it took lean for every patched template, and a LEAN_DEFAULT=0 box got lean in omp alone (found in
-# review, 2026-10-20).
+# one installed with LEAN_DEFAULT=0, and on the FP4-Local lane installed with FLASH_LOCAL_EFFORT=xhigh.
+# omp sends its default level on every request, so it starts there: it took lean for every patched
+# template, and a LEAN_DEFAULT=0 box got lean in omp alone (found in review, 2026-10-20).
 LANE_TEMPLATE = {"qwen38": "chat-template-sglang.jinja", "flashnext": "chat-template-flashnext.jinja",
-                 "flash-local": "chat-template-flash-local.jinja"}
+                 "flash-local": "chat-template-flash-local.jinja",
+                 "flash-unsloth": "chat-template-flash-unsloth.jinja"}
 TEMPLATE_DEFAULT = re.compile(r"reasoning_effort\s*\|\s*default\(\s*['\"]([a-z]+)['\"]\s*\)")
 
 
+# The FP4-Local lane's default is its installer's to choose (FLASH_LOCAL_EFFORT, install-flash-local.sh): lean, or the
+# xhigh it keeps in a file beside these configs. Read there and not in its template: an update runs this before the
+# lane's installer writes the template again, and a lane that serves reads its template at its next start only, so omp
+# stayed at the xhigh of the template of v1.46.3 (found in review of v1.46.4).
+EFFORT_CHOICE = {"flash-local": "flash-local-effort"}
+
+
 def template_default(out_dir, prov):
-    """The installed template's default effort for a provider's lane; None when unknown."""
+    """The default effort of a provider's lane: its installer's kept choice where it keeps one, else the installed
+    template's; None when unknown."""
+    choice = EFFORT_CHOICE.get(prov)
+    if choice:
+        kept = (read_text(os.path.join(out_dir, choice)) or "").split("\n", 1)[0]     # as the installer's head -1
+        return "xhigh" if kept == "xhigh" else "lean"
     name = LANE_TEMPLATE.get(prov)
     m = TEMPLATE_DEFAULT.search((read_text(os.path.join(out_dir, name)) if name else None) or "")
     return m.group(1) if m else None
@@ -273,8 +339,10 @@ def omp_thinking(tiers, default_effort=None):
     compat = {"thinkingFormat": "qwen-chat-template"}
     if not levels:
         return None, compat
-    if (tiers and tiers[0] == "xhigh") or (default_effort == "xhigh" and "xhigh" in levels):
-        default = "xhigh"             # Qwen's own default: listed first (oc-flash-local.py), or kept by the template
+    # The lane's default decides, never the order of the tiers: the FP4-Local lane's provider lists xhigh first as it
+    # has since v1.37.0, and its default is lean since v1.46.4 (template_default reads its installer's choice).
+    if default_effort == "xhigh" and "xhigh" in levels:
+        default = "xhigh"             # Qwen's own default, kept by the template (LEAN_DEFAULT=0) or chosen for the lane
     elif "lean" in tiers and "minimal" in levels:
         default = "minimal"           # the patched Qwen template's own default
     elif "none" in tiers and "high" in levels:
@@ -304,6 +372,9 @@ def omp_convert(models_doc, settings, efforts, defaults=None):
             # validation error).
             e = {k: v for k, v in m.items() if k not in ("inputLimits", "compat", "thinkingLevelMap")}
             thinking, compat = omp_thinking(efforts.get(f"{prov}/{m['id']}", []), (defaults or {}).get(prov))
+            if prov in FIXED_LEVEL:
+                # its one effort, as its default; no qwenTemplateReasoningEffort, so no field is sent
+                thinking = {"mode": "effort", "efforts": [FIXED_LEVEL[prov]], "defaultLevel": FIXED_LEVEL[prov]}
             if thinking:
                 e["thinking"] = thinking
             if compat:

@@ -133,7 +133,7 @@ class TheUnit(unittest.TestCase):
         The status the tab polls takes its word instead of asking the lane a second time."""
         text = COCKPIT.read_text()
         healthy = text[text.index("def image_healthy("):text.index("def image_status(")]
-        self.assertIn('urllib.request.urlopen(urllib.request.Request(image_base() + "/health")', healthy)
+        self.assertIn('urllib.request.urlopen(urllib.request.Request(image_base(unit) + "/health")', healthy)
         self.assertIn("return False", healthy)          # any non-200 answer is "not yet"
         st = text[text.index("def image_status("):text.index("def _image_decoded_refs(")]
         self.assertIn('out["available"] = out["state"] in ("ready", "degraded")', st)
@@ -264,7 +264,7 @@ class TheInstaller(unittest.TestCase):
         for one installed on demand: neither runs the smoke test."""
         text = (REPO / "install.sh").read_text()
         self.assertIn('IMAGE_MODE="$(side_mode image "$WITH_IMAGE")"', text)
-        self.assertIn('if "$REPO_DIR/install-image.sh" "$IMAGE_MODE"; then IMAGE_STATE=installed;', text)
+        self.assertIn('if side_install image "$IMAGE_MODE" "$WITH_IMAGE"; then IMAGE_STATE=installed;', text)
         self.assertIn("then echo --no-smoke; else echo --units-only; fi", text[text.index("side_mode(){"):])
         self.assertIn('{ [ "$IMAGE_STATE" = installed ] && { [ "$IMAGE_FRESH" -eq 1 ] || [ "$WITH_IMAGE" -eq 1 ]; }; } && PROVE_IMAGE=1', text)
 
@@ -554,6 +554,7 @@ class TheLocalPatches(unittest.TestCase):
     def _install(self, src, pin):
         script = ("set -euo pipefail\ndie(){ echo \"DIE: $*\"; exit 1; }\n"
                   f'HERE="{REPO}"; SRC="{src}"; PIN="{pin}"; RUNTIME_NOTE="{src}.runtime-changed"\n'
+                  f'SOURCE_NOTE="{src}.sglang-source"\n'
                   + self._block())
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
         return r.returncode, r.stdout + r.stderr
@@ -665,18 +666,31 @@ class TheOneLinerReachesIt(unittest.TestCase):
         # call belongs to the image-is-the-boot-lane exit, which ends before step 9 on
         # purpose and is held by AnUpdateKeepsTheImageLaneAsTheBootLane.
         cockpit = self.text.index("10/10 Alzeo cockpit")
-        i = self.text.index('"$REPO_DIR/install-image.sh"', cockpit)
+        i = self.text.index('if side_install image "$IMAGE_MODE" "$WITH_IMAGE"; then IMAGE_STATE=installed;', cockpit)
         self.assertLess(cockpit, i)
-        tail = self.text[i:i + 300]
+        tail = self.text[i:i + 400]
         self.assertIn("IMAGE_STATE=failed", tail)
         self.assertIn("the rest goes on", tail)
-        self.assertEqual(self.text.count('"$REPO_DIR/install-image.sh"'), 3,
-                         "the normal path prepares then proves it, and the image-boot path updates it")
+        self.assertEqual(self.text.count('"$REPO_DIR/install-image.sh"'), 1,
+                         "only the proof runs the installer directly; the run's own calls go through side_install")
 
     def test_the_help_says_what_it_costs_before_someone_spends_it(self):
         self.assertIn("--no-image            leave the Qwen-Image 2.1 lane out of this run (46 GB).", self.text)
-        self.assertIn("about 39 GB of\ndownloads", self.text)   # a plain run: the lane that serves
-        self.assertIn("about\n                        930 GB of disk", self.text)   # --all-weights: the whole box
+        self.assertIn("about 41 GB of\ndownloads", self.text)   # a plain run: the lane that serves
+        self.assertIn("about\n                        1424 GB of disk", self.text)   # --all-weights: the whole box, the LFM2.5 lane's 26 GB,
+        # the LFM3 lane's 41, the Inkling 2 Mini lane's 75, the Qwen4 35B-A3B lane's 101, the embeddings lane's 3, the Mistral
+        # Multimodal Embed 1B lane's 3 and the OvisOCR3 lane's 2 with it (its image is the 27B's, counted once)
+
+    def test_the_end_of_a_run_says_the_sizes_the_help_says(self):
+        # the 27B lane and the three lanes in its image: one size each, in the help and at the end of a run (review of
+        # v1.61.0: with SGLang 1.0.0's image the help said 80 and 57 while the end of a run still said 74 and 51)
+        for flag, label in (("lfm25", "LFM2.5     "), ("embeddings", "Embeddings "), ("clipstral", "Clipstral  "), ("ocr", "OCR        ")):
+            with self.subTest(lane=flag):
+                helped = re.search(rf"--no-{flag} +leave the .*?\((?:SGLang|PyTorch), (\d+) GB\)", self.text).group(1)
+                ended = re.search(rf'lane_line "{label}" "\$\w+" {flag} \S+ "(\d+) GB"', self.text).group(1)
+                self.assertEqual(ended, helped)
+        took = re.search(r"on a new box the 27B takes (\d+) GB", self.text).group(1)
+        self.assertIn(f'lane_line "Qwen3.8 27B" "$SECOND_STATE" 27b stock "{took} GB"', self.text)
 
 
 class AnUpdateKeepsTheImageLaneAsTheBootLane(unittest.TestCase):
@@ -694,14 +708,14 @@ class AnUpdateKeepsTheImageLaneAsTheBootLane(unittest.TestCase):
         self.assertIn('[ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]', self.text)
 
     def test_the_text_unit_is_not_enabled_on_that_path(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         # the condition's line and the one after it, however many lanes the condition names
         self.assertIn('sudo systemctl enable "$UNIT_NAME"', self.text[i:self.text.index("\n", self.text.index("\n", i) + 1)])
         # and that is the ONLY enable of the serving unit: an unguarded one would undo it
         self.assertEqual(self.text.count('sudo systemctl enable "$UNIT_NAME"'), 1)
 
     def test_that_path_ends_before_any_text_engine_is_started(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         early = self.text[i:self.text.index("exit 0", i)]
         self.assertNotIn("systemctl start", early)
         self.assertIn("--no-smoke", early, "the smoke test stops and starts the serving lane")
@@ -729,14 +743,14 @@ class TheBootLaneConvergenceHoldsEveryWay(unittest.TestCase):
         self.assertIn("sudo systemctl disable qwen38-image.service", self.text)
 
     def test_the_image_boot_path_restarts_the_proxy_it_rewrote(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         early = self.text[i:self.text.index("exit 0", i)]
         self.assertIn('sudo systemctl restart "$KEEPALIVE_UNIT"', early)
 
     def test_the_image_boot_path_respects_a_left_out_image_lane(self):
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         early = self.text[i:self.text.index("exit 0", i)]
-        call = early.index('"$REPO_DIR/install-image.sh" "$(side_mode image')
+        call = early.index('side_install image "$(side_mode image')
         self.assertIn('if [ "$WANT_IMAGE" -eq 1 ]', early[:call])
 
     def test_the_text_lane_used_before_images_is_the_one_brought_up_to_date(self):
@@ -751,7 +765,7 @@ class TheBootLaneConvergenceHoldsEveryWay(unittest.TestCase):
 
     def test_it_never_points_at_a_switch_target_that_does_not_exist(self):
         """A kept custom model is MODEL_CHOICE=custom, which switch-model.sh rejects."""
-        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then')
+        i = self.text.index('if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then')
         early = self.text[i:self.text.index("exit 0", i)]
         # the case names custom before the line that names ./switch-model.sh $MODEL_CHOICE
         case = early.index('case "$MODEL_CHOICE" in')
@@ -771,7 +785,7 @@ class ThePageNeverShowsAStaleOrRacingState(unittest.TestCase):
         self.assertIn("unit === VIDEO_UNIT) return null", self.js)
         # the image lane's served target is its own engine's answer (cockpit.py, /model_info),
         # returned before the text engine's is ever read
-        image = self.js.index("if (unit === IMAGE_UNIT) return s[1].served_target || null;")
+        image = self.js.index("if (isImageLane(unit)) return s[1].served_target || null;")
         self.assertLess(image, self.js.index("? ownTarget(unit) : null;"))
         self.assertIn("return servedTarget(unit) || (engines()[unit] || {}).target || null", self.js)
         self.assertIn("F.target && TARGET_UNIT(F.target) === unit", self.js)
@@ -789,7 +803,7 @@ class ThePageNeverShowsAStaleOrRacingState(unittest.TestCase):
 
     def test_nothing_is_claimed_before_the_first_lifecycle_snapshot(self):
         render = self.js[self.js.index("function imgRenderLane(){"):]
-        self.assertLess(render.index("!F.life ? 'wait'"), render.index("!e ? (laneFits(IMAGE_UNIT) ? 'absent'"))
+        self.assertLess(render.index("!F.life ? 'wait'"), render.index("!e ? (laneFits(unit) ? 'absent'"))
 
 
 class AGenerationCanBeCancelled(unittest.TestCase):
@@ -812,7 +826,7 @@ class AGenerationCanBeCancelled(unittest.TestCase):
         self.assertIn("$('img-cancel').addEventListener('click', imgCancel);", self.js)
 
     def test_only_a_stop_or_restart_of_the_image_lane_marks_a_request_cancelled(self):
-        self.assertIn("if (name === 'unit' && params.unit === IMAGE_UNIT && params.verb !== 'start') "
+        self.assertIn("if (name === 'unit' && isImageLane(params.unit) && params.verb !== 'start') "
                       "IMG_INTERRUPTED_AT.t = Date.now();", self.js)
 
     def test_a_cut_request_reads_as_cancelled_before_it_reads_as_refused(self):
@@ -841,7 +855,7 @@ class TheImageLaneIsALaneLikeTheOthers(unittest.TestCase):
         self.assertIn("'image-turbo': 'Qwen-Image 2.1 Turbo · Qwen'", names)
         # reached through the one journey, never its own start path, on the checkpoint
         # the unit names (the base or the Turbo)
-        self.assertIn("askJourney(laneTarget(IMAGE_UNIT) || 'image')", js)
+        self.assertIn("askJourney(laneTarget(u) || LANE_TARGETS[u][0])", js)
 
     def test_the_journey_keeps_the_order_the_readme_gives(self):
         """Stopped first, the boot still points at the old lane and the card offers a
@@ -882,7 +896,7 @@ class TheImageLaneIsALaneLikeTheOthers(unittest.TestCase):
         # the one journey, and stopping is the Lanes card's.
         calls = re.findall(r"askAction\('unit', \{verb: '(\w+)'", tab)
         self.assertEqual(calls, ["restart"], "the Image view starts or stops a lane again")
-        self.assertIn("askJourney(laneTarget(IMAGE_UNIT) || 'image')", tab)
+        self.assertIn("askJourney(laneTarget(u) || LANE_TARGETS[u][0])", tab)
         self.assertIn("show('img-cancel', !!(IS.inflight || IS.busy));", tab)
         self.assertNotIn("function imgUnitButton", tab)
 
@@ -938,7 +952,7 @@ class TheTabTellsTheTruth(unittest.TestCase):
         not chosen by the page."""
         d = self.js_object("IMG_DEFAULTS")
         for fact in ("size: '1024x1024'", "steps: 40", "n: 1", "cfg: ''", "dev: 'cpu'",
-                     "bg: 'auto'", "fmt: 'png'"):
+                     "fmt: 'png'"):
             self.assertIn(fact, d, fact)
 
     def test_every_size_the_page_offers_is_a_multiple_of_32(self):
@@ -1004,8 +1018,8 @@ class TheTabTellsTheTruth(unittest.TestCase):
         reset = re.search(r"function imgReset\(\)\{(.*?)\n\}", js, re.S)
         self.assertIsNotNone(reset)
         body = reset.group(1)
-        for field in ("img-size", "img-w", "img-h", "img-steps", "img-n", "img-bg", "img-fmt",
-                      "img-dev", "img-seed", "img-cfg", "img-shift", "img-neg", "img-prompt"):
+        for field in ("img-size", "img-w", "img-h", "img-steps", "img-n", "img-fmt",
+                      "img-dev", "img-seed", "img-cfg", "img-neg", "img-prompt"):
             self.assertIn(field, body, field)
         self.assertIn('id="img-reset"', INDEX.read_text())
 

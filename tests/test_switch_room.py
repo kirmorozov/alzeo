@@ -54,11 +54,13 @@ class ASwitchChecksForRoom(unittest.TestCase):
     def test_what_is_cached_comes_off_the_need(self):
         self.assertIn("ROOM-OK", run("flash", free_gb=60, cached_gib=126))
 
-    def test_a_checkpoint_already_whole_asks_its_caches_only(self):
-        # 10, as install.sh asks: it was 180 less what the blobs hold (54 for a whole flash
-        # checkpoint, found in review, 2026-10-15)
-        self.assertIn("ROOM-OK", run("flash", 10, whole=True))
-        self.assertIn("DIE: not enough room", run("flash", 9, whole=True))
+    def test_a_checkpoint_already_whole_asks_for_nothing_but_what_its_patches_write(self):
+        # 1, as install.sh asks; 10 until v1.59.1, and 180 less what the blobs hold before that (54 for a
+        # whole flash checkpoint, found in review, 2026-10-15): with 2 GiB left on the reference box's
+        # cache disk, no Load of a lane already there could pass (2026-11-30)
+        for lane in ("flash", "27b"):
+            self.assertIn("ROOM-OK", run(lane, 1, whole=True))
+            self.assertIn("DIE: not enough room", run(lane, 0, whole=True))
 
     def test_a_27b_switch_with_room_goes_on(self):
         self.assertIn("ROOM-OK", run("27b", free_gb=100))
@@ -69,12 +71,18 @@ VID_END = TEXT.index('nothing was changed). Free some space first, or point HF_H
 VID_BLOCK = TEXT[VID_START:TEXT.index("\n", VID_END) + 1]
 
 
-def run_video(free_gb, cached_gib=0.0, caches_there=False, home_disk_gb=None, repo_dir=REPO):
+def run_video(free_gb, cached_gib=0.0, caches_there=False, home_disk_gb=None, repo_dir=REPO, whole=False):
     """home_disk_gb: $HOME on another disk than the cache, with that free (df and stat stubs); repo_dir:
-    where the switch reads install-video.sh."""
+    where the switch reads install-video.sh; whole: the fl2va partition is whole in the cache."""
     d = pathlib.Path(tempfile.mkdtemp(prefix="sw-room-"))
     blobs = d / "hf/hub/models--MiniMaxAI--MiniMax-H3/blobs"
     blobs.mkdir(parents=True)
+    if whole:
+        snap = d / "hf/hub/models--MiniMaxAI--MiniMax-H3/snapshots/abc123"
+        (snap / "FL2VA/transformer").mkdir(parents=True)
+        (snap / "model_index.json").write_text("{}")
+        (snap / "FL2VA/transformer/config.json").write_text("{}")
+        (snap / "FL2VA/transformer/model.safetensors").write_text("w")
     if cached_gib:
         with open(blobs / "b", "wb") as f:
             f.truncate(int(cached_gib * 1024 ** 3))
@@ -93,11 +101,46 @@ def run_video(free_gb, cached_gib=0.0, caches_there=False, home_disk_gb=None, re
     (d / "df").chmod(0o755)
     script = ('set -euo pipefail\ndie(){ echo "DIE: $*"; exit 1; }\n'
               f'REPO_DIR="{repo_dir}"; HF_CACHE="{d}/hf"; HOME="{d}/home"; VID_MODEL=MiniMaxAI/MiniMax-H3; '
-              f'VID_MODEL_DIR="{d}/hf/hub/models--MiniMaxAI--MiniMax-H3"\n. "{REPO}/lanes.sh"\n'
+              f'VID_MODEL_DIR="{d}/hf/hub/models--MiniMaxAI--MiniMax-H3"; VID_REV=abc123; VID_VARIANT=fl2va\n. "{REPO}/lanes.sh"\n'
               + DLFREE + VID_BLOCK + 'echo "NEED=$VID_WANT_GB"; echo ROOM-OK\n')
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
                        env={"PATH": f"{d}:/usr/bin:/bin"})
     return r.stdout + r.stderr
+
+
+H3_START = TEXT.index('H3_HAVE_B="$(')
+H3_END = TEXT.index('nothing was changed). Free some space first, or point HF_HOME at a bigger disk."', H3_START)
+H3_BLOCK = TEXT[H3_START:TEXT.index("\n", H3_END) + 1]
+
+
+class TheH3ImageSwitchChecksForRoomToo(unittest.TestCase):
+    def test_weights_already_whole_ask_for_nothing_but_their_small_files(self):
+        # 10 until v1.59.1, with nothing to fetch (2026-11-30)
+        for whole, encoder, free, ok in ((True, True, 2, True), (True, False, 2, False), (False, True, 2, False)):
+            with self.subTest(whole=whole, encoder=encoder):
+                d = pathlib.Path(tempfile.mkdtemp(prefix="sw-room-"))
+                hub = d / "hf/hub"
+                snap = hub / "models--MiniMaxAI--MiniMax-H3-Image/snapshots/abc123"
+                (snap / "transformer").mkdir(parents=True)
+                for f in ("model_index.json", "transformer/config.json"):
+                    (snap / f).write_text("{}")
+                if whole:
+                    (snap / "transformer/model.safetensors").write_text("w")
+                if encoder:
+                    enc = hub / "models--MiniMaxAI--MiniMax-H3/snapshots/enc1/text_encoder"
+                    enc.mkdir(parents=True)
+                    (enc / "model.safetensors.index.json").write_text('{"weight_map": {"a": "1.safetensors"}}')
+                    (enc / "1.safetensors").write_text("w")
+                (d / "df").write_text(f"#!/bin/sh\necho Avail; echo {free}G\n")
+                (d / "df").chmod(0o755)
+                script = ('set -euo pipefail\ndie(){ echo "DIE: $*"; exit 1; }\n'
+                          f'HF_CACHE="{d}/hf"; H3_HF=""; H3_MODEL=MiniMaxAI/MiniMax-H3-Image; H3_REV=abc123; WEIGHTS_GB=64; ENCODER_GB=63\n'
+                          f'H3_MODEL_DIR="{hub}/models--MiniMaxAI--MiniMax-H3-Image"\n'
+                          f'IMAGE_H3_ENCODER_PIN=MiniMaxAI/MiniMax-H3; IMAGE_H3_ENCODER_PIN_REV=enc1\n. "{REPO}/lanes.sh"\n'
+                          + DLFREE + H3_BLOCK + "echo ROOM-OK\n")
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                                   env={"PATH": f"{d}:/usr/bin:/bin"})
+                self.assertIn("ROOM-OK" if ok else "DIE: not enough room", r.stdout + r.stderr)
 
 
 class TheVideoSwitchChecksForRoomToo(unittest.TestCase):
@@ -113,6 +156,11 @@ class TheVideoSwitchChecksForRoomToo(unittest.TestCase):
 
     def test_the_complete_cache_of_a_real_box_answers_without_a_die(self):
         self.assertIn("ROOM-OK", run_video(free_gb=90, cached_gib=135))
+
+    def test_a_partition_already_whole_asks_for_nothing_but_its_small_files(self):
+        # it asked 10 of a cache whose disk had 2 left, with nothing to fetch (2026-11-30)
+        self.assertIn("ROOM-OK", run_video(free_gb=2, caches_there=True, whole=True))
+        self.assertIn("DIE: not enough room", run_video(free_gb=2, caches_there=True))
 
     def test_a_video_switch_with_room_goes_on(self):
         self.assertIn("ROOM-OK", run_video(free_gb=200))
@@ -133,10 +181,10 @@ class TheVideoSwitchChecksForRoomToo(unittest.TestCase):
         # 2026-10-15)
         out = run_video(free_gb=200, home_disk_gb=16)
         self.assertIn("DIE: not enough room for the video lane's first start", out)
-        self.assertIn("about 17 GB needed", out)
+        self.assertIn("about 17 GiB needed", out)
         # each folder named, not the last one alone (found in review, 2026-10-15)
         self.assertIn("/home/.cache/sglang/diffusion/host_spill and ", out)
-        self.assertIn("/home/.cache/sgl_diffusion/decode_dtype_store: 16 GB free", out)
+        self.assertIn("/home/.cache/sgl_diffusion/decode_dtype_store: 16 GiB free", out)
         self.assertIn("NEED=135", run_video(free_gb=200, home_disk_gb=17))
 
     def test_without_install_video_sh_it_asks_the_same_room(self):
@@ -154,8 +202,11 @@ class TheCockpitGivesItTheTime(unittest.TestCase):
     def test_the_switch_job_outlives_a_flash_download(self):
         cockpit = (REPO / "dashboard/cockpit.py").read_text()
         block = cockpit[cockpit.index('"switch": {'):]
-        timeout = int(re.search(r'"timeout":\s*(\d+)', block).group(1))
-        self.assertGreaterEqual(timeout, 2 * 3600, "124 GB at 89 MB/s is 23 min, at 20 MB/s 1 h 45")
+        # ended for not moving, not for taking long (2026-11-30): its cap is a day, and an hour of nothing ends it
+        self.assertEqual(re.search(r'"timeout":\s*(.+?),\n', block).group(1), 'JOB_CAP_S, "idle": JOB_IDLE_S')
+        idle, cap = map(int, re.search(r"(?m)^JOB_IDLE_S, JOB_CAP_S = (\d+), (\d+)$", cockpit).groups())
+        self.assertGreaterEqual(cap, 12 * 3600, "145 GB at 4 MB/s is 10 h")
+        self.assertGreaterEqual(idle, 1800, "a layer of an image, a copy of 33 GB say nothing for long")
 
 
 if __name__ == "__main__":

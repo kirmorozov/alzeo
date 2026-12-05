@@ -19,7 +19,7 @@ from test_page_behaviour import HELPERS  # noqa: E402
 
 DASH = pathlib.Path(__file__).resolve().parents[1]
 JS = {p.name: p.read_text() for p in (DASH / "static" / "js").glob("*.js")}
-ACTIONS = ("unit", "switch", "flush_cache", "abort_all", "fit_opencode", "diag_bundle", "smoke")
+ACTIONS = ("unit", "switch", "flush_cache", "abort_all", "fit_opencode", "diag_bundle", "smoke", "gpu_clock")
 
 
 def run(test, body, **kw):
@@ -35,18 +35,19 @@ class EveryActionButtonIsWired(unittest.TestCase):
         const seen = [];
         for (const b of document.querySelectorAll('[data-act]')){
           const act = b.dataset.act; b.disabled = false; b.click();
-          seen.push({act, opened: !$('scrim').hidden, title: txt('sh-title'), cmd: txt('sh-cmd')});
+          seen.push({act, opened: !$('scrim').hidden, title: txt('sh-title'), cmd: txt('sh-cmd') || txt('sh-cmd-lbl')});
           closeSheet();
         }
         report(seen);
         """)
         acts = {s["act"] for s in r}
-        self.assertTrue({"smoke", "flush_cache", "abort_all", "diag_bundle", "fit_opencode"} <= acts, acts)
+        self.assertTrue({"smoke", "flush_cache", "abort_all", "diag_bundle", "fit_opencode", "gpu_clock"} <= acts, acts)
         for s in r:
             with self.subTest(act=s["act"]):
                 self.assertTrue(s["opened"], f"{s['act']} does nothing when pressed")
                 self.assertNotIn("_", s["title"], "a title of its own, not the action's wire name")
-                self.assertTrue(s["cmd"], "the sheet shows the command")
+                self.assertNotEqual(s["cmd"], "The exact command", "the sheet shows the command, or says it is a job with none")
+                self.assertTrue(s["cmd"], "the sheet shows the command, or says it is a job with none")
 
     def test_every_action_the_server_knows_has_a_title_a_verb_and_an_explanation(self):
         base = JS["base.js"]

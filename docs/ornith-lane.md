@@ -280,8 +280,9 @@ lane.
 ## What it does not have
 
 - The SGLang lanes' routes: no `/flush_cache`, no route that aborts every generation, no `/server_info`
-  pool. The cockpit says so in its name (the Flush and Abort buttons, the opencode fit), and stopping
-  the lane stops its generations.
+  pool. The cockpit says so in its name (the Flush button, the opencode fit). Its Abort all goes
+  through the proxy, which closes each connection it relays; a generation sent to the engine straight
+  stops with the lane.
 - System One (`/v1/systemone`) answers on the SGLang lanes only: this lane serves on vLLM, and the
   endpoint says to load one of them.
 - A reasoning effort: the chat template reads `enable_thinking` and nothing else. The proxy turns a

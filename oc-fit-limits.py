@@ -2,6 +2,7 @@
 """Fit the opencode limits to the engine that is actually serving.
 
 Usage: oc-fit-limits.py [--dry-run] [--restart-agent | --restart-agent-if-lowered] [--engine http://127.0.0.1:30000]
+(without --engine: the one the keepalive proxy's unit relays to)
 
 opencode's `limit.context` is what it grows a conversation up to before it
 compacts, and `limit.output` is what it asks the engine to generate. Both are
@@ -21,6 +22,7 @@ generated artifact and the config opencode really reads, through
 oc-merge-limits.py, and does nothing at all when the integration is off.
 """
 import hashlib
+import importlib.util
 import json
 import re
 import os
@@ -32,6 +34,21 @@ from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("CONFIG_DIR", Path.home() / ".config/qwen38"))
 REPO_DIR = Path(__file__).resolve().parent
+
+
+def _oc_major() -> str:
+    """The OpenCode this box serves (./install.sh --opencode 2 wrote the marker), so the
+    compaction merge writes the v2 block on such a box, as install.sh exports OC_MAJOR
+    for its own calls."""
+    try:
+        # an empty marker is the default too: [0] of its no lines raised IndexError, which OSError does not catch, and
+        # the tool failed at import (2026-11-24)
+        return ((CONFIG_DIR / "opencode.major").read_text().splitlines() or [""])[0].strip() or "1"
+    except OSError:
+        return "1"
+
+
+OC_MERGE_ENV = {**os.environ, "OC_MAJOR": _oc_major(), "OC_ONE_FILE": "1"}     # each file is a line of its own here
 # Same knob and default as the proxy's oversize guard, so one prompt that opencode
 # is willing to build is one prompt the proxy is willing to relay.
 USABLE = 1.0 - float(os.environ.get("OVERSIZE_MARGIN_FRAC", "0.08"))
@@ -68,7 +85,16 @@ WORST_STEP = int(os.environ.get("OC_WORST_STEP") or "43_863")
 _MARGIN_FLOOR = max(0, WORST_STEP - COMPACTION_RESERVE)
 CEILING_MARGIN = int(os.environ.get("OC_CEILING_MARGIN") or
                      -(-_MARGIN_FLOOR // 5000) * 5000)
-LANE_MODEL = {"qwen3.8-27b": "qwen38", "qwen3.8-flash-next": "flashnext"}
+# The SGLang lanes, by the name each serves under: the two install.sh serves, the Liquid AI LFM2.5 24B-A2B lane
+# (install-lfm25.sh), the Inkling 2 Mini lane (install-inkling.sh) and the Qwen4 35B-A3B lane (install-qwen4-35b.sh), whose
+# engines say their pool the same way.
+LANE_MODEL = {"qwen3.8-27b": "qwen38", "qwen3.8-flash-next": "flashnext", "lfm2.5-24b-a2b": "lfm25",
+              "inkling-2-mini": "inkling", "qwen4-35b-a3b": "qwen4-35b"}
+# The lanes whose pair (oc-limits.sh) stays a ceiling whatever their window, not only on a native one: the Inkling 2
+# Mini lane, whose card recommends limits on output tokens (the model can loop in its reasoning). Its window of
+# 1,048,576 tokens would otherwise give its answer a quarter of the pool (OUTPUT_SHARE) up to OUTPUT_CAP, 200,000 tokens
+# on the pool the reference box measured, where its pair keeps the 32,000 of the other lanes.
+ANSWER_CAPPED = frozenset({"inkling-2-mini"})
 AGENT_UNIT = "opencode-web.service"
 # The engine's window is the third bound, and it holds the prompt PLUS the answer:
 # SGLang refuses any request where input + max_new_tokens exceeds its context_length
@@ -84,6 +110,9 @@ AGENT_UNIT = "opencode-web.service"
 # reads as an overflow and compacts on (found in review, 2026-09-24).
 NATIVE_WINDOW = 262_144
 SGL_UNIT = Path(os.environ.get("OC_SGL_UNIT", "/etc/systemd/system/qwen38-sglang.service"))
+LFM25_UNIT = Path(os.environ.get("OC_LFM25_UNIT", "/etc/systemd/system/qwen38-lfm25.service"))
+INKLING_UNIT = Path(os.environ.get("OC_INKLING_UNIT", "/etc/systemd/system/qwen38-inkling.service"))
+QWEN4_35B_UNIT = Path(os.environ.get("OC_QWEN4_35B_UNIT", "/etc/systemd/system/qwen38-qwen4-35b.service"))
 
 
 def step_margin(output: int) -> int:
@@ -99,10 +128,14 @@ def lane_cap(served: str) -> tuple[int, int] | None:
     """The static pair oc-limits.sh gives the lane that serves, read from its installed
     invocation (the flash tier from the launcher, the 27B mode from the unit). A lane on
     a native window keeps that pair as a ceiling: its answer budget is chosen per lane
-    (32,000 on flash, 64,000 on the 27B), and a pool bigger than the window is no reason
-    to grow it."""
+    (32,000 on flash and on the Liquid AI LFM2.5 24B-A2B lane, 64,000 on the 27B), and a
+    pool bigger than the window is no reason to grow it. A lane of ANSWER_CAPPED keeps its pair as a ceiling on any
+    window."""
     choice, invocation = {"qwen3.8-27b": ("stock", SGL_UNIT),
-                          "qwen3.8-flash-next": ("flash", CONFIG_DIR / "launch-flash.sh")}.get(served, (None, None))
+                          "qwen3.8-flash-next": ("flash", CONFIG_DIR / "launch-flash.sh"),
+                          "lfm2.5-24b-a2b": ("lfm25", LFM25_UNIT),
+                          "inkling-2-mini": ("inkling", INKLING_UNIT),
+                          "qwen4-35b-a3b": ("qwen4-35b", QWEN4_35B_UNIT)}.get(served, (None, None))
     if not choice:
         return None
     r = subprocess.run(["bash", str(REPO_DIR / "oc-limits.sh"), choice, "--from", str(invocation)],
@@ -111,6 +144,15 @@ def lane_cap(served: str) -> tuple[int, int] | None:
     if r.returncode != 0 or len(parts) < 2 or not (parts[0].isdigit() and parts[1].isdigit()):
         return None
     return int(parts[0]), int(parts[1])
+
+
+def cap_for(served: str, window: int) -> tuple[int, int] | None:
+    """The ceiling fit() keeps for the lane that serves at this window: its pair (lane_cap) on a native window, or on any
+    window for a lane of ANSWER_CAPPED; none past a native window otherwise, where the pool decides. main() and the
+    cockpit's automatic fit (autofit_pair) both ask here: the cockpit kept the native-window rule alone, so on a boot of
+    the Inkling 2 Mini lane whose pool did not hold its pair, its fit gave the answer 200,000 tokens, read that as raising
+    a declared limit and fitted nothing, where the Settings button fitted it (code review of v1.59.0, 2026-11-24)."""
+    return lane_cap(served) if 0 < window <= NATIVE_WINDOW or served in ANSWER_CAPPED else None
 
 
 def restart_agent() -> str:
@@ -198,6 +240,16 @@ def keep_agent(rewritten: list, started: str) -> None:
                 pass
 
 
+def shadow_config() -> list:
+    """The user's opencode.jsonc, when it names a provider of this box (oc-merge-limits.py, shadow): one that names none, or
+    cannot be read, is not this fit's to fail on."""
+    spec = importlib.util.spec_from_file_location("oc_merge_limits", REPO_DIR / "oc-merge-limits.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    beside = mod.shadow(str(Path.home() / ".config/opencode/opencode.json"))
+    return [Path(beside)] if beside else []
+
+
 def engine_info(base: str) -> dict:
     """/server_info, and the deprecated /get_server_info only on an engine that answers
     404 to it: SGLang logs a warning for each call of the old route and says it will go."""
@@ -205,7 +257,8 @@ def engine_info(base: str) -> dict:
     for path in ("/server_info", "/get_server_info"):
         req = urllib.request.Request(base + path, headers={"Authorization": f"Bearer {key}"})
         try:
-            with urllib.request.urlopen(req, timeout=10) as r:
+            # this box's own engine, never through a proxy of the environment's, which got the key (2026-11-30)
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
                 return json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             if e.code != 404 or path == "/get_server_info":
@@ -231,8 +284,9 @@ def fit(pool: int, ceiling: int = 0, window: int = 0,
 
 
 # The flash lane's served name: its own one-prompt ceiling applies while it serves (v6.25), and
-# while the Flash FP4-Local lane serves, whose window is the flash lane's (v6.43).
-FLASH_SERVED_NAMES = ("qwen3.8-flash-next", "qwen3.8-flash-next-fp4")
+# while the Flash FP4-Local lane serves, whose window is the flash lane's (v6.43), and the Unsloth
+# GGUF lane, the same model at the same window on llama.cpp (v6.55).
+FLASH_SERVED_NAMES = ("qwen3.8-flash-next", "qwen3.8-flash-next-fp4", "qwen3.8-flash-next-unsloth")
 
 
 def ceiling_from_env(text: str, served=None, window: int = 0) -> int:
@@ -260,12 +314,19 @@ def ceiling_from_env(text: str, served=None, window: int = 0) -> int:
                     values[key] = 0
     ceiling = values.get("PROMPT_CEILING_TOKENS", 0)
     flash = values.get("FLASH_PROMPT_CEILING_TOKENS", 0)
-    # the FP4-Local lane at its 1M window (FLASH_LOCAL_CONTEXT=1m, v1.45.2) gets no flash ceiling, as the proxy decides
-    # (wide_fp4_local): its engine's window says so
-    wide = served == "qwen3.8-flash-next-fp4" and window > 262144
+    # the FP4-Local lane at its 1M window (FLASH_LOCAL_CONTEXT=1m, v1.45.2), and the Unsloth GGUF lane past its 262,144
+    # (its YaRN, 2026-11-12), get no flash ceiling, as the proxy decides (wide_flash): their engine's window says so
+    wide = served in ("qwen3.8-flash-next-fp4", "qwen3.8-flash-next-unsloth") and window > 262144
     if flash > 0 and (not served or served in FLASH_SERVED_NAMES) and not wide:
         ceiling = flash if ceiling <= 0 else min(ceiling, flash)
     return ceiling
+
+
+def upstream_from_env(text: str) -> str:
+    """The engine the proxy relays to, as its unit names it (install.sh's PORT=), "" when it names none: the cockpit's
+    button and this command run by hand asked :30000 on a box installed on another port (found 2026-11-30)."""
+    m = re.search(r"(?<![A-Za-z0-9_])UPSTREAM=(https?://[^\s\"']+)", text or "")
+    return m.group(1).rstrip("/") if m else ""
 
 
 def main(argv: list[str]) -> int:
@@ -276,7 +337,9 @@ def main(argv: list[str]) -> int:
     # limits a smaller pool of an earlier boot had set (the reference box, v1.44.3, 2026-11-08: 498000/166000 ->
     # 555000/185000). The server reads the higher ones at its next start
     restart_lowered = "--restart-agent-if-lowered" in argv
-    base = "http://127.0.0.1:30000"
+    env = subprocess.run(["systemctl", "show", "qwen38-keepalive.service", "-p", "Environment"],
+                         capture_output=True, text=True).stdout
+    base = upstream_from_env(env) or "http://127.0.0.1:30000"
     if "--engine" in argv:
         base = argv[argv.index("--engine") + 1]
     if (CONFIG_DIR / "opencode.off").exists():
@@ -289,9 +352,9 @@ def main(argv: list[str]) -> int:
             # 404 on both routes (engine_info asks the second on a 404 only): an engine answers, and it is not
             # SGLang. vLLM has neither route, and this said "start one first" under a vLLM lane that served
             # (found 2026-11-10). The code stays 1: the installer and the cockpit's job read it as "not fitted"
-            print(f"the engine at {base} is not SGLang (404 on /server_info and /get_server_info, as on vLLM): "
-                  f"a vLLM lane's opencode limits are its own, set when it is loaded, and there is nothing to fit "
-                  f"to its pool")
+            print(f"the engine at {base} is not SGLang (404 on /server_info and /get_server_info, as on vLLM and "
+                  f"llama.cpp): a vLLM or llama.cpp lane's opencode limits are its own, set when it is loaded, and "
+                  f"there is nothing to fit to its pool")
         else:
             print(f"no engine to read at {base} ({type(e).__name__}): start one first, "
                   f"the pool is only known once it has booted")
@@ -302,11 +365,9 @@ def main(argv: list[str]) -> int:
     if not pool or not provider:
         print(f"cannot fit: pool={pool}, served model={served!r} is not one of {sorted(LANE_MODEL)}")
         return 1
-    env = subprocess.run(["systemctl", "show", "qwen38-keepalive.service", "-p", "Environment"],
-                         capture_output=True, text=True).stdout
     window = int(info.get("context_length") or 0)
     ceiling = ceiling_from_env(env, served, window)
-    cap = lane_cap(served) if 0 < window <= NATIVE_WINDOW else None
+    cap = cap_for(served, window)
     context, output = fit(pool, ceiling, window, cap)
     # Rounding to the kilo bottoms out at zero on an implausibly small pool, and
     # writing "context": 0 into opencode's config would break it far more loudly
@@ -334,13 +395,14 @@ def main(argv: list[str]) -> int:
     rc, changed, merged, lowered = 0, False, False, False
     started, rewritten = (agent_started() if restart_lowered else ""), []
     for which, target in (("artifact", CONFIG_DIR / "opencode.json"),
-                          ("user", Path.home() / ".config/opencode/opencode.json")):
+                          ("user", Path.home() / ".config/opencode/opencode.json"),
+                          *(("user", p) for p in shadow_config())):     # it wins over the one above
         if not target.exists():
             continue
         before = (int(target.stat().st_mtime), file_sha(target))
         out = subprocess.run([sys.executable, str(REPO_DIR / "oc-merge-limits.py"), str(target),
                               provider, served, str(context), str(output)],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=OC_MERGE_ENV)
         said = (out.stdout or out.stderr).strip()
         print(f"  {target}: {said.splitlines()[-1] if said else 'no output'}")
         if out.returncode not in (0, 3):
@@ -359,7 +421,7 @@ def main(argv: list[str]) -> int:
             lowered = lowered or not m or c < a or d < b or (c, d) == (a, b)
         if keep.isdigit() and int(keep) > 0:
             out = subprocess.run([sys.executable, str(REPO_DIR / "oc-merge-limits.py"), str(target),
-                                  "--compaction", keep], capture_output=True, text=True)
+                                  "--compaction", keep], capture_output=True, text=True, env=OC_MERGE_ENV)
             said = (out.stdout or out.stderr).strip()
             print(f"  {target}: {said.splitlines()[-1] if said else 'no output'}")
             if out.returncode != 0:

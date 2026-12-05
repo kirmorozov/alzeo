@@ -130,7 +130,7 @@ def run_suite(cmds, cwd):
 # one. The numbers are what was measured on 2026-09-10, minus a small margin for
 # the equivalent mutants any walk of this kind produces.
 TARGETS = {
-    "dashboard/lifecycle.py": ("python3 dashboard/tests/test_lifecycle.py", 91.0),
+    "dashboard/lifecycle.py": ("python3 dashboard/tests/test_lifecycle.py;python3 dashboard/tests/test_boot_watch.py", 95.0),
     "dashboard/recipes.py": ("python3 dashboard/tests/test_recipes.py", 79.0),
 }
 
@@ -140,7 +140,7 @@ def main():
         worst = 0.0
         failed = []
         for mod, (cmd, floor) in TARGETS.items():
-            score = one((REPO / mod).resolve(), [cmd.split()], 10 ** 6, quiet=True)
+            score = one((REPO / mod).resolve(), [c.split() for c in cmd.split(";")], 10 ** 6, quiet=True)
             mark = "ok" if score >= floor else "UNDER FLOOR"
             print(f"  {mark:11} {mod:28} {score:5.1f}%  (floor {floor:.0f}%)")
             if score < floor:

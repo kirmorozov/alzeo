@@ -55,7 +55,8 @@ sys.exit(1)
 """
 
 
-def run(tagged, old=False):
+def run(tagged, old=False, inventory=False):
+    """The reclaim commands uninstall.sh prints for its images, or (inventory) their rows in its inventory."""
     text = (REPO / "uninstall.sh").read_text()
     head = text[text.index("image_refs() {"):text.index("\n}\n", text.index("inventory_images() {")) + 3]
     base = next(ln for ln in text.splitlines() if ln.startswith("BASE_IMAGES="))
@@ -63,6 +64,9 @@ def run(tagged, old=False):
     tail_start = text.index('echo "To also reclaim disk space')
     # up to the weights, which are read per cache since v1.18.7 (a loop over the caches)
     tail = text[tail_start:text.index("while IFS= read -r cache; do", tail_start)]
+    if inventory:
+        rows = text.index("\nfor entry in ", text.index("\ninventory_images\n"))
+        tail = text[rows:text.index("\ndone\n", rows) + 6]
     t = pathlib.Path(tempfile.mkdtemp(prefix="un-img-"))
     try:
         (t / "docker").write_text(FAKE_DOCKER)
@@ -94,6 +98,12 @@ class TheReclaimCommandReallyReclaims(unittest.TestCase):
     def test_an_image_of_an_older_pin_is_found_by_its_tag(self):
         out = run(tagged=True, old=True)
         self.assertIn(f"docker rmi '{OLD_TAG}' '{OLD_DIGEST}'    # 30.1GB", out)
+
+    def test_the_inventory_gives_every_name_of_an_image_on_one_line(self):
+        # it gave the first name alone, and docker rmi of that one only untagged the image: the 36 GB stayed under
+        # the others (discussion 78, 2026-11-30). On one line, so that it pastes whole after docker rmi.
+        self.assertEqual(run(tagged=True, inventory=True), f"  image     {TAG} {DIGEST} (33.4GB)\n")
+        self.assertEqual(run(tagged=False, inventory=True), f"  image     {DIGEST} (33.4GB)\n")
 
     def test_the_installer_tags_what_it_pulls_by_digest(self):
         # pin_tag is in lanes.sh, shared with prepare-lane.sh (2026-10-15); install.sh calls it

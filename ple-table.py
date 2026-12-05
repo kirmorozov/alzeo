@@ -12,9 +12,10 @@ read where the cache is when the cache is on the disk of the home directory (a n
 and otherwise from copies of those files in a folder of the home directory, which the unit mounts
 over the cache's own, file by file. The cache itself is never touched.
 
-    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] plan     what goes where, in bytes
-    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] copy     make the copies whole
-    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] mounts   the unit's -v arguments, one line
+    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] [--replace BLOB REPO REV FILE] plan     what goes where, in bytes
+    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] [--replace BLOB REPO REV FILE] copy     make the copies whole
+    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] [--replace BLOB REPO REV FILE] mounts   the unit's -v arguments, one line
+    ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] [--replace BLOB REPO REV FILE] named    the same line, the copies there or not
     ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] check    the folder refused or not, no checkpoint needed
     ple-table.py HF_CACHE REPO REV --home HOME [--dir DIR] --need-gb N room
                                                                    the copies' room on their disk, before any download
@@ -29,6 +30,13 @@ folder's .qwen38-ple-copies lists the copies this tool keeps there, and copy rem
 file of the table names any more (an earlier revision's), and nothing else: a file named like a blob
 that it did not make stays, whatever its name (found in review, 2026-10-20: it removed every such
 file, the blobs of a model included). Exit status 2: the checkpoint is not whole in the cache.
+
+--replace BLOB REPO REV FILE: another repository's file served over one of the checkpoint's blobs
+(the retrained MTP head of diffbot's repository, over the checkpoint's own shard that holds it): the
+copy made for that blob is this file, named by its own sha256, on the same disk as the table's other
+copies, and the mount's target stays the checkpoint's blob, its source is replaced, no second mount.
+Read where the cache is, the replaced blob gets its one mount too, its source the file in the cache
+itself. Exit status 2: the replacing file is not in the cache either.
 """
 import argparse
 import errno
@@ -154,6 +162,35 @@ def writable_folder(folder: pathlib.Path) -> None:
     raise SystemExit(f"{folder} is not writable by {user}: {remedy}, then Load the lane again")
 
 
+def replacement(args):
+    """(the checkpoint blob replaced, the folder of the replacing repository, its blob) or None, from
+    --replace BLOB REPO REV FILE: the file must be in the cache as a blob of that repository (the sha256
+    of its content, as the Hub names every large file), else exit 2, as a checkpoint not fetched yet."""
+    if not args.replace:
+        return None
+    rblob, rrepo, rrev, rfile = args.replace
+    if not BLOB.fullmatch(rblob):
+        raise SystemExit(f"--replace: {rblob} is not a blob name (64 hexadecimal characters)")
+    rdir = pathlib.Path(args.hf_cache) / "hub" / ("models--" + rrepo.replace("/", "--"))
+    link = rdir / "snapshots" / rrev / rfile
+    if not link.is_file():
+        if args.replace_sha256 and args.action in ("mounts", "named"):
+            # not fetched yet, its sha256 pinned (--replace-sha256): where its Load puts it, the blob the Hub's cache
+            # names by that sha256. An update renders the unit before it (--units-only): rendered without it, the unit
+            # lacked nothing, and the update went on to the install whole and downloaded its 4.86 GB (proof of v1.61.0
+            # on the reference box, 2026-12-03, against decisions 1404 and 1408 to 1410); named, the new unit lacks it
+            # (lanes.sh's unit_needs) and waits for the Load, which fetches it (mounts refuses: a copy is missing)
+            return rblob, rdir, (rdir / "blobs").resolve() / args.replace_sha256
+        print(f"no {rfile} of {rrepo} @ {rrev[:12]} in {args.hf_cache}: fetch it first", file=sys.stderr)
+        sys.exit(2)
+    blob = link.resolve()
+    # the cache may be reached through a link (on another disk: ~/.cache/huggingface -> /mnt/ssd/huggingface):
+    # the blob resolves past it, so the folder it must be in is resolved too (proof of v1.61.0, 2026-12-03)
+    if not blob.is_file() or not BLOB.fullmatch(blob.name) or (rdir / "blobs").resolve() not in blob.parents:
+        raise SystemExit(f"{link} does not resolve to a blob of {rrepo}'s cache: fetch it again")
+    return rblob, rdir, blob
+
+
 def room(args, repo_dir: pathlib.Path) -> None:
     """The room the copies need on their folder's disk, said before anything is downloaded: the copy
     refused only after the checkpoint's 102 GB were fetched (found in review, 2026-10-20). With the
@@ -185,9 +222,17 @@ def main() -> None:
     ap.add_argument("rev")
     ap.add_argument("--home", required=True)
     ap.add_argument("--dir", default="")
+    ap.add_argument("--replace", nargs=4, metavar=("BLOB", "REPO", "REV", "FILE"), default=None,
+                    help="serve another repository's FILE over the checkpoint's blob BLOB")
+    ap.add_argument("--replace-sha256", default=None, metavar="SHA256",
+                    help="with --replace, FILE's pinned sha256: before it is fetched, mounts and named name where it goes")
     ap.add_argument("--need-gb", type=int, default=0)
-    ap.add_argument("action", choices=("plan", "copy", "mounts", "check", "room"))
+    ap.add_argument("action", choices=("plan", "copy", "mounts", "named", "check", "room"))
     args = ap.parse_args()
+    if args.replace and not BLOB.fullmatch(args.replace[0]):
+        raise SystemExit(f"--replace: {args.replace[0]} is not a blob name (64 hexadecimal characters)")
+    if args.replace_sha256 and (not args.replace or not BLOB.fullmatch(args.replace_sha256)):
+        raise SystemExit("--replace-sha256 takes the 64 hexadecimal characters of --replace's FILE, with --replace")
     repo_dir = pathlib.Path(args.hf_cache) / "hub" / ("models--" + args.repo.replace("/", "--"))
     if args.action == "check":
         # the folder chosen, refused before the installer keeps it for the runs after; no checkpoint needed
@@ -203,33 +248,41 @@ def main() -> None:
               file=sys.stderr)
         sys.exit(2)
     files = table_files(snapshot)
+    rep = replacement(args)
+    # (the blob mounted over, the blob served for it): the replaced one is the other repository's file
+    serving = [(b, rep[2]) if rep and b.name == rep[0] else (b, b) for _, b in files]
     folder = where(args, repo_dir / "blobs")
-    total = sum(b.stat().st_size for _, b in files)
+    # the size of what is served, which plan and copy say: mounts and named may name a file not fetched yet, of no size
+    total = sum(src.stat().st_size for _, src in serving) if args.action in ("plan", "copy") else 0
     if args.action == "plan":
         if folder is None:
             print(f"in place: {len(files)} files, {total} bytes, read from {repo_dir / 'blobs'}")
             return
-        missing = sum(b.stat().st_size for _, b in files if not whole_copy(folder / b.name, b))
-        print(f"copies: {len(files)} files, {total} bytes, {missing} to copy into {folder}")
+        missing = sum(src.stat().st_size for _, src in serving if not whole_copy(folder / src.name, src))
+        print(f"copies: {len(serving)} files, {total} bytes, {missing} to copy into {folder}")
         return
-    if args.action == "mounts":
+    if args.action in ("mounts", "named"):
+        mount = f"{CONTAINER_HUB}/{repo_dir.name}/blobs"
         if folder is None:
+            # read where the cache is: the replaced blob alone gets a mount, its source the file that
+            # replaces it, in the cache itself, on the same disk as the table
+            if rep:
+                print(f"-v {rep[1] / 'blobs' / rep[2].name}:{mount}/{rep[0]}:ro")
             return
-        absent = [b.name for _, b in files if not whole_copy(folder / b.name, b)]
-        if absent:
+        absent = [src.name for _, src in serving if not whole_copy(folder / src.name, src)]
+        if absent and args.action == "mounts":
             print(f"{len(absent)} copies are not in {folder}: run the copy first", file=sys.stderr)
             sys.exit(1)
-        mount = f"{CONTAINER_HUB}/{repo_dir.name}/blobs"
-        print(" ".join(f"-v {folder / b.name}:{mount}/{b.name}:ro" for _, b in files))
+        print(" ".join(f"-v {folder / src.name}:{mount}/{tgt.name}:ro" for tgt, src in serving))
         return
     if folder is None:
         print(f"the table is read in place, from {repo_dir / 'blobs'}: no copy")
         return
     writable_folder(folder)
-    keep = {b.name for _, b in files}
+    keep = {src.name for _, src in serving}
     ours = kept(folder)
-    for name, blob in files:
-        dest = folder / blob.name
+    for (name, _), (_, src) in zip(files, serving):
+        dest = folder / src.name
         # A start of v1.37.0 with this copy missing made Docker create a folder in its place, owned by
         # root (proved on the reference box, 2026-10-20), and the rename below then failed on every
         # Load, after copying gigabytes. An empty one goes, the folder around it being the user's; one
@@ -243,30 +296,30 @@ def main() -> None:
                                      f" (sudo rm -r {dest}), then Load the lane again") from None
                 raise SystemExit(f"{dest} is a folder, not a copy of {name}, and it could not be removed"
                                  f" ({e.strerror}): remove it (sudo rmdir {dest}), then Load the lane again") from None
-            print(f"removed the empty folder {blob.name[:12]}... left in a copy's place", flush=True)
+            print(f"removed the empty folder {src.name[:12]}... left in a copy's place", flush=True)
         # listed before it is written: a copy cut short is this tool's to finish or remove
-        ours.add(blob.name)
+        ours.add(src.name)
         keep_list(folder, ours)
         # a copy already there is checked again (15 s for the seven on the reference box): one that
         # changed since would feed the model wrong embeddings without a single error
-        if dest.is_file() and dest.stat().st_size == blob.stat().st_size and sha256(dest) == blob.name:
+        if dest.is_file() and dest.stat().st_size == src.stat().st_size and sha256(dest) == src.name:
             continue
-        part = folder / (blob.name + ".part")
+        part = folder / (src.name + ".part")
         free = shutil.disk_usage(folder).free
-        if free < blob.stat().st_size + (1 << 30):
-            raise SystemExit(f"{free // 10**9} GB free under {folder}, {name} needs {blob.stat().st_size // 10**9 + 1} GB:"
+        if free < src.stat().st_size + (1 << 30):
+            raise SystemExit(f"{free // 10**9} GB free under {folder}, {name} needs {src.stat().st_size // 10**9 + 1} GB:"
                              " free some space, or set FLASH_LOCAL_PLE_DIR")
-        print(f"copying {name} ({blob.stat().st_size / 10**9:.1f} GB) into {folder}", flush=True)
-        shutil.copyfile(blob, part)
+        print(f"copying {name} ({src.stat().st_size / 10**9:.1f} GB) into {folder}", flush=True)
+        shutil.copyfile(src, part)
         # on the disk before it takes its name, the folder's entry too: a power cut (this box has had
         # them) could leave a renamed copy empty or cut short, which a start then read (found in
         # review, 2026-10-20)
         with open(part, "rb") as f:
             os.fsync(f.fileno())
-        if sha256(part) != blob.name:
+        if sha256(part) != src.name:
             part.unlink()
             raise SystemExit(f"the copy of {name} does not match its sha256: the cache's file may be damaged"
-                             " (fetch the checkpoint again), or the disk of the copy is failing")
+                             " (fetch it again), or the disk of the copy is failing")
         part.rename(dest)
         fd = os.open(folder, os.O_RDONLY)
         try:
@@ -279,7 +332,7 @@ def main() -> None:
                 p.unlink()
                 print(f"removed {p.name[:12]}..., a copy no file of this table names any more")
     keep_list(folder, keep)
-    print(f"the table is read from {folder}: {len(files)} files, {total / 10**9:.1f} GB, checked")
+    print(f"the table is read from {folder}: {len(serving)} files, {total / 10**9:.1f} GB, checked")
 
 
 if __name__ == "__main__":

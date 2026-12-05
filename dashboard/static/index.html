@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="description" content="The control room of one DGX Spark: one pool of unified memory, the lanes that take turns in it, and the tools that run on them.">
-<meta name="theme-color" content="#170b38">
+<meta name="theme-color" content="#130d28">
 <title>Alzeo cockpit</title>
+<script src="/static/js/theme.js"></script>
 <link rel="icon" href="/static/favicon.svg">
 <link rel="stylesheet" href="/static/css/cockpit.css">
 </head>
@@ -13,7 +14,7 @@
 <canvas id="backdrop" aria-hidden="true"></canvas>
 <a class="skip" href="#stage">Skip to content</a>
 
-<!-- ── the spine: brand, what serves, the pool at a glance, the job, the line ── -->
+<!-- ── the spine: brand, what serves, the job, the pool and the GPU at a glance, the line ── -->
 <header class="spine" id="spine">
   <button class="menu-btn" id="menubtn" aria-label="Open the navigation" aria-expanded="false" aria-controls="rail">
     <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
@@ -29,23 +30,34 @@
     <span class="word"><b>Alzeo</b><small>cockpit · <span id="ver">…</span></small></span>
   </a>
   <span class="tag warn dry" id="drytag" hidden title="Every action is confirmed, logged and audited, but nothing is executed">Dry run</span>
+  <!-- what serves: a seat for its maker's mark with its lamp, its name with its state, then what it does. No width of its
+       own: it takes what the rest of the head leaves, so no text in it moves anything (Hasan, 2026-11-30) -->
   <button class="serving" id="serving" type="button" aria-describedby="serving-sub">
-    <span class="lamp" id="serving-lamp"></span>
-    <span class="mark" id="serving-mark" aria-hidden="true" hidden><img alt="" decoding="async"></span>
-    <span class="what"><b id="serving-name">Reading the box…</b><span id="serving-sub"></span></span>
-    <span class="go">Change lane</span>
+    <span class="seat"><span class="mark" id="serving-mark" aria-hidden="true" hidden><img alt="" decoding="async"></span><span class="lamp" id="serving-lamp"></span></span>
+    <span class="what"><b id="serving-name"><span class="fam">Reading the box…</span></b><span id="serving-sub"></span></span>
+    <span class="sr">Open Lanes</span>
   </button>
   <div class="spine-right">
+    <button class="jobpip" id="jobpip" type="button" hidden><span class="lamp warn live" id="jobpip-lamp"></span><b id="jobpip-what">…</b></button>
     <div class="minipool" id="minipool" title="Unified memory: in use, page cache, free">
       <div class="lab"><span>Pool</span><b id="minipool-v" class="num">…</b></div>
       <div class="track" aria-hidden="true"><i id="mp-used" style="background:var(--brand)"></i><i id="mp-cache" style="background:var(--steel)"></i><i id="mp-free" style="background:color-mix(in srgb, var(--ok) 45%, transparent)"></i></div>
     </div>
-    <button class="jobpip" id="jobpip" type="button" hidden><span class="lamp warn live" id="jobpip-lamp"></span><b id="jobpip-what">…</b></button>
-    <span class="conn" id="conn"><span class="lamp" id="conn-lamp"></span><span class="lbl" id="conn-lbl">connecting</span></span>
-    <button class="icon-btn" id="actbtn" type="button" aria-label="Engine actions" title="Engine actions">
+    <div class="minipool minigpu" id="minigpu" title="The GPU: its use, and its temperature">
+      <div class="lab"><span>GPU</span><b id="minigpu-v" class="num">…</b></div>
+      <div class="track" aria-hidden="true"><i id="mg-use" style="background:var(--brand)"></i></div>
+    </div>
+    <span class="conn" id="conn"><span class="lbl" id="conn-lbl">connecting</span><span class="lamp" id="conn-lamp"></span></span>
+    <button class="btn sm lanebtn" id="lanebtn" type="button">Change lane</button>
+    <button class="icon-btn" id="actbtn" type="button" aria-label="Tools: engine actions and the diagnostics bundle" title="Tools: engine actions and the diagnostics bundle">
       <svg viewBox="0 0 24 24"><path d="M13 3L4 14h7l-1 7 9-11h-7z"/></svg>
     </button>
+    <button class="icon-btn danger" id="logoutbtn" type="button" aria-label="Sign out" title="Sign out" data-busy data-title="Sign out">
+      <svg viewBox="0 0 24 24"><path d="M10 3.5H6A2.5 2.5 0 0 0 3.5 6v12A2.5 2.5 0 0 0 6 20.5h4"/><path d="M15 7.5 19.5 12 15 16.5"/><path d="M19.5 12H9.5"/></svg>
+    </button>
   </div>
+  <!-- the head's one line of light: the state of the lane that holds the box, from any view -->
+  <i class="beam" id="beam" aria-hidden="true"><i></i></i>
   <p class="sr" id="sayer" aria-live="polite"></p>
 </header>
 
@@ -66,6 +78,8 @@
       <button class="nav" data-view="decide" aria-label="Decide"><svg viewBox="0 0 24 24"><path d="M12 3v18M6 21h12M5 7h14M5 7l-3 7a3 3 0 0 0 6 0zM19 7l-3 7a3 3 0 0 0 6 0z"/></svg><span class="lab">Decide</span><span class="bdg" id="bdg-decide"></span></button>
       <button class="nav" data-view="image" aria-label="Image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 16l-5-5-6 6-3-3-4 4"/></svg><span class="lab">Image</span><span class="bdg" id="bdg-image"></span></button>
       <button class="nav" data-view="video" aria-label="Video"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg><span class="lab">Video</span><span class="bdg" id="bdg-video"></span></button>
+      <button class="nav" data-view="transcribe" aria-label="Transcription"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6"/></svg><span class="lab">Transcription</span><span class="bdg" id="bdg-transcribe"></span></button>
+      <button class="nav" data-view="ocr" aria-label="OCR"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg><span class="lab">OCR</span><span class="bdg" id="bdg-ocr"></span></button>
     </div>
     <div class="grp">
       <h2>Maintain</h2>
@@ -74,20 +88,104 @@
       <button class="nav" data-view="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 8h10M18 8h2M4 16h4M12 16h8"/><circle cx="16" cy="8" r="2"/><circle cx="10" cy="16" r="2"/></svg><span class="lab">Settings</span><span class="bdg" id="bdg-settings"></span></button>
     </div>
     <div class="foot">
-      <p>Every action asks first and shows the exact command it will run. One at a time, from any view or browser.</p>
+      <p>Every action asks first and shows the exact command it runs, when it runs one. One at a time, from any view or browser.</p>
       <button class="collapse" id="railbtn" type="button" aria-expanded="true"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg><span>Collapse</span></button>
     </div>
   </nav>
 
   <main class="stage" id="stage" tabindex="-1">
-    <div class="banners" id="banners" aria-live="polite"></div>
+    <!-- what you did not go looking for: one line that is always there, so a notice that comes or goes moves nothing under
+         it; a press opens the whole of each over the page (Hasan, 2026-11-30: no banner pushes what you were reading) -->
+    <div class="notices quiet" id="notices">
+      <button class="notice" id="notice" type="button" aria-expanded="false" aria-controls="banners" disabled>
+        <span class="lamp" id="notice-lamp"></span>
+        <span class="notice-txt"><b id="notice-strong">Reading the box…</b> <span id="notice-sub"></span></span>
+        <span class="notice-n" id="notice-n"></span>
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <div class="banners" id="banners" role="region" aria-label="Notices"></div>
+      <p class="sr" id="notice-say" aria-live="polite"></p>
+    </div>
 
     <!-- ══ NOW ══════════════════════════════════════════════════════════════ -->
     <section class="view" id="view-now" aria-labelledby="h-now">
       <!-- no title on screen: the rail says Now, and the capsule above says what serves, its state and its load. "Now"
            in 40 px and a sentence saying the capsule again took 100 px above the pool (Hasan, 2026-11-08) -->
       <h1 id="h-now" class="sr">Now</h1>
+      <div class="vitals" id="vitals">
+        <div class="vital" id="vt-cpu">
+          <span class="k">CPU</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-cpu-glyph" aria-hidden="true"><span class="vital-bars"><i></i><i></i><i></i><i></i><i></i></span></span>
+        </div>
+        <div class="vital" id="vt-use">
+          <span class="k">GPU use</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-use-glyph" aria-hidden="true" data-fill-top="7" data-fill-bottom="17">
+            <svg viewBox="0 0 24 24">
+              <defs><clipPath id="vt-use-clip"><rect class="gauge-fill-rect" x="0" y="24" width="24" height="0"/></clipPath></defs>
+              <path class="glyph-base" d="M8 5h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3Z"/>
+              <path class="glyph-base" d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>
+              <path class="glyph-fill" clip-path="url(#vt-use-clip)" d="M8.5 7h7A1.5 1.5 0 0 1 17 8.5v7a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 15.5v-7A1.5 1.5 0 0 1 8.5 7Z"/>
+            </svg>
+          </span>
+        </div>
+        <div class="vital" id="vt-gpu">
+          <span class="k">GPU power</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-gpu-glyph" aria-hidden="true" data-fill-top="2" data-fill-bottom="22">
+            <svg viewBox="0 0 24 24">
+              <defs><clipPath id="vt-gpu-clip"><rect class="gauge-fill-rect" x="0" y="24" width="24" height="0"/></clipPath></defs>
+              <path class="glyph-base" d="M13.5 2 4.5 13.5H11L9.5 22 19.5 10.5H13L13.5 2Z"/>
+              <path class="glyph-fill" clip-path="url(#vt-gpu-clip)" d="M13.5 2 4.5 13.5H11L9.5 22 19.5 10.5H13L13.5 2Z"/>
+            </svg>
+          </span>
+        </div>
+        <div class="vital" id="vt-temp">
+          <span class="k">GPU temperature</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-temp-glyph" aria-hidden="true" data-fill-top="2" data-fill-bottom="22">
+            <svg viewBox="0 0 24 24">
+              <defs><clipPath id="vt-temp-clip"><rect class="gauge-fill-rect" x="0" y="24" width="24" height="0"/></clipPath></defs>
+              <path class="glyph-base" d="M13.6 3.6v10.7a4 4 0 1 1-3.2 0V3.6a1.6 1.6 0 0 1 3.2 0Z"/>
+              <path class="glyph-fill" clip-path="url(#vt-temp-clip)" d="M13.6 3.6v10.7a4 4 0 1 1-3.2 0V3.6a1.6 1.6 0 0 1 3.2 0Z"/>
+            </svg>
+          </span>
+        </div>
+        <div class="vital" id="vt-disk">
+          <span class="k">Disk free</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-disk-glyph" aria-hidden="true" data-fill-top="5.5" data-fill-bottom="21">
+            <svg viewBox="0 0 24 24">
+              <defs><clipPath id="vt-disk-clip"><rect class="gauge-fill-rect" x="0" y="24" width="24" height="0"/></clipPath></defs>
+              <ellipse class="glyph-base" cx="12" cy="5.5" rx="8" ry="2.5"/>
+              <path class="glyph-base" d="M4 5.5v13c0 1.38 3.58 2.5 8 2.5s8-1.12 8-2.5v-13"/>
+              <path class="glyph-base" d="M4 12c0 1.38 3.58 2.5 8 2.5s8-1.12 8-2.5"/>
+              <path class="glyph-fill" clip-path="url(#vt-disk-clip)" d="M4 5.5v13c0 1.38 3.58 2.5 8 2.5s8-1.12 8-2.5v-13c0 1.38-3.58 2.5-8 2.5S4 6.88 4 5.5Z"/>
+            </svg>
+          </span>
+        </div>
+        <div class="vital" id="vt-swap">
+          <span class="k">Swap in use</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-swap-glyph" aria-hidden="true" data-fill-top="5" data-fill-bottom="13">
+            <svg viewBox="0 0 24 24">
+              <defs><clipPath id="vt-swap-clip"><rect class="gauge-fill-rect" x="0" y="24" width="24" height="0"/></clipPath></defs>
+              <path class="glyph-base" d="M2.5 6.5A1.5 1.5 0 0 1 4 5h16a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 20 13H4a1.5 1.5 0 0 1-1.5-1.5Z"/>
+              <path class="glyph-base" d="M7 8.5h2.5M10.75 8.5h2.5M14.5 8.5h2.5M6 15.5V19M10 15.5V19M14 15.5V19M18 15.5V19"/>
+              <path class="glyph-base" d="M3.5 15.5h17"/>
+              <path class="glyph-fill" clip-path="url(#vt-swap-clip)" d="M2.5 6.5A1.5 1.5 0 0 1 4 5h16a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 20 13H4a1.5 1.5 0 0 1-1.5-1.5Z"/>
+            </svg>
+          </span>
+        </div>
+        <div class="vital" id="vt-nvrm">
+          <span class="k">Driver refusals, 1 h</span><span class="v">…</span><span class="s"></span>
+          <span class="vital-glyph" id="vt-nvrm-glyph" aria-hidden="true" data-fill-top="3.5" data-fill-bottom="20">
+            <svg viewBox="0 0 24 24">
+              <defs><clipPath id="vt-nvrm-clip"><rect class="gauge-fill-rect" x="0" y="24" width="24" height="0"/></clipPath></defs>
+              <path class="glyph-base" d="M10.6 4.3 3 17.6A1.6 1.6 0 0 0 4.4 20h15.2a1.6 1.6 0 0 0 1.4-2.4L13.4 4.3a1.6 1.6 0 0 0-2.8 0Z"/>
+              <path class="glyph-base" d="M12 9.5v4.5M12 17.25h.01"/>
+              <path class="glyph-fill" clip-path="url(#vt-nvrm-clip)" d="M10.6 4.3 3 17.6A1.6 1.6 0 0 0 4.4 20h15.2a1.6 1.6 0 0 0 1.4-2.4L13.4 4.3a1.6 1.6 0 0 0-2.8 0Z"/>
+            </svg>
+          </span>
+        </div>
+      </div>
       <section class="pool" id="pool" aria-labelledby="h-pool" data-src="machine,gpu">
+        <div class="pool-card">
         <div class="pool-top">
           <div class="pool-title">
             <h2 id="h-pool">Unified memory, shared by CPU and GPU</h2>
@@ -106,47 +204,55 @@
         </div>
         <div class="pool-scale" id="pool-scale" aria-hidden="true"></div>
         <div class="pool-legend" id="pool-legend"></div>
+        </div>
         <div class="rack" id="rack" role="list" aria-label="The lanes"></div>
       </section>
-      <div class="grid g-7-5" style="margin-top:var(--s-5)">
+      <!-- beside the pool and its rack: what the lane that serves does, where a client reaches it, what happened -->
+      <div class="now-side">
         <section class="panel activity" data-src="engine_fast,lifecycle,feed" id="now-activity">
           <header><h2 id="act-title">Activity</h2><span class="aside age"></span></header>
           <div class="headline"><span class="v" id="act-v">…</span><span class="k" id="act-k"></span></div>
           <canvas class="spark" id="act-spark" aria-hidden="true"></canvas>
           <dl class="facts" id="act-facts"></dl>
         </section>
+        <!-- where a client sends its requests: the address, the model, the key, ready to copy (Hasan, 2026-10-18) -->
+        <section class="panel" data-src="api,engine_info,lifecycle" id="now-api">
+          <header><h2>Connect a client</h2><span class="aside" id="api-aside"></span></header>
+          <dl class="facts" id="api-facts"></dl>
+          <div class="btn-row" id="api-copy"></div>
+        </section>
         <section class="panel" data-src="lifecycle">
           <header><h2>Timeline</h2><span class="aside age"></span></header>
           <ol class="timeline" id="now-timeline" role="log" aria-label="Recent events"></ol>
         </section>
+        <!-- the other box of a pair (docs/pair.md): what its own proxy says of it, through the pair -->
+        <section class="panel" data-src="pair" id="now-pair" hidden>
+          <header><h2 id="pair-title">The other box</h2><span class="aside age"></span></header>
+          <dl class="facts" id="pair-facts"></dl>
+        </section>
       </div>
-      <!-- where a client sends its requests: the address, the model, the key, ready to copy (Hasan, 2026-10-18) -->
-      <section class="panel" data-src="api,engine_info,lifecycle" id="now-api" style="margin-top:var(--s-5)">
-        <header><h2>Connect a client</h2><span class="aside" id="api-aside"></span></header>
-        <dl class="facts" id="api-facts"></dl>
-        <div class="btn-row" id="api-copy" style="margin-top:var(--s-4)"></div>
-      </section>
-      <div class="vitals" id="vitals" style="margin-top:var(--s-5)">
-        <div class="vital" id="vt-cpu"><span class="k">CPU</span><span class="v">…</span><span class="s"></span></div>
-        <div class="vital" id="vt-gpu"><span class="k">GPU power</span><span class="v">…</span><span class="s"></span></div>
-        <div class="vital" id="vt-temp"><span class="k">GPU temperature</span><span class="v">…</span><span class="s"></span></div>
-        <div class="vital" id="vt-disk"><span class="k">Disk free</span><span class="v">…</span><span class="s"></span></div>
-        <div class="vital" id="vt-swap"><span class="k">Swap in use</span><span class="v">…</span><span class="s"></span></div>
-        <div class="vital" id="vt-nvrm"><span class="k">Driver refusals, 1 h</span><span class="v">…</span><span class="s"></span></div>
-      </div>
-      <!-- the other box of a pair (docs/pair.md): what its own proxy says of it, through the pair -->
-      <section class="panel" data-src="pair" id="now-pair" style="margin-top:var(--s-5)" hidden>
-        <header><h2 id="pair-title">The other box</h2><span class="aside age"></span></header>
-        <dl class="facts" id="pair-facts"></dl>
-      </section>
     </section>
 
     <!-- ══ LANES ════════════════════════════════════════════════════════════ -->
     <section class="view" id="view-lanes" aria-labelledby="h-lanes">
       <div class="vhead">
-        <div class="vhead-title"><h1 id="h-lanes">Lanes</h1><p>The lanes share one pool, so one serves at a time. Loading a lane hands it the whole box: the one serving stops first, and nothing restarts by itself.</p></div>
+        <div class="vhead-title"><h1 id="h-lanes">Lanes</h1><p>The lanes share one pool, so one serves at a time. Loading a lane hands it the whole box: the one serving stops first, and nothing restarts by itself. The embeddings lanes and Speech run beside it on the CPU and stop nothing, but their memory is the box’s: a lane loaded after them gets a smaller pool, or leaves the box less.</p></div>
+      </div>
+      <div class="lanes-bar">
+        <div class="seg" role="group" aria-label="Lanes shown" id="lanes-kinds">
+          <button type="button" aria-pressed="true" data-kind="all">All</button>
+          <button type="button" aria-pressed="false" data-kind="text">Text</button>
+          <button type="button" aria-pressed="false" data-kind="image">Images</button>
+          <button type="button" aria-pressed="false" data-kind="video">Video</button>
+          <button type="button" aria-pressed="false" data-kind="voice">Voice</button>
+          <button type="button" aria-pressed="false" data-kind="embed">Embeddings</button>
+          <button type="button" aria-pressed="false" data-kind="ocr">Documents</button>
+        </div>
+        <label class="switch"><input type="checkbox" id="lanes-here"> <span id="lanes-here-lab">Installed only</span></label>
+        <button class="btn sm ghost" id="lanes-jump" type="button" disabled><span class="lamp" id="lanes-jump-lamp"></span><span id="lanes-jump-txt">No lane serves</span></button>
       </div>
       <div class="stack" id="lanes-list"></div>
+      <div class="stack" id="speech-box" style="margin-top:var(--s-4)"></div>
       <div class="grid g2" style="margin-top:var(--s-5)">
         <section class="panel" data-src="engine_info,lifecycle" id="lanes-engine">
           <header><h2>Text engine</h2><span class="aside age"></span></header>
@@ -167,7 +273,7 @@
         </section>
         <section class="panel" data-src="units,repo,canary,containers" id="lanes-proxy">
           <header><h2>Keepalive proxy</h2><span class="aside age"></span></header>
-          <p class="muted">Fronts the text engine for agent clients on :30001: keeps streams alive, refuses prompts the lane cannot serve, aborts generations whose client left.</p>
+          <p class="muted">Fronts the text engine for agent clients on <span data-port="proxy">:30001</span>: keeps streams alive, refuses prompts the lane cannot serve, aborts generations whose client left.</p>
           <dl class="facts" style="margin-top:var(--s-4)">
             <dt>State</dt><dd><span id="px-state">…</span></dd>
             <dt>Version</dt><dd id="px-ver">…</dd>
@@ -183,7 +289,7 @@
     <!-- ══ TRAFFIC ══════════════════════════════════════════════════════════ -->
     <section class="view" id="view-traffic" aria-labelledby="h-traffic">
       <div class="vhead">
-        <div class="vhead-title"><h1 id="h-traffic">Traffic</h1><p>What goes through the proxy on :30001, and what the text engine is doing with it.</p></div>
+        <div class="vhead-title"><h1 id="h-traffic">Traffic</h1><p>What goes through the proxy on <span data-port="proxy">:30001</span>, and what the engine on <span data-port="engine">:30000</span> is doing with everything it was sent.</p></div>
         <div class="side"><span class="cap" id="tr-cap">…</span></div>
       </div>
       <section class="panel" data-src="engine_fast,decode">
@@ -204,10 +310,11 @@
         </div>
         <p class="help" style="margin-top:var(--s-3)">Averaged over the last 10 seconds, from the engine's own token counters: a long prompt lands in chunks, and the average does not follow each one.</p>
       </section>
-      <div class="grid g-7-5" id="tr-grid" style="margin-top:var(--s-5)">
-        <section class="panel" id="tr-feed" data-src="feed">
+      <div class="grid g-7-5" id="tr-grid" style="margin-top:var(--s-4); align-items:start">
+        <section class="panel" id="tr-feed" data-src="feed,transcribe">
           <header><h2>Requests</h2><span class="aside age"></span></header>
-          <div class="scroll-x">
+          <p class="help keep" id="feed-note" hidden></p>
+          <div class="scroll-x feed-box">
             <table class="tbl dense feed" id="feed">
               <thead><tr><th>Time</th><th>Client</th><th>Route</th><th class="r">Size</th><th class="r">Took</th><th>Outcome</th></tr></thead>
               <tbody></tbody>
@@ -277,7 +384,7 @@
     <!-- ══ MACHINE ══════════════════════════════════════════════════════════ -->
     <section class="view" id="view-machine" aria-labelledby="h-machine">
       <div class="vhead">
-        <div class="vhead-title"><h1 id="h-machine">Machine</h1><p>The GB10 underneath: memory, CPU, GPU, disks, and what the driver refused.</p></div>
+        <div class="vhead-title"><h1 id="h-machine">Machine</h1><p>The GB10 underneath: memory, CPU, GPU and its clock cap, disks, and what the driver refused.</p></div>
       </div>
       <div class="grid g2 wide4">
         <section class="panel" data-src="machine,engine_fast">
@@ -289,8 +396,8 @@
             <dt>Available</dt><dd class="num" id="mm-avail">…</dd>
             <dt>Page cache</dt><dd class="num" id="mm-cache">…</dd>
             <dt>Swap in use</dt><dd class="num" id="mm-swap">…</dd>
-            <dt>Floor belt</dt><dd class="wrap" id="mm-floor">…</dd>
-            <dt>KV pool guard</dt><dd class="wrap" id="mm-guard">…</dd>
+            <dt>Floor belt</dt><dd class="wrap sent" id="mm-floor">…</dd>
+            <dt>KV pool guard</dt><dd class="wrap sent" id="mm-guard">…</dd>
           </dl>
         </section>
         <section class="panel" data-src="machine">
@@ -308,21 +415,55 @@
           <dl class="facts" style="margin-top:var(--s-4)">
             <dt>Power</dt><dd class="num" id="gpu-pow">…</dd>
             <dt>Temperature</dt><dd class="num" id="gpu-temp">…</dd>
+            <dt>Limits its clock</dt><dd class="wrap" id="gpu-lim">…</dd>
+            <dt>Driver</dt><dd class="wrap" id="gpu-drv">…</dd>
           </dl>
-          <table class="tbl dense" id="gpu-procs" style="margin-top:var(--s-4)">
+          <div class="proc-box"><table class="tbl dense stack" id="gpu-procs">
             <thead><tr><th>Process</th><th class="r">PID</th><th class="r">Memory</th></tr></thead><tbody></tbody>
-          </table>
+          </table></div>
         </section>
         <section class="panel" data-src="machine,kernel">
           <header><h2>Disks and driver</h2><span class="aside age"></span></header>
           <dl class="facts">
             <dt>Home</dt><dd class="num" id="dk-home">…</dd>
             <dt>Docker</dt><dd class="num" id="dk-docker">…</dd>
+            <dt id="dk-models-lab" hidden>Models</dt><dd class="num" id="dk-models" hidden></dd>
             <dt>Driver refusals, last hour</dt><dd id="dk-nvrm">…</dd>
           </dl>
           <details class="why"><summary>What a driver refusal is</summary>
             <div><p>The GPU driver logs an out-of-memory refusal when an allocation lands on the edge of the unified pool, typically during a large prefill or a lane's warmup. A few per boot are normal on this box; a steady stream during serving is the sign to look at the pool.</p></div>
           </details>
+        </section>
+        <!-- the GPU clock cap (decision of 2026-11-11): none by default, each cap with what it cost and gave on the
+             reference box (ops.js); the server keeps the choice and sets it again at its start (cockpit.py) -->
+        <section class="panel span2" data-src="gpu" id="gc-panel">
+          <header><h2>GPU clock cap</h2><span class="cap" id="gc-cap">…</span></header>
+          <div class="grid g2">
+            <div class="stack" style="gap:var(--s-4)">
+              <p class="muted">A ceiling on the GPU's clock: on the reference box a cap gave about the same tokens per second for fewer watts and degrees. None, the factory setting, is the default. A reboot loses a cap, and the cockpit sets it again at its start.</p>
+              <div class="pickbox">
+                <p class="pick-label" id="gc-label">Cap</p>
+                <div class="pick" role="radiogroup" aria-labelledby="gc-label" id="gc-pick">
+                  <button class="opt" type="button" role="radio" aria-checked="true" data-cap="none">None</button>
+                  <button class="opt" type="button" role="radio" aria-checked="false" data-cap="2400">2,400 MHz</button>
+                  <button class="opt" type="button" role="radio" aria-checked="false" data-cap="2200">2,200 MHz</button>
+                  <button class="opt" type="button" role="radio" aria-checked="false" data-cap="2000">2,000 MHz</button>
+                </div>
+                <p class="pick-line" id="gc-line">…</p>
+              </div>
+              <dl class="facts">
+                <dt>Clock read</dt><dd class="num" id="gc-mhz">…</dd>
+                <dt>Cap in effect</dt><dd class="wrap" id="gc-state">…</dd>
+              </dl>
+              <p class="faint" id="gc-read" style="font-size:var(--t-13)">The clock nvidia-smi reads can lag behind a change of cap, up to a minute (still the old one 2 s after it on the reference box), and a GPU at rest can read its own idle clock whatever the cap (208 MHz under driver 595.99): a reading above the cap just after it is set is not a cap that failed, and one that stays above it is said.</p>
+              <p class="why-off" id="gc-why" hidden></p>
+            </div>
+            <div>
+              <div class="scroll-x"><table class="tbl dense stack" id="gc-table">
+                <thead><tr><th>Cap</th><th class="r">Clock read</th><th class="r">4 streams</th><th class="r">GPU</th><th class="r">Hottest zone</th></tr></thead><tbody></tbody></table></div>
+              <p class="faint" id="gc-note" style="margin-top:var(--s-3); font-size:var(--t-13)"></p>
+            </div>
+          </div>
         </section>
       </div>
     </section>
@@ -339,10 +480,9 @@
         <button class="btn sm" id="ag-max" type="button" aria-pressed="false" hidden>Fullscreen</button>
         <button class="btn sm ghost" id="ag-restart" type="button" hidden title="Restart opencode serve: it picks up an upgraded binary">Restart the server</button>
       </div>
-      <p class="banner info" id="ag-note" hidden></p>
       <div class="agentframe" id="ag-frame">
         <button class="btn sm agexit" id="ag-exit" type="button">Back to the cockpit</button>
-        <div class="msg" id="ag-msg"><p id="ag-msg-text">Waiting for the agent server…</p><pre class="cmd" id="ag-cmd" hidden></pre></div>
+        <div class="msg" id="ag-msg"><p id="ag-msg-text">Waiting for the agent server…</p><pre class="cmd" id="ag-cmd" hidden></pre><ul class="agentways" id="ag-ways" hidden></ul></div>
       </div>
     </section>
 
@@ -377,8 +517,8 @@
             <div class="btn-row" id="s1-meta" style="margin-top:var(--s-4)"></div>
           </section>
           <section class="panel">
-            <header><h2>The same call from a terminal</h2><button class="btn sm" id="s1-copy" type="button">Copy</button></header>
-            <pre class="cmd" id="s1-curl"></pre>
+            <header><h2>The same call from a terminal</h2></header>
+            <div class="copy-field"><pre class="cmd" id="s1-curl"></pre><button class="icon-btn copy-icon" id="s1-copy" type="button" aria-label="Copy the call" title="Copy the call"></button></div>
           </section>
         </div>
       </div>
@@ -387,12 +527,13 @@
     <!-- ══ IMAGE ════════════════════════════════════════════════════════════ -->
     <section class="view" id="view-image" aria-labelledby="h-image">
       <div class="vhead">
-        <div class="vhead-title"><h1 id="h-image">Image</h1><p>Qwen-Image 2.1 on this box: create, edit with up to ten references, and cut out with a real alpha channel.</p></div>
+        <div class="vhead-title"><h1 id="h-image">Image</h1><p id="img-lede">Qwen-Image 2.1 on this box: create, edit with up to ten references, and cut out with a real alpha channel.</p></div>
         <div class="side"><span class="cap" id="img-cap">…</span></div>
       </div>
-      <div id="img-lane"></div>
+      <div class="lane-call" id="img-lane"></div>
       <div class="studio">
         <div class="composer panel">
+          <h2 class="sr">What to make</h2>
           <div class="group">
             <div class="seg block" role="radiogroup" aria-label="Mode" id="img-mode">
               <button type="button" role="radio" aria-checked="true" data-mode="t2i">Create<small>from a prompt</small></button>
@@ -409,6 +550,7 @@
               <label class="btn sm" for="img-reffile">Add images<input type="file" id="img-reffile" accept="image/*" multiple hidden></label>
               <button class="btn sm ghost" id="img-refsample" type="button">Make a sample reference</button>
             </div>
+            <p class="help">A reference over 1280 pixels, a result to edit included, is reduced to 1280 on its long side.</p>
           </div>
           <div class="group">
             <div class="field"><label for="img-size">Size</label><select class="input" id="img-size"></select></div>
@@ -419,19 +561,18 @@
             <div class="field"><span class="lbl">Steps <span class="hint" id="img-steps-hint">model default 40</span></span>
               <div class="slider"><input type="range" id="img-steps" min="1" max="100" value="40" aria-label="Steps"><output id="img-steps-o" for="img-steps">40</output>
                 <div class="ends"><span>1, fast draft</span><span>100, slow</span></div></div></div>
-            <div class="field"><span class="lbl">Images per call</span>
+            <div class="field" id="img-n-f"><span class="lbl">Images per call</span>
               <div class="slider"><input type="range" id="img-n" min="1" max="10" value="1" aria-label="Images per call"><output id="img-n-o" for="img-n">1</output></div></div>
             <details class="why" id="img-adv"><summary>More controls</summary>
               <div>
                 <div class="pairs">
                   <div class="field"><label for="img-seed">Seed <span class="hint">empty is random</span></label><input class="input num" id="img-seed" inputmode="numeric" placeholder="random"></div>
-                  <div class="field"><label for="img-bg">Background</label><select class="input" id="img-bg"><option value="auto">auto</option><option value="transparent">transparent</option><option value="opaque">opaque</option></select></div>
-                  <div class="field"><label for="img-fmt">Format</label><select class="input" id="img-fmt"><option value="png">png</option><option value="webp">webp</option></select></div>
+                  <div class="field"><label for="img-fmt">Format</label><select class="input" id="img-fmt"><option value="png">png</option><option value="webp">webp (with loss)</option></select></div>
                   <div class="field"><label for="img-dev">Noise on</label><select class="input" id="img-dev"><option value="cpu">cpu (the default)</option><option value="cuda">gpu</option></select></div>
-                  <div class="field"><label for="img-cfg">CFG scale <span class="hint">needs a negative prompt</span></label><input class="input num" id="img-cfg" inputmode="decimal" placeholder="off"></div>
-                  <div class="field"><label for="img-shift">Flow shift <span class="hint">create only</span></label><input class="input num" id="img-shift" inputmode="decimal" placeholder="model default"></div>
+                  <div class="field" id="img-cfg-f"><label for="img-cfg">CFG scale <span class="hint">needs a negative prompt</span></label><input class="input num" id="img-cfg" inputmode="decimal" placeholder="off"></div>
                 </div>
-                <div class="field"><label for="img-neg">Negative prompt</label><input class="input" id="img-neg" placeholder="what to steer away from"></div>
+                <div class="field" id="img-neg-f"><label for="img-neg">Negative prompt</label><input class="input" id="img-neg" placeholder="what to steer away from"></div>
+                <p class="help" id="img-alpha">A transparent background is asked for in the prompt, as the two Transparent examples do.</p>
               </div>
             </details>
           </div>
@@ -444,10 +585,11 @@
               <button class="btn ghost" id="img-reset" type="button">Reset</button>
             </div>
             <p class="why-off" id="img-why" hidden></p>
-            <p class="help">Qwen Research License: research and evaluation, <b>not commercial use</b>. Nothing leaves this machine either way.</p>
+            <p class="help" id="img-license">Qwen Research License: research and evaluation, <b>not commercial use</b>. Nothing leaves this machine either way.</p>
           </div>
         </div>
         <div class="stagebox">
+          <h2 class="sr">The result</h2>
           <div class="screen" id="img-screen"><div class="empty"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M21 16l-5-5-6 6-3-3-4 4"/></svg><b>Your image appears here</b><span>Pick an example or write a prompt, then generate.</span></div></div>
           <div class="progress-card" id="img-prog" hidden>
             <div class="top"><b id="img-prog-lab">…</b><span class="eta" id="img-prog-eta"></span></div>
@@ -459,7 +601,7 @@
             <div class="gallery" id="img-history"></div>
           </section>
           <details class="why"><summary>The same call from a terminal</summary>
-            <div><pre class="cmd" id="img-curl"></pre><div class="btn-row"><button class="btn sm" id="img-copy" type="button">Copy</button></div></div>
+            <div class="copy-field"><pre class="cmd" id="img-curl"></pre><button class="icon-btn copy-icon" id="img-copy" type="button" aria-label="Copy the call" title="Copy the call"></button></div>
           </details>
         </div>
       </div>
@@ -471,9 +613,10 @@
         <div class="vhead-title"><h1 id="h-video">Video</h1><p>MiniMax-H3 on this box: video and sound made together in one pass, from a prompt or from keyframes. No pixel leaves the machine.</p></div>
         <div class="side"><span class="cap" id="vid-cap">…</span></div>
       </div>
-      <div id="vid-lane"></div>
+      <div class="lane-call" id="vid-lane"></div>
       <div class="studio">
         <div class="composer panel">
+          <h2 class="sr">What to make</h2>
           <div class="group">
             <div class="seg block" role="radiogroup" aria-label="Mode" id="vid-mode">
               <button type="button" role="radio" aria-checked="true" data-mode="t2v">Text to video<small>from a prompt</small></button>
@@ -487,27 +630,28 @@
           <div class="group" id="vid-framebox" hidden>
             <h3>Keyframes</h3>
             <div class="pairs">
-              <div class="field"><span class="lbl">First frame</span><label class="dropzone" id="vid-first-drop"><span>Drop or pick an image</span><input type="file" id="vid-first" accept="image/*"></label></div>
-              <div class="field"><span class="lbl">Last frame</span><label class="dropzone" id="vid-last-drop"><span>Drop or pick an image</span><input type="file" id="vid-last" accept="image/*"></label></div>
+              <div class="field"><span class="lbl">First frame</span><label class="dropzone" id="vid-first-drop"><span>Drop or pick an image</span><input type="file" id="vid-first" accept="image/*"></label><span class="hint" id="vid-first-cut"></span></div>
+              <div class="field"><span class="lbl">Last frame</span><label class="dropzone" id="vid-last-drop"><span>Drop or pick an image</span><input type="file" id="vid-last" accept="image/*"></label><span class="hint" id="vid-last-cut"></span></div>
             </div>
+            <p class="help">A picture of another shape is cropped to the video's, around its middle: what you see here is what the lane receives.</p>
           </div>
           <div class="group">
-            <div class="field"><span class="lbl">Length</span>
+            <div class="field"><span class="lbl">Length <span class="hint">rounded up to whole groups of frames: 4 s makes 4.5</span></span>
               <div class="slider"><input type="range" id="vid-secs" min="4" max="15" step="1" value="4" aria-label="Length in seconds"><output id="vid-secs-o" for="vid-secs">4 s</output>
                 <div class="ends"><span>4 s</span><span>15 s</span></div></div></div>
             <div class="field"><span class="lbl">Size</span>
               <div class="seg block" role="radiogroup" aria-label="Size" id="vid-size">
                 <button type="button" role="radio" aria-checked="true" data-size="864x480">480p<small>864 × 480</small></button>
-                <button type="button" role="radio" aria-checked="false" data-size="1280x720">720p<small>1280 × 720</small></button>
+                <button type="button" role="radio" aria-checked="false" data-size="1280x720">720p<small>1280 × 704</small></button>
               </div></div>
             <div class="field"><span class="lbl">Speed <span class="hint" id="vid-turbo-hint">the Turbo adapter: 8 steps, about five times faster</span></span>
               <div class="seg block" role="radiogroup" aria-label="Speed" id="vid-turbo">
                 <button type="button" role="radio" aria-checked="true" data-turbo="0">Base<small>the steps below</small></button>
                 <button type="button" role="radio" aria-checked="false" data-turbo="1">Turbo<small>8 steps</small></button>
               </div></div>
-            <div class="field"><span class="lbl">Quality <span class="hint" id="vid-steps-hint">denoising steps, 50 is the model default</span></span>
-              <div class="slider"><input type="range" id="vid-steps" min="1" max="100" step="1" value="50" aria-label="Steps"><output id="vid-steps-o" for="vid-steps">50</output>
-                <div class="ends"><span>1, a quick look</span><span>100, slowest</span></div></div></div>
+            <div class="field"><span class="lbl">Quality <span class="hint" id="vid-steps-hint">denoising steps, 50 is the model default; the progress counts one less</span></span>
+              <div class="slider"><input type="range" id="vid-steps" min="2" max="100" step="1" value="50" aria-label="Steps"><output id="vid-steps-o" for="vid-steps">50</output>
+                <div class="ends"><span>2, a quick look</span><span>100, slowest</span></div></div></div>
             <div class="field"><label for="vid-seed">Seed <span class="hint">empty is random, the same seed repeats a video</span></label>
               <div class="with-btn"><input class="input num" id="vid-seed" inputmode="numeric" placeholder="random"><button class="btn" id="vid-dice" type="button" title="Pick a seed">Pick one</button></div>
               <span class="err" id="vid-seed-err" hidden></span></div>
@@ -521,10 +665,12 @@
               <button class="btn ghost" id="vid-reset" type="button">Reset</button>
             </div>
             <p class="why-off" id="vid-why" hidden></p>
+            <p class="help" id="vid-license">MiniMax-H3: its licence, the MiniMax H3 Community License, is not granted in the European Union, the United Kingdom, South Korea or the United States (its Excluded Territories: definition 5 and clause V.4 of its LICENSE). Nothing leaves this machine either way.</p>
           </div>
         </div>
         <div class="stagebox">
-          <div class="screen" id="vid-screen"><div class="empty"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg><b>Your video appears here</b><span>A 4 s clip at 480p takes about ten minutes on this box.</span></div></div>
+          <h2 class="sr">The result</h2>
+          <div class="screen" id="vid-screen"><div class="empty"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="M16 10l5-3v10l-5-3z"/></svg><b>Your video appears here</b><span>A 4 s clip at 480p takes 10 to 13 minutes on this box.</span></div></div>
           <div class="progress-card" id="vid-prog" hidden>
             <div class="top"><b id="vid-prog-lab">…</b><span class="eta" id="vid-prog-eta"></span></div>
             <div class="meter" id="vid-prog-bar"><i style="width:0%"></i></div>
@@ -533,11 +679,12 @@
           </div>
           <div class="btn-row" id="vid-meta"></div>
           <section class="panel" id="vid-history-box" hidden>
-            <header><h2>This session</h2><span class="aside">kept in this browser tab only</span></header>
+            <header><h2>This session</h2></header>
             <div class="gallery" id="vid-history"></div>
+            <p class="help" id="vid-history-where">The list is this tab’s. The files stay on the box, in the lane’s outputs folder, until you delete them.</p>
           </section>
           <details class="why"><summary>The same call from a terminal</summary>
-            <div><p id="vid-curl-note"></p><pre class="cmd" id="vid-curl"></pre><div class="btn-row"><button class="btn sm" id="vid-copy" type="button">Copy</button></div></div>
+            <div><p id="vid-curl-note"></p><div class="copy-field"><pre class="cmd" id="vid-curl"></pre><button class="icon-btn copy-icon" id="vid-copy" type="button" aria-label="Copy the call" title="Copy the call"></button></div></div>
           </details>
           <details class="why"><summary>What each setting costs on this box</summary>
             <div>
@@ -546,10 +693,126 @@
                   <tr><td>4 s, 480p, 50 steps</td><td class="r num">9:52 to 12:40</td><td>2026-09-25 and 29; the spread is the NVMe's temperature</td></tr>
                   <tr><td>Keyframe, 4 s, 480p</td><td class="r num">about 11 min</td><td>2026-09-25, scene continued between frames</td></tr>
                   <tr><td>4 s, 720p, 50 steps</td><td class="r num">about 25 min</td><td>peak 80 GiB against 9.4 GiB at 480p</td></tr>
-                  <tr><td>15 s, 480p, 50 steps</td><td class="r num" id="vid-cost-15">being measured</td><td>2026-09-29</td></tr>
+                  <tr><td>15 s, 480p, 50 steps</td><td class="r num">about 47 min</td><td>2026-09-29, peak 76.5 GiB</td></tr>
                 </tbody></table>
               <p>The denoiser streams its 61.7 GiB of weights from the drive at every step, so a step takes as long as the NVMe needs to read them: 11 s cool, 15 s when it runs hot. Pixels cost more than linear: longer and larger videos grow the working memory fast, and on unified memory running out hangs the machine.</p>
             </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══ TRANSCRIPTION ══════════════════════════════════════════════════ -->
+    <section class="view" id="view-transcribe" aria-labelledby="h-transcribe">
+      <div class="vhead">
+        <div class="vhead-title"><h1 id="h-transcribe">Transcription</h1><p>NVIDIA Nemotron Transcribe on this box: drop an audio file or record one, and read what it heard. The file reaches the lane through this cockpit, with the box's key; nothing leaves the machine.</p></div>
+        <div class="side"><span class="cap" id="tcr-cap">…</span></div>
+      </div>
+      <div class="lane-call" id="tcr-lane"></div>
+      <div class="studio">
+        <div class="composer panel">
+          <div class="group">
+            <div class="field"><span class="lbl">Audio</span>
+              <label class="dropzone" id="tcr-drop"><span id="tcr-drop-label">Drop an audio file, or pick one: wav, mp3, flac</span><input type="file" id="tcr-file" accept="audio/*,.wav,.mp3,.flac" hidden></label>
+            </div>
+            <div class="btn-row">
+              <button class="btn" id="tcr-rec" type="button">Record from the microphone</button>
+              <button class="btn danger" id="tcr-rec-stop" type="button" hidden>Stop recording</button>
+            </div>
+            <p class="help" id="tcr-rec-note" hidden></p>
+            <p class="help" id="tcr-audio-info" hidden></p>
+          </div>
+          <div class="group">
+            <div class="field"><label for="tcr-lang">Language <span class="hint" id="tcr-lang-hint">empty detects it</span></label>
+              <select class="input" id="tcr-lang"></select></div>
+          </div>
+          <div class="group">
+            <p class="err" id="tcr-problem" hidden style="color:var(--bad-hi); font-size:var(--t-13)"></p>
+            <div class="btn-row">
+              <button class="btn primary lg" id="tcr-run" type="button" style="flex:1">Transcribe</button>
+              <button class="btn ghost" id="tcr-reset" type="button">Reset</button>
+            </div>
+            <p class="why-off" id="tcr-why" hidden></p>
+            <p class="help">The lane answers text only, no timestamps: there is no .srt to download.</p>
+          </div>
+        </div>
+        <div class="stagebox">
+          <section class="panel">
+            <header><h2>Transcript</h2><span class="tag" id="tcr-time"></span></header>
+            <div class="screen" id="tcr-screen" role="status" aria-live="polite" style="min-height:180px"><div class="empty"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6"/></svg><b>Your transcript appears here</b><span>Drop an audio file or record one, then transcribe.</span></div></div>
+            <div class="btn-row" id="tcr-meta" style="margin-top:var(--s-4)">
+              <button class="icon-btn copy-icon copy-inline" id="tcr-copy" type="button" aria-label="Copy the transcript" title="Copy the transcript"></button>
+              <button class="btn sm" id="tcr-dl" type="button">Download .txt</button>
+            </div>
+          </section>
+          <details class="why"><summary>The same call from a terminal</summary>
+            <div class="copy-field"><pre class="cmd" id="tcr-curl"></pre><button class="icon-btn copy-icon" id="tcr-curl-copy" type="button" aria-label="Copy the command" title="Copy the command"></button></div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══ OCR ══════════════════════════════════════════════════════════════ -->
+    <section class="view" id="view-ocr" aria-labelledby="h-ocr">
+      <div class="vhead">
+        <div class="vhead-title"><h1 id="h-ocr">OCR</h1><p>Read documents on this box: PDFs, scans and photos, as text, tables and formulas, page by page. The files go to this box's OCR lane through this cockpit, and nothing is kept.</p></div>
+        <div class="side"><span class="cap" id="ocr-cap">…</span></div>
+      </div>
+      <div class="lane-call" id="ocr-lane"></div>
+      <div class="studio ocr-studio">
+        <div class="composer panel">
+          <div class="group">
+            <div class="field"><span class="lbl">Documents</span>
+              <label class="dropzone" id="ocr-drop"><span id="ocr-drop-label">Drop PDFs, scans or photos, or pick them: PDF, PNG, JPEG, WebP, TIFF</span><input type="file" id="ocr-file" accept=".pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff,application/pdf,image/png,image/jpeg,image/webp,image/tiff" multiple hidden></label>
+            </div>
+            <div class="btn-row">
+              <label class="btn ocr-camera-btn" for="ocr-camera">Take a photo</label><input type="file" id="ocr-camera" accept="image/*" capture="environment" hidden>
+              <span class="help">or paste a picture (Ctrl+V)</span>
+            </div>
+          </div>
+          <div class="group">
+            <div class="field"><span class="lbl">What to read</span><div class="seg block" id="ocr-modes" role="group" aria-label="What to read"></div></div>
+            <p class="help" id="ocr-mode-help"></p>
+            <div class="field" id="ocr-fields-row" hidden><label for="ocr-fields">Fields <span class="hint">names, separated by commas</span></label>
+              <input class="input" id="ocr-fields" type="text" placeholder="invoice number, date, total" autocomplete="off"></div>
+            <div class="field"><label for="ocr-pages">Pages <span class="hint">empty reads them all</span></label>
+              <input class="input" id="ocr-pages" type="text" placeholder="1-3, 7" inputmode="numeric" autocomplete="off"></div>
+          </div>
+          <div class="group" id="ocr-docs-wrap" hidden>
+            <h3>In this session</h3>
+            <ul class="ocr-docs" id="ocr-docs"></ul>
+          </div>
+          <div class="group">
+            <p class="err" id="ocr-problem" hidden style="color:var(--bad-hi); font-size:var(--t-13)"></p>
+            <div class="btn-row">
+              <button class="btn" id="ocr-again" type="button">Read again</button>
+              <button class="btn danger" id="ocr-stop" type="button">Stop</button>
+              <button class="btn ghost" id="ocr-clear" type="button">Clear</button>
+            </div>
+            <p class="why-off" id="ocr-why" hidden></p>
+            <p class="help">Each document is read as soon as it is dropped, one at a time. Closing this page forgets them: nothing stays on the box but what you save for the agent.</p>
+          </div>
+        </div>
+        <div class="stagebox">
+          <section class="panel">
+            <header><h2 id="ocr-title">Pages</h2><span class="tag" id="ocr-time"></span></header>
+            <div class="btn-row ocr-bar" id="ocr-nav" hidden>
+              <button class="btn sm" id="ocr-prev" type="button" aria-label="Previous page">‹</button>
+              <span class="ocr-pageno" id="ocr-pageno"></span>
+              <button class="btn sm" id="ocr-next" type="button" aria-label="Next page">›</button>
+              <span class="seg" id="ocr-views" role="group" aria-label="Show"><button type="button" data-v="text" aria-pressed="true">Text</button><button type="button" data-v="markdown" aria-pressed="false">Markdown</button><button type="button" data-v="json" aria-pressed="false">JSON</button></span>
+            </div>
+            <div class="screen ocr-screen" id="ocr-screen" role="status" aria-live="polite"></div>
+            <div class="btn-row" id="ocr-actions" hidden style="margin-top:var(--s-4)">
+              <button class="icon-btn copy-icon copy-inline" id="ocr-copy" type="button" aria-label="Copy this page" title="Copy this page"></button>
+              <button class="icon-btn copy-icon copy-inline" id="ocr-copy-all" type="button" aria-label="Copy every page" title="Copy every page"></button>
+              <button class="btn sm" id="ocr-dl-md" type="button">Download .md</button>
+              <button class="btn sm" id="ocr-dl-json" type="button">Download .json</button>
+              <button class="btn sm" id="ocr-agent" type="button">Save for the agent</button>
+            </div>
+          </section>
+          <details class="why"><summary>The same call from a terminal</summary>
+            <div class="copy-field"><pre class="cmd" id="ocr-curl"></pre><button class="icon-btn copy-icon" id="ocr-curl-copy" type="button" aria-label="Copy the command" title="Copy the command"></button></div>
           </details>
         </div>
       </div>
@@ -563,23 +826,27 @@
       <div class="stack">
         <section class="panel">
           <header><h2>Recipes</h2><div class="btn-row"><span class="aside" id="rcp-age"></span><button class="btn sm" id="rcp-btn" type="button">Load</button></div></header>
-          <p class="muted" id="rcp-line">A recipe is a lane's full serving setup: engine image, checkpoint, drafter, flags.</p>
+          <p class="muted" id="rcp-line">A recipe is a lane's full serving setup: engine image, checkpoint, drafter, flags. The built-in recipes are the 27B and flash lanes'.</p>
           <div class="scroll-x" style="margin-top:var(--s-3)"><table class="tbl dense stack" id="rcp-table">
             <thead><tr><th>Recipe</th><th>Engine</th><th>Checkpoint</th><th>Drafter</th><th>Serving</th><th>On disk</th><th>Against the lane</th></tr></thead><tbody><tr class="empty"><td colspan="7">Reading the recipes…</td></tr></tbody></table></div>
           <p class="help" id="rcp-dir"></p>
         </section>
-        <div class="grid g2 g2-wide">
           <section class="panel">
             <header><h2>Checkpoints on disk</h2><div class="btn-row"><span class="aside" id="reg-age"></span><button class="btn sm danger" id="reg-del" type="button" hidden>Delete the stray revisions</button><button class="btn sm" id="reg-btn" type="button">Scan</button></div></header>
+<p class="muted" id="reg-disks" style="margin-bottom:var(--s-3)"></p>
             <div class="scroll-x"><table class="tbl dense stack" id="reg-models"><thead><tr><th>Model</th><th>Revision</th><th class="r">Size</th><th class="r">On disk</th><th>Status</th></tr></thead><tbody><tr class="empty"><td colspan="5">Scan lists the checkpoints in the Hugging Face cache.</td></tr></tbody></table></div>
             <h3 style="font-size:var(--t-14); margin:var(--s-5) 0 var(--s-2)">What each lane can load</h3>
             <div class="scroll-x"><table class="tbl dense stack" id="reg-targets"><thead><tr><th>Target</th><th>Checkpoint</th><th>On disk</th></tr></thead><tbody><tr class="empty"><td colspan="3">Scan says, for each target a Load can switch to, whether its checkpoint is here.</td></tr></tbody></table></div>
             <h3 style="font-size:var(--t-14); margin:var(--s-5) 0 var(--s-2)">Engine images</h3>
-            <div class="scroll-x"><table class="tbl dense stack" id="reg-images"><thead><tr><th>Image</th><th class="r">Size</th><th class="r">ID</th></tr></thead><tbody><tr class="empty"><td colspan="3">Scan lists the engine images Docker holds.</td></tr></tbody></table></div>
-            <h3 style="font-size:var(--t-14); margin:var(--s-5) 0 var(--s-2)">Other models in the cache <span class="tag" id="reg-other-tag"></span></h3>
+            <div class="scroll-x"><table class="tbl dense stack" id="reg-images"><thead><tr><th>Image</th><th class="r">Size</th><th class="r">ID</th><th><span class="sr">Delete</span></th></tr></thead><tbody><tr class="empty"><td colspan="4">Scan lists the engine images Docker holds.</td></tr></tbody></table></div>
+            <h3 style="font-size:var(--t-14); margin:var(--s-5) 0 var(--s-2)">Runtimes and caches</h3>
+<div class="scroll-x"><table class="tbl dense stack" id="reg-runtimes"><thead><tr><th>What</th><th class="r">On disk</th><th><span class="sr">Delete</span></th></tr></thead><tbody><tr class="empty"><td colspan="3">Scan lists the lanes' runtimes, the flash lanes' tables and the caches.</td></tr></tbody></table></div>
+<h3 style="font-size:var(--t-14); margin:var(--s-5) 0 var(--s-2)">Other models in the cache <span class="tag" id="reg-other-tag"></span></h3>
             <div class="scroll-x"><table class="tbl dense" id="reg-other"><thead><tr><th>Model</th><th class="r">On disk</th></tr></thead><tbody><tr class="empty"><td colspan="2">Scan lists the other models in the cache.</td></tr></tbody></table></div>
           </section>
-          <div class="stack">
+          <!-- the five tables above have the page's width (audit of 2026-11-30: in a column of 584 px, a model's name took
+               four lines beside a column that ended after 460 px of 8,000) -->
+          <div class="grid g2 g2-wide">
             <section class="panel">
               <header><h2>Pins against upstream</h2><button class="btn sm" id="up-btn" type="button">Check</button></header>
               <p class="muted" id="up-line">Compares each pinned revision with the tip of its repository.</p>
@@ -591,7 +858,6 @@
               <div class="scroll-x" style="margin-top:var(--s-3)"><table class="tbl dense" id="inv-table"><thead><tr><th>Kind</th><th>What</th></tr></thead><tbody><tr class="empty"><td colspan="2">Scan reads what this repo put on the box.</td></tr></tbody></table></div>
             </section>
           </div>
-        </div>
       </div>
     </section>
 
@@ -604,15 +870,14 @@
         <div class="toolbar">
           <label class="sr" for="log-src">Source</label>
           <select class="input" id="log-src">
-            <optgroup label="Serving containers"><option value="qwen38-flash">Qwen3.8 Flash-Next container</option><option value="qwen38-sglang">Qwen3.8 27B container</option><option value="qwen38-kolibri">Kolibri-1 container</option><option value="qwen38-nemotron">Nemotron 3.5 Bolt container</option><option value="qwen38-nemotron-super">Nemotron 3.5 Super VL container</option><option value="qwen38-flash-local">Qwen3.8 Flash-Next FP4-Local container</option><option value="qwen38-ornith-122b">Ornith 1.5 122B container</option></optgroup>
-            <optgroup label="Unit journals"><option value="qwen38-flash.service">Qwen3.8 Flash-Next journal</option><option value="qwen38-sglang.service">Qwen3.8 27B journal</option><option value="qwen38-image.service">Qwen-Image 2.1 journal</option><option value="qwen38-video.service">MiniMax-H3 journal</option><option value="qwen38-kolibri.service">Kolibri-1 journal</option><option value="qwen38-nemotron.service">Nemotron 3.5 Bolt journal</option><option value="qwen38-nemotron-super.service">Nemotron 3.5 Super VL journal</option><option value="qwen38-flash-local.service">Qwen3.8 Flash-Next FP4-Local journal</option><option value="qwen38-ornith-122b.service">Ornith 1.5 122B journal</option><option value="qwen38-keepalive.service">proxy journal</option><option value="opencode-web.service" id="log-opt-agent">agent server journal</option></optgroup>
+            <optgroup label="Serving containers"><option value="qwen38-flash">Qwen3.8 Flash-Next container</option><option value="qwen38-sglang">Qwen3.8 27B container</option><option value="qwen38-kolibri">Kolibri-1 container</option><option value="qwen38-nemotron">Nemotron 3.5 Bolt container</option><option value="qwen38-nemotron-super">Nemotron 3.5 Super VL container</option><option value="qwen38-flash-local">Qwen3.8 Flash-Next FP4-Local container</option><option value="qwen38-ornith-122b">Ornith 1.5 122B container</option><option value="qwen38-flash-unsloth">Qwen3.8 Flash-Next Unsloth GGUF container</option><option value="qwen38-transcribe">NVIDIA Nemotron Transcribe container</option><option value="qwen38-lfm25">Liquid AI LFM2.5 24B-A2B container</option><option value="qwen38-lfm3">Liquid AI LFM3 container</option><option value="qwen38-inkling">Inkling 2 Mini container</option><option value="qwen38-qwen4-35b">Qwen4 35B-A3B container</option><option value="qwen38-embed">pplx-embed v1 0.6B container</option><option value="qwen38-clipstral">Mistral Multimodal Embed 1B container</option><option value="qwen38-ocr">OvisOCR3 container</option></optgroup>
+            <optgroup label="Unit journals"><option value="qwen38-flash.service">Qwen3.8 Flash-Next journal</option><option value="qwen38-sglang.service">Qwen3.8 27B journal</option><option value="qwen38-image.service">Qwen-Image 2.1 journal</option><option value="qwen38-image-h3.service">MiniMax-H3-Image journal</option><option value="qwen38-video.service">MiniMax-H3 journal</option><option value="qwen38-kolibri.service">Kolibri-1 journal</option><option value="qwen38-nemotron.service">Nemotron 3.5 Bolt journal</option><option value="qwen38-nemotron-super.service">Nemotron 3.5 Super VL journal</option><option value="qwen38-flash-local.service">Qwen3.8 Flash-Next FP4-Local journal</option><option value="qwen38-ornith-122b.service">Ornith 1.5 122B journal</option><option value="qwen38-flash-unsloth.service">Qwen3.8 Flash-Next Unsloth GGUF journal</option><option value="qwen38-transcribe.service">NVIDIA Nemotron Transcribe journal</option><option value="qwen38-lfm25.service">Liquid AI LFM2.5 24B-A2B journal</option><option value="qwen38-lfm3.service">Liquid AI LFM3 journal</option><option value="qwen38-inkling.service">Inkling 2 Mini journal</option><option value="qwen38-qwen4-35b.service">Qwen4 35B-A3B journal</option><option value="qwen38-embed.service">pplx-embed v1 0.6B journal</option><option value="qwen38-clipstral.service">Mistral Multimodal Embed 1B journal</option><option value="qwen38-ocr.service">OvisOCR3 journal</option><option value="qwen38-keepalive.service">proxy journal</option><option value="opencode-web.service" id="log-opt-agent">agent server journal</option><option value="qwen38-speech.service" id="log-opt-speech">Speech lane journal</option><option value="qwen38-dashboard.service" id="log-opt-cockpit">cockpit journal</option></optgroup>
           </select>
           <label class="switch"><input type="checkbox" id="log-follow"> Follow</label>
           <input class="input grow" id="log-filter" type="search" placeholder="Filter lines" aria-label="Filter lines">
           <button class="btn sm" id="log-btn" type="button">Read</button>
-          <button class="btn sm" id="log-copy" type="button">Copy</button>
         </div>
-        <pre class="logview" id="log-view" tabindex="0" aria-label="Log lines">Pick a source and read it.</pre>
+        <div class="copy-field"><pre class="logview" id="log-view" tabindex="0" aria-label="Log lines">Pick a source and read it.</pre><button class="icon-btn copy-icon" id="log-copy" type="button" aria-label="Copy the log" title="Copy the log"></button></div>
         <p class="help faint" id="log-note" hidden style="margin-top:var(--s-3)"></p>
       </section>
       <div class="grid g2" style="margin-top:var(--s-5)">
@@ -639,6 +904,7 @@
           <dl class="facts">
             <dt>Integration</dt><dd class="wrap" id="oc-state">…</dd>
             <dt>Default model</dt><dd class="wrap" id="oc-default">…</dd>
+            <dt id="oc-limdef-k" hidden>Limits, default model</dt><dd class="num" id="oc-limdef" hidden>…</dd>
             <dt>Limits, 27B</dt><dd class="num" id="oc-lim27">…</dd>
             <dt>Limits, flash</dt><dd class="num" id="oc-limflash">…</dd>
             <dt>Launcher</dt><dd class="wrap" id="oc-launcher">…</dd>
@@ -653,6 +919,7 @@
           <dl class="facts">
             <dt>Version</dt><dd class="num" id="rp-tag">…</dd>
             <dt>Branch</dt><dd id="rp-branch">…</dd>
+            <dt>Channel</dt><dd class="wrap" id="rp-channel">…</dd>
             <dt>Head</dt><dd class="num" id="rp-head">…</dd>
             <dt>Working tree</dt><dd id="rp-dirty">…</dd>
             <dt>Keepalive proxy</dt><dd id="rp-proxy">…</dd>
@@ -663,16 +930,16 @@
         <section class="panel">
           <header><h2>Update the serving stack</h2></header>
           <p class="muted">The installer needs an interactive sudo, so it is not a button: a half-applied install is the one thing this cockpit must never cause. Run it on the box; your choices are remembered.</p>
-          <div><pre class="cmd" id="st-update" style="margin-top:var(--s-3)">…</pre><div class="btn-row"><button class="btn sm" id="st-copy" type="button">Copy</button></div></div>
+          <div class="copy-field" style="margin-top:var(--s-3)"><pre class="cmd" id="st-update">…</pre><button class="icon-btn copy-icon" id="st-copy" type="button" aria-label="Copy the update command" title="Copy the update command"></button></div>
         </section>
         <section class="panel" data-src="update" id="settings-conformity">
           <header><h2>This box against its release</h2><span class="cap" id="cf-cap">…</span></header>
           <p class="muted" id="cf-head">…</p>
           <ul class="cf-list" id="cf-list"></ul>
           <p class="help" style="margin-top:var(--s-3)">On the box, <code>./install.sh --plan</code> prints the same list and changes nothing; every update prints it before its first step.</p>
-          <div id="cf-rec" hidden>
+          <div class="keep" id="cf-rec" hidden>
             <p class="help">Updates keep your choices. This brings every one of them to what the release recommends, as on a new box, the site's port, cache and folders kept (<code>--plan --recommended</code> lists what it moves):</p>
-            <pre class="cmd" id="cf-rec-cmd">…</pre><div class="btn-row"><button class="btn sm" id="cf-rec-copy" type="button">Copy</button></div>
+            <div class="copy-field"><pre class="cmd" id="cf-rec-cmd">…</pre><button class="icon-btn copy-icon" id="cf-rec-copy" type="button" aria-label="Copy the recommended command" title="Copy the recommended command"></button></div>
           </div>
         </section>
         <!-- no data-src: these facts are the process's own, set once at its start, and the
@@ -686,6 +953,12 @@
             <dt>Usable pool share</dt><dd class="num" id="ck-usable">…</dd>
             <dt>One-prompt ceiling</dt><dd class="num" id="ck-ceiling">…</dd>
             <dt>Refresh</dt><dd class="num" id="ck-periods">…</dd>
+            <dt><label for="theme-select">Theme</label></dt>
+            <dd><select class="input" id="theme-select">
+              <option value="indigo">Deep indigo (default)</option>
+              <option value="graphite">Graphite (dark)</option>
+              <option value="paper">Paper (light)</option>
+            </select></dd>
           </dl>
         </section>
       </div>
@@ -713,8 +986,8 @@
 <!-- ── the actions menu ── -->
 <div class="scrim" id="menu" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="menu-title" style="width:min(520px,100%)">
-    <h2 id="menu-title">Engine actions</h2>
-    <p class="lede">These talk to the text engine that is serving. Each one asks before it runs.</p>
+    <h2 id="menu-title">Tools</h2>
+    <p class="lede">Actions on the text engine that serves, and the diagnostics bundle for a load that failed. Each one asks before it runs.</p>
     <div class="stack" style="gap:var(--s-2)" id="menu-list"></div>
     <div class="foot"><button class="btn ghost" id="menu-close" type="button">Close</button></div>
   </div>
@@ -737,6 +1010,7 @@
     <span class="lamp" id="dock-lamp"></span>
     <div class="what"><b id="dock-what">…</b><span id="dock-last"></span></div>
     <span class="tag num" id="dock-time"></span>
+    <button class="btn sm ghost" id="dock-stop" type="button" hidden title="Ends this download: what came is kept, and starting it again goes on from there">Stop</button>
     <button class="btn sm ghost" id="dock-log" type="button" aria-expanded="false">Log</button>
     <button class="icon-btn close" id="dock-close" type="button" aria-label="Hide"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
@@ -756,6 +1030,8 @@
 <script src="/static/js/decide.js" defer></script>
 <script src="/static/js/image.js" defer></script>
 <script src="/static/js/video.js" defer></script>
+<script src="/static/js/transcribe.js" defer></script>
+<script src="/static/js/ocr.js" defer></script>
 <script src="/static/js/boot.js" defer></script>
 </body>
 </html>

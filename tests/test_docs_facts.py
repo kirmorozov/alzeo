@@ -17,10 +17,13 @@ import importlib.util
 import math
 import pathlib
 import re
+import sys
 import subprocess
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+import lane_registry  # noqa: E402
 SKIP_DIRS = {".git", ".claude", ".venv", ".venv-test", ".hypothesis", "node_modules", "__pycache__"}
 
 
@@ -137,7 +140,8 @@ class TheDiskNeedsAreThePreflights(unittest.TestCase):
         ple = re.findall(r"NEED_GB=\$\(\(NEED_GB \+ (\d+)\)\)", sh)
         self.assertEqual(len(ple), 1, "the PLE table's share moved: fix the pattern")
         f_hf += gb(ple[0])
-        labels = [gb(n) for n in re.findall(r'IMG_LABEL="(\d+) GB Docker image"', sh)]
+        labels = [gb(n) for n in re.findall(r'IMG_LABEL="(\d+) GiB Docker image"', sh)]
+        self.assertEqual(len(labels), 2, "the two images' labels moved: fix the pattern")
         readme = (REPO / "README.md").read_text()
         req = next(line for line in readme.splitlines() if line.startswith("Requirements:"))
         for n in (b_hf, b_docker, f_hf, f_docker, b_hf + b_docker, f_hf + f_docker):
@@ -152,13 +156,23 @@ class TheDiskNeedsAreThePreflights(unittest.TestCase):
         overview = sh[sh.index("A plain run installs the box"):sh.index("  --no-start ")]
         # a lane's size is the last number in its parenthesis, before what a ";" adds (the Flash
         # FP4-Local lane's copy of its table, on a cache on another disk)
-        said = {re.sub(r"\s+", "-", name.lower()).replace("flash-fp4-local", "flash-local"):
+        said = {re.sub(r"\s+", "-", name.lower()).replace("flash-fp4-local", "flash-local")
+                .replace("qwen3.8-flash-next-unsloth-gguf", "flash-unsloth").replace("minimax-h3-image", "image-h3")
+                .replace("nvidia-nemotron-transcribe", "transcribe").replace("liquid-ai-lfm2.5-24b-a2b", "lfm25")
+                .replace("liquid-ai-lfm3", "lfm3").replace("inkling-2-mini", "inkling").replace("qwen4-35b-a3b", "qwen4-35b")
+                .replace("pplx-embed-v1-0.6b", "embeddings")
+                .replace("mistral-multimodal-embed-1b", "clipstral").replace("ovisocr3", "ocr"):
                 re.findall(r"\d+", inside.split(";")[0])[-1] for name, inside in
-                re.findall(r"the (image|video|Kolibri|Nemotron Super|Nemotron|Flash\s+FP4-Local|Ornith\s+122B) lane \(([^)]*)\)",
-                           overview)}
-        flags = dict(re.findall(r"--no-(image|video|kolibri|nemotron-super|nemotron|flash-local|ornith-122b)\s+leave the .*?\((?:vLLM, )?(\d+) GB\)", sh))
-        self.assertEqual(set(said), {"image", "video", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b"},
-                         overview)
+                re.findall(r"the (image|video|Kolibri|Nemotron Super|Nemotron|Flash\s+FP4-Local|Ornith\s+122B"
+                           r"|Qwen3\.8\s+Flash-Next\s+Unsloth\s+GGUF|MiniMax-H3-Image"
+                           r"|NVIDIA\s+Nemotron\s+Transcribe|Liquid\s+AI\s+LFM2\.5\s+24B-A2B|Liquid\s+AI\s+LFM3|Inkling\s+2\s+Mini"
+                           r"|Qwen4\s+35B-A3B"
+                           r"|pplx-embed\s+v1\s+0\.6B|Mistral\s+Multimodal\s+Embed\s+1B|OvisOCR3) lane\s+\(([^)]*)\)", overview)}
+        flags = dict(re.findall(r"--no-(image-h3|image|video|kolibri|nemotron-super|nemotron|flash-local|ornith-122b|flash-unsloth|transcribe"
+                                r"|lfm25|lfm3|inkling|qwen4-35b|embeddings|clipstral|ocr)\s+leave the .*?\((?:vLLM, |llama\.cpp, |SGLang, |TEI, |PyTorch, )?(\d+) GB\)", sh))
+        self.assertEqual(set(said), {"image", "video", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b",
+                                     "flash-unsloth", "image-h3", "transcribe", "lfm25", "lfm3", "inkling", "qwen4-35b", "embeddings",
+                                     "clipstral", "ocr"}, overview)
         self.assertEqual(said, flags)
 
 
@@ -222,6 +236,23 @@ class AWeightIsOneFigureInItsUnit(unittest.TestCase):
 
 
 
+    def test_the_whole_box_total_counts_every_lane(self):
+        """The Quickstart's whole-box total is the one `./install.sh --help` counts (the lanes it lists after it are each on
+        their own, as measured, v1.59.1), and the list has every lane: the embeddings lane's 3 GB arrived and the total
+        stayed 1216, without it (the blind review of 2026-11-20)."""
+        readme = (REPO / "README.md").read_text()
+        seg = readme[readme.index("Free disk for the whole box"):readme.index("Each lane checks its own room")]
+        total = int(re.search(r"about \*\*(\d+) GB\*\*", seg).group(1))
+        lanes = re.findall(r"the ([\w.][\w. -]*?) lane (\d+)", seg)
+        names = " ".join(name for name, _ in lanes).lower()
+        self.assertIn("embeddings", names,
+                      "the embeddings lane is missing from the whole-box total's lanes")
+        counted = int(re.search(r"about\s+(\d+) GB of disk", (REPO / "install.sh").read_text()).group(1))
+        self.assertEqual(total, counted, f"the README's whole-box total {total} is not the installer's {counted}")
+        sizes = [int(size) for _, size in lanes]
+        self.assertLess(sum(sizes), total, f"the lanes it lists ({sizes}) take more than the total")
+
+
 class TheGsm8kCountIsTheOneRunEvalAsks(unittest.TestCase):
     def test_our_scores_name_the_questions_they_were_asked(self):
         """run_eval's GSM8K asks the test set's 1,319 questions less the five it shows as examples in
@@ -232,6 +263,28 @@ class TheGsm8kCountIsTheOneRunEvalAsks(unittest.TestCase):
         self.assertFalse([k for k in range(1300) if round(100 * k / 1319, 2) == 97.41])
         for name in ("README.md", "BENCHMARKS.md"):
             self.assertNotRegex((REPO / name).read_text(), r"(?i)gsm8k[^|\n]*all 1,319", name)
+
+
+class BenchShsReferenceLineIsNoMeasure(unittest.TestCase):
+    def test_its_figure_is_quoted_with_the_campaign_that_measured_it(self):
+        """bench.sh prints a reference line above its measures: the 27B's greedy median of the v1.14.0 campaign
+        (2026-09-17, SGLang v0.5.19). v1.61.0's notes, the README and BENCHMARKS.md gave that line as the measure of
+        SGLang 1.0.0 on 2026-12-02, "alike" on v0.5.22, where bench.sh's own medians that day were 74.1 and 77.4, and
+        64.4 and 67.7 on v0.5.22 (mes-20261202-1346; found 2026-12-04). A present page that cites that figure names its
+        campaign beside it."""
+        ref = re.search(r"reference box \(official release image, v1\.14\+\): ([\d.]+) greedy median",
+                        (REPO / "bench.sh").read_text())
+        self.assertIsNotNone(ref, "bench.sh's reference line is no longer where this check reads it")
+        value = ref.group(1)
+        seen = 0
+        for page in present_pages():
+            text = page.read_text()
+            for m in re.finditer(rf"(?<![\d.]){re.escape(value)}(?![\d.]|\s*%)", text):   # tok/s, never a percentage
+                seen += 1
+                near = text[max(0, m.start() - 300):m.end() + 300]
+                with self.subTest(page=str(page.relative_to(REPO)), at=m.start()):
+                    self.assertRegex(near, r"2026-09-17|v1\.14|v0\.5\.19", f"a {value} with no word of the campaign that measured it")
+        self.assertGreater(seen, 0, "no page quotes the reference: this check reads nothing")
 
 
 NUMBERS = {w: n for n, w in enumerate(
@@ -356,6 +409,74 @@ class ThePrivilegedPathNamesWhatSudoRuns(unittest.TestCase):
                                     f"README.md: {clause.strip()!r} names {word} without the key it is called with")
             for ln in near:
                 self.assertIsNone(named.search(ln), f"ARCHITECTURE.md: {ln.strip()!r} puts {word} beside sudo")
+
+
+class TheOpencode2DefaultInOpencodeMdIsComplete(unittest.TestCase):
+    """docs/opencode.md's OpenCode 2 section says the new default and the whole way back
+    (decision 1546, 2026-11-20, replacing the opt-in): 2 is the default since v1.56.0, the
+    first update of a pre-v1.56.0 1.x box moves to 2 and the install says so with the way
+    back, --opencode 1 is remembered in the marker so later updates keep 1.x, the plugin is
+    swapped on a crossing, and a run whose download fails keeps serving the OpenCode already
+    installed and writes nothing for the other major (blind review of 2026-11-20, D2/D3)."""
+
+    PINNED = re.search(r'^OPENCODE2_VERSION="\$\{OPENCODE2_VERSION:-([0-9.]+)\}"', (REPO / "install.sh").read_text(), re.M).group(1)
+
+    def section(self):
+        text = (REPO / "docs/opencode.md").read_text()
+        i = text.index("## OpenCode 2, the default since v1.56.0")
+        return text[i:text.index("## Opting out", i)]
+
+    def test_the_section_says_2_is_the_default_and_what_a_plain_run_installs(self):
+        s = self.section()
+        self.assertIn("a plain `./install.sh`", s)
+        self.assertIn(f"installs the pinned {self.PINNED} (", s)
+        self.assertIn("opencode.major", s)
+        readme = (REPO / "README.md").read_text()
+        self.assertEqual(set(re.findall(r"(\d+\.\d+\.\d+) since v1\.\d+\.0", readme)), {self.PINNED}, "the README's OpenCode 2")
+
+    def test_the_first_update_of_a_1_x_box_is_said_with_the_end_message(self):
+        s = self.section()
+        self.assertIn(f"moved to {self.PINNED}; to go back: ./install.sh --opencode 1", s)
+
+    def test_going_back_to_1x_is_remembered_and_swaps_the_plugin(self):
+        s = self.section()
+        self.assertIn("./install.sh --opencode 1", s)
+        self.assertIn('marker `1`', s, "--opencode 1 is memorized so later updates keep 1.x")
+        self.assertIn("auto-continue-v2.js", s)
+        self.assertIn("auto-continue.js", s, "the swap both ways is described")
+
+    def test_a_failed_download_is_said_to_keep_serving_what_is_installed(self):
+        s = self.section()
+        self.assertIn("keeps serving the OpenCode already installed", s)
+        self.assertIn("writes nothing for the other major", s)
+
+
+class ThePagesNameEveryLane(unittest.TestCase):
+    """The lists a page writes by hand stopped at the lanes there were when it was written: docs/pair.md at seven text lanes
+    of eleven, the README's Operations without MiniMax-H3-Image, and docs/agents-and-network.md called opencode 1.19.6 the
+    version this repo pins six days after 2.3.2 became it (found in an audit, 2026-11-30)."""
+
+    def test_the_pair_page_names_the_models_the_proxy_sends_over(self):
+        text = (REPO / "docs" / "pair.md").read_text()
+        item = re.search(r"- A request that names a model of one of this repo's lanes \((.+?)\)", text, re.S).group(1)
+        proxy = (REPO / "keepalive-proxy.py").read_text()
+        names = set(re.findall(r'"([^"]+)"', re.search(r"^LANE_NAMES = frozenset\(\{(.+?)\}\)", proxy, re.M | re.S).group(1)))
+        self.assertEqual(set(re.findall(r"`([^`]+)`", item)), names)
+        self.assertEqual(names, {f["served"] for f in lane_registry.LANES.values() if f["served"]})
+
+    def test_the_readmes_operations_name_every_unit(self):
+        text = (REPO / "README.md").read_text()
+        block = text[text.index("## Operations"):]
+        named = set(re.findall(r"qwen38-[a-z0-9-]+", "\n".join(ln.split("#")[0] for ln in block.splitlines() if ln.startswith("systemctl status"))))
+        want = {f["unit"][:-len(".service")] for f in lane_registry.LANES.values()} | {"qwen38-keepalive", "qwen38-dashboard"}
+        self.assertEqual(named, want)
+
+    def test_the_opencode_the_agents_page_speaks_of_is_the_one_pinned(self):
+        install = (REPO / "install.sh").read_text()
+        one, two = (re.search(rf'^{v}="\$\{{{v}:-([0-9.]+)\}}"', install, re.M).group(1) for v in ("OPENCODE_VERSION", "OPENCODE2_VERSION"))
+        text = (REPO / "docs" / "agents-and-network.md").read_text()
+        line = next(ln for ln in text.splitlines() if ln.startswith("- **opencode** ("))
+        self.assertIn(f"({two}, the version this repo installs; {one} on a box kept on opencode 1)", line)
 
 
 if __name__ == "__main__":

@@ -5,12 +5,12 @@ Wants=network-online.target
 # wrapper someone can bypass: the image checkpoint is 31 GB of weights and peaks at
 # 34.8 GiB during a 1024px request (measured), while the LLM lane holds its pool for the
 # life of the process. Starting this stops the LLM lane; starting an LLM lane stops this.
-Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
+Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 # Conflicts= alone orders nothing: the old lane's stop and the new lane's start ran side
 # by side (5 to 60 s on the reference box, 2026-09-23). With the same units named in
 # After=, systemd finishes the stop before the start, in both directions (measured on
 # its systemd 255: 3.0 s of overlap without, 0.02 s after the stop with, 2026-09-24).
-After=network-online.target qwen38-sglang.service qwen38-flash.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
+After=network-online.target qwen38-sglang.service qwen38-flash.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 
 [Service]
 Type=simple
@@ -68,6 +68,10 @@ IPAddressDeny=__IMAGE_IP_DENY__
 # (measured: 103 MB in one afternoon of testing). Both are read back as None when empty,
 # and the cockpit and the API take their pixels from the response, so nothing needs the
 # copy. Give them a directory instead if you want an archive, and watch it grow.
+# The revision it serves, for what reads this unit (lanes.sh's unit_needs, the switch): the engine takes the
+# repository by its name, offline, so refs/main is what it serves, and neither an update nor a Load could see a pin
+# that had moved (2026-11-30). systemd ignores a key of the X- prefix.
+X-Checkpoint=__IMAGE_MODEL__@__IMAGE_REV__
 ExecStart=__IMAGE_VENV__/bin/sglang serve \
   --model-path __IMAGE_MODEL__ \
   --performance-mode speed \

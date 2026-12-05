@@ -12,11 +12,14 @@ walled() is a copy of the script that ends at a wall: a line that prints WALL an
 before the part that acts on the machine, so a refusal that does not fire shows up as the
 wall and nothing past it can run. The copy reads its units from a directory the test owns,
 never /etc/systemd/system. fence() is a PATH entry that answers for the commands that act on
-the box: each one records its call and fails, except `systemctl is-enabled`, which answers
-from the units the test says are enabled.
+the box: each one records its call and fails, except the two reads of systemctl:
+`is-enabled`, which answers from the units the test says are enabled, and `show`, which
+answers that nothing runs.
 """
 import atexit
 import datetime
+import functools
+import importlib.util
 import json
 import os
 import pathlib
@@ -90,13 +93,24 @@ def walled(script="install.sh", at=None, after=False, units=None):
     # and boxmem.py (since the 64 GB DGX Spark), which says the box's memory class
     (d / "boxmem.py").write_text((REPO / "boxmem.py").read_text())
     # and the side lanes' installers, whose defaults it recommends (since v1.36.0): read only,
-    # so written without the execute bit, and a run that reached one would stop on it
-    for side in ("install-kolibri.sh", "install-image.sh", "install-video.sh"):
+    # so written without the execute bit, and a run that reached one would stop on it. Every one
+    # conformity.py reads (its SIDE), not a list of them here: kept by hand, it missed the Unsloth
+    # GGUF lane's (v1.49.0), and the list before step 1 failed on any box with that lane's unit
+    for side in side_installers():
         (d / side).write_text((REPO / side).read_text())
     # and the head of the CHANGELOG, whose first heading names the release the list before
     # step 1 compares the box with (since v1.36.0)
     (d / "CHANGELOG.md").write_text("".join((REPO / "CHANGELOG.md").read_text().splitlines(keepends=True)[:3]))
     return str(copy)
+
+
+@functools.lru_cache(maxsize=1)
+def side_installers():
+    """The installers conformity.py reads its side lanes' values from (its SIDE), sorted (read once)."""
+    spec = importlib.util.spec_from_file_location("conformity_for_the_wall", REPO / "conformity.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return tuple(sorted({script for script, _ in mod.SIDE.values()}))
 
 
 def units_dir(units=None):
@@ -110,7 +124,8 @@ def units_dir(units=None):
 def fence(enabled=()):
     """(PATH entry, record file). Put the entry first on PATH: each command in FENCED
     appends its argv to the record and exits 97; `systemctl is-enabled [--quiet] UNIT`
-    answers 0 for the units in `enabled`, 1 for the others, and records nothing."""
+    answers 0 for the units in `enabled`, 1 for the others, `systemctl show` answers nothing
+    (no unit runs), and neither is recorded."""
     d = _tmp("fence-")
     record = d / "calls"
     record.touch()
@@ -118,7 +133,7 @@ def fence(enabled=()):
         body = f'#!/bin/sh\necho "{name} $*" >> "{record}"\nexit 97\n'
         if name == "systemctl":
             cases = "".join(f'    *" {u}") exit 0 ;;\n' for u in enabled)
-            body = ('#!/bin/sh\ncase "$1" in\n  is-enabled)\n    case " $*" in\n' + cases +
+            body = ('#!/bin/sh\ncase "$1" in\n  show) exit 0 ;;\n  is-enabled)\n    case " $*" in\n' + cases +
                     '    esac\n    exit 1 ;;\nesac\n' + body.split("\n", 1)[1])
         (d / name).write_text(body)
         (d / name).chmod((d / name).stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -144,6 +159,7 @@ def fenced_env(home=None, enabled=(), first=None, **extra):
     env = {"PATH": path, "HOME": str(home or _tmp("home-"))}
     env.update({k: str(v) for k, v in extra.items()})
     env.setdefault("QWEN38_MEMINFO", str(meminfo_128()))
+    env.setdefault("QWEN38_FSTAB", os.devnull)      # nor on its disks: GitHub's arm64 runner names a /mnt it has not mounted
     return env, record
 
 

@@ -11,6 +11,7 @@ The same holds for the 401 the proxy answers since v6.34 when a request does not
 key the engine admits: it is sent before the body is read, so it must arrive whole too, and
 a client that asks first must be refused before it sends."""
 import http.client
+import json
 import os
 import pathlib
 import shutil
@@ -85,7 +86,7 @@ class TheRefusalArrives(unittest.TestCase):
                 c.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
                 r = c.getresponse()
                 self.assertEqual(r.status, 401)
-                self.assertEqual(r.read(), b'{"error":"Unauthorized"}')
+                self.assertIn("carries none", json.loads(r.read())["error"]["message"])
             finally:
                 c.close()
 

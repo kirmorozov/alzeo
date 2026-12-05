@@ -18,6 +18,19 @@ trap 'printf "\n\033[1;31mInstall failed at line %s (command: %s).\033[0m\nRe-ru
 # exited through the ERR trap, losing the message that names the problem
 # (tests/test_install_preflight.py pins that failure mode on the port checks).
 die()  { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+# $2 replaced by $1 whole, or not at all: install(1) empties the file first, and a disk that filled left the proxy cut
+# short, the box's API gone at its next start (2026-11-30).
+put_whole(){
+  install -m 755 "$1" "$2.new" && mv -f "$2.new" "$2" && return 0
+  rm -f "$2.new"; die "could not write $2 (is that disk full?): the one in place is kept"
+}
+# An image named by its digest is its content: one already here asks nothing of the network, nor of Docker Hub's rate
+# limit, which an update offline, or of several boxes behind one address, died on (2026-11-30).
+have_image(){
+  case "$1" in *@sha256:*) docker image inspect "$1" >/dev/null 2>&1 && echo "already here" ;; *) return 1 ;; esac
+}
+SUDO_KEEPER=""
+forget_sudo_keeper(){ [ -z "$SUDO_KEEPER" ] || kill "$SUDO_KEEPER" 2>/dev/null || true; return 0; }
 
 # One spelling of the home, without a trailing slash: a home given as "/home/nvidia/" in /etc/passwd
 # (on a second ASUS Ascent GX10) put a "//" in every path built on it, while systemd hands the cockpit the
@@ -90,8 +103,25 @@ if [ -n "${FLASH_LOCAL_CONTEXT+set}" ]; then
   printf 'NOTE: FLASH_LOCAL_CONTEXT is not read by ./install.sh: run FLASH_LOCAL_CONTEXT=%s ./install-flash-local.sh --units-only,\n      then Load the lane (docs/flash-local-lane.md). This run keeps the window chosen before.\n' "$FLASH_LOCAL_CONTEXT"
   unset FLASH_LOCAL_CONTEXT
 fi
+# FLASH_LOCAL_EFFORT, that lane's default reasoning effort (v1.46.4), is its own installer's to set too: this run writes
+# the opencode config before it runs that installer, so a level chosen here would have reached the lane's template and
+# not the clients' list of its levels before the run after. Not read, the lane keeps the level chosen before.
+if [ -n "${FLASH_LOCAL_EFFORT+set}" ]; then
+  printf 'NOTE: FLASH_LOCAL_EFFORT is not read by ./install.sh: run FLASH_LOCAL_EFFORT=%s ./install-flash-local.sh --units-only,\n      then Load the lane (docs/flash-local-lane.md). This run keeps the level chosen before.\n' "$FLASH_LOCAL_EFFORT"
+  unset FLASH_LOCAL_EFFORT
+fi
+# FLASH_UNSLOTH_CONTEXT, the Qwen3.8 Flash-Next Unsloth GGUF lane's window (262,144 tokens for each of 2 requests, or
+# 1,048,576 for one; decisions 1316 and 1318, 2026-11-12), is its own installer's to set, for FLASH_LOCAL_CONTEXT's
+# reason: this run sizes the clients from the lane's unit before it renders that unit again. Not read, the unit rendered
+# again serves the window chosen before (its installer keeps the choice), and a Load sets the clients for it
+# (switch-model.sh).
+if [ -n "${FLASH_UNSLOTH_CONTEXT+set}" ]; then
+  printf 'NOTE: FLASH_UNSLOTH_CONTEXT is not read by ./install.sh: run FLASH_UNSLOTH_CONTEXT=%s ./install-flash-unsloth.sh --units-only,\n      then Load the lane (docs/flash-unsloth-lane.md). This run keeps the window chosen before.\n' "$FLASH_UNSLOTH_CONTEXT"
+  unset FLASH_UNSLOTH_CONTEXT
+fi
 # the side lanes' checkpoints, which their installers read from the environment (2026-10-17)
-_ENV_KOLIBRI_VARIANT="${KOLIBRI_VARIANT:-}"; _ENV_IMAGE_MODEL="${IMAGE_MODEL:-}"; _ENV_VIDEO_VARIANT="${VIDEO_VARIANT:-}"; _ENV_FLASH_LOCAL_VARIANT="${FLASH_LOCAL_VARIANT:-}"
+_ENV_KOLIBRI_VARIANT="${KOLIBRI_VARIANT:-}"; _ENV_IMAGE_MODEL="${IMAGE_MODEL:-}"; _ENV_VIDEO_VARIANT="${VIDEO_VARIANT:-}"
+_ENV_FLASH_UNSLOTH_TARGET="${FLASH_UNSLOTH_TARGET:-}"; _ENV_FLASH_LOCAL_VARIANT="${FLASH_LOCAL_VARIANT:-}"
 # A run installs the text lane that does not serve as well, beside the one it serves: it
 # starts this script again for that lane, with QWEN38_SECONDARY naming it (27b or flash).
 # That run converges on that lane's own installed choices, installs its unit without
@@ -168,7 +198,16 @@ fi
 # deterministic on each and differ between them (0.20 nats a token on average over 30 texts),
 # with no bias: mean NLL 1.786 against 1.802. torch 2.14.1, FlashInfer 0.7.1; cuBLAS 13.1 and
 # CUDA 13.0 unchanged. IMAGE= with the v0.5.21 digest rolls back: the unit's flags are the same.
-IMAGE="${IMAGE:-lmsysorg/sglang@sha256:e3a4f06001a29542fc4a8638536d9ffc5eb9c9942b08603c09b19a56eae4a1ae}"  # = lmsysorg/sglang:v0.5.22, 2026-10-16
+# v1.61.0 moves the lane from v0.5.22 to v1.0.0 (2026-12-01, the index of the same day), which /server_info
+# says 1.0.0 and whose torch stays 2.14.1+cu130. The unit carries two new flags, --enable-linear-replayssm-spec
+# and --hybrid-cache-checkpoints-level 3 (the ReplaySSM ring for the DFlash draft, and checkpoints kept at every
+# prefix): measured on the box against v0.5.22, both started from this unit's own command line
+# (mes-20261202-1346): pool 905,273 to 1,102,114 tokens; 91.6 to 120.2 tok/s at 4 streams and 126.2 to 155.6 at
+# 8; 24 agents x 4 turns 81.0 to 96.4 tok/s with the first token's p50 65.2 to 45.4 s; GSM8K 250 0.988 to 0.992.
+# IMAGE= with the v0.5.22 digest does NOT roll back alone: v0.5.22 does not know --hybrid-cache-checkpoints-level
+# (read in both images, 2026-12-02) and refuses to start with it: a rollback to it also takes the two flags out of
+# the units' templates and run.sh, by hand, as no run removes them (said plainly after the review of v1.61.0).
+IMAGE="${IMAGE:-lmsysorg/sglang@sha256:02dea624d027bf1ecd8bbab4638b7c8481f8bb90a882c5b187e609c6b7110c97}"  # = lmsysorg/sglang:v1.0.0, 2026-12-01
 # Target model choice: "stock" (validated censored base, default) or "uncensored"
 # (huihui-ai abliteration re-quantized with the identical RadixArk modelopt
 # NVFP4 recipe: same architecture, chat template, MTP + vision, ~22 GB).
@@ -192,6 +231,28 @@ UNCFP8_REPO="edp1096/Huihui-Qwen3.8-27B-abliterated-FP8"
 UNCFP8_REV="603028a116e50e57baeda318eff6181be4ce5876"
 UNC_REPO="edp1096/Huihui-RadixArk-Qwen3.8-27B-abliterated-NVFP4"
 UNC_REV="21565d389fe573a32c1c425e0c7ade204ddb2263"
+# Arete 27B, Nous Research's fine-tune of Qwen3.8-27B (Apache-2.0), in atakans's NVFP4
+# (ModelOpt 0.48.0, NVIDIA's recipe for the 27B: the same architecture, chat template and
+# serving flags, no MTP layer, 21.1 GB). Measured on the reference box on 2026-11-14 under this
+# lane's unit, against Nous's BF16 and veladan's NVFP4: KLD 0.030 to the BF16, GSM8K 0.992,
+# MMLU 0.880, HumanEval 0.963, 69 to 72 tok/s alone, the needle exact at 120,000 and 300,000.
+# It declares no KV cache: its switch writes the lane's fp8 declaration into its config
+# (patch-kv.py says why that and not --kv-cache-dtype), and it serves as stock does.
+ARETE_REPO="atakans/Arete-27B-NVFP4"
+ARETE_REV="50235efb8aaa20e7d9338ad9d64f9451da784f91"
+# DaisyRose 27B, RadixArk's reinforcement-learning-only fine-tune of Qwen3.8-27B
+# (Apache-2.0, no SFT and no distillation), in RadixArk's own NVFP4 of the 27B
+# (MIXED_PRECISION, 401 layers: 208 FP8 and 193 NVFP4, identical layer to layer to
+# RadixArk/Qwen3.8-27B-NVFP4; same architecture, its tokenizer files and chat template
+# byte for byte, 21.95 GB; its config loads with the lane image's transformers 5.19.0, and
+# its tokenizer_config only marks nine more tokens special, none of the think or tool
+# tags, so the same ids encode and decode the same). Nothing
+# measured on the reference box yet; RadixArk publishes Terminal-Bench 2.1 at 75.5
+# against 73.0 for Qwen3.8-27B (xhigh reasoning). It declares no KV cache either: like
+# arete, its switch and this installer write the lane's fp8 declaration into its config
+# (patch-kv.py says why that and not --kv-cache-dtype), and it serves as stock does.
+DAISYROSE_REPO="RadixArk/DaisyRose-27B-NVFP4"
+DAISYROSE_REV="c4d85c5dfad123426555c22f4e24bb15381f0bdb"
 # Third target: Qwen3.8-Flash-Next (176B hybrid MoE, 6B active) in NVFP4 on
 # SGLang (same engine as the 27B pair), single box. The official image cannot
 # fit it on a GB10 as shipped; the locally built two-file overlay mmaps the 51B
@@ -256,10 +317,12 @@ case "$MODEL_CHOICE" in
   uncensored) MODEL_REPO="$UNC_REPO";   MODEL_REV="${MODEL_REV:-$UNC_REV}" ;;
   fp8)        MODEL_REPO="$FP8_REPO";   MODEL_REV="${MODEL_REV:-$FP8_REV}" ;;
   uncensored-fp8) MODEL_REPO="$UNCFP8_REPO"; MODEL_REV="${MODEL_REV:-$UNCFP8_REV}" ;;
+  arete)      MODEL_REPO="$ARETE_REPO"; MODEL_REV="${MODEL_REV:-$ARETE_REV}" ;;
+  daisyrose)  MODEL_REPO="$DAISYROSE_REPO"; MODEL_REV="${MODEL_REV:-$DAISYROSE_REV}" ;;
   flash)      MODEL_REPO="$FLASH_REPO"; MODEL_REV="${MODEL_REV:-$FLASH_REV}" ;;
   flash-nvda) MODEL_REPO="$FLASH_NVDA_REPO"; MODEL_REV="${MODEL_REV:-$FLASH_NVDA_REV}" ;;
   flash-uncensored) MODEL_REPO="$FLASH_UNC_REPO"; MODEL_REV="${MODEL_REV:-$FLASH_UNC_REV}" ;;
-  *) printf 'ERROR: MODEL_CHOICE must be "stock", "uncensored", "fp8", "uncensored-fp8", "flash", "flash-nvda" or "flash-uncensored" (got: %s)\n' "$MODEL_CHOICE" >&2; exit 1 ;;
+  *) printf 'ERROR: MODEL_CHOICE must be "stock", "uncensored", "fp8", "uncensored-fp8", "arete", "daisyrose", "flash", "flash-nvda" or "flash-uncensored" (got: %s)\n' "$MODEL_CHOICE" >&2; exit 1 ;;
 esac
 # Which flags the flash lane's checkpoint wants. The RadixArk export is plain
 # NVFP4 and says so; NVIDIA's is a mixed-precision export that resolves its own
@@ -469,15 +532,37 @@ FLASH_SERVE_IMAGE="${FLASH_SERVE_IMAGE:-$FLASH_IMAGE}"
 # config` prints, where 1.18.32 printed this box's key in clear, 1.19.4 against 1.18.35
 # (2026-10-22), which runs on Bun 1.4.4 and its fixes for Brotli, TLS and HTTP, and 1.19.5
 # against 1.19.4 (2026-10-30), which lets a terminal's ticket stand for the password only on the
-# route the server dispatches the request to, no longer on a pattern of its path.
+# route the server dispatches the request to, no longer on a pattern of its path, and 1.19.6 against
+# 1.19.5 (2026-11-18), which compacts and retries on a provider's "request body too large" too and
+# bounds the images a session sends inline.
 # Left alone, two boxes installed a week apart run two versions (up to 1.18, opencode also
 # installed its own patch releases). The sha256 is GitHub's own digest of the release asset
 # opencode-linux-arm64.tar.gz. OPENCODE_PIN=0 keeps whatever opencode you have.
 _ENV_OPENCODE_VERSION="${OPENCODE_VERSION:-}"
 _ENV_OPENCODE_SHA256="${OPENCODE_SHA256:-}"
-OPENCODE_VERSION="${OPENCODE_VERSION:-1.19.5}"
-OPENCODE_SHA256="${OPENCODE_SHA256:-fae5be262d693b7c5e562856cc473e59e741772936db0c0600ac0d5ed5bd088b}"
+OPENCODE_VERSION="${OPENCODE_VERSION:-1.19.6}"
+OPENCODE_SHA256="${OPENCODE_SHA256:-5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac}"
 OPENCODE_PIN="${OPENCODE_PIN:-1}"
+# OpenCode 2, the default since v1.56.0 (decision 1546 of 2026-11-20, which replaced the
+# opt-in plan of 2026-10-22 once 2.3.2 was proven on the reference box): a plain
+# ./install.sh installs it, and so does the first update of a box installed before
+# v1.56.0, whose marker does not exist yet; ./install.sh --opencode 1 pins the box back
+# to 1.x and is remembered. From v2.2.0 GitHub publishes release assets
+# again (checked on the API the 2026-11-14), so the same recipe pins it: the arm64 asset
+# opencode-linux-arm64.tar.gz by its GitHub digest. Four things were read out of the 2.3.0
+# binary and a sandbox on the reference box (2026-11-14): serve refuses --log-level in capitals and dies at boot
+# (lowercase passes); OPENCODE_PERMISSION and OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX are
+# gone (the answer is the ordered "permissions" array and OPENCODE_CONFIG_CONTENT, merged
+# last), the health probe must be GET /api/info (every unknown path, /global/health
+# included, answers the HTML page in 200 - issue #55704); and /api/config, /api/provider
+# and /api/model answer with {file:...} resolved, the key in clear, which the Agent
+# relay scrubs before the browser sees it. The pin is 2.4.3 (GitHub's digest of its arm64
+# asset, read on the API and from the file itself the 2026-12-01), every fact above measured
+# again on it beside 2.3.2, in the same sandbox (docs/opencode.md).
+_ENV_OPENCODE2_VERSION="${OPENCODE2_VERSION:-}"
+_ENV_OPENCODE2_SHA256="${OPENCODE2_SHA256:-}"
+OPENCODE2_VERSION="${OPENCODE2_VERSION:-2.4.3}"
+OPENCODE2_SHA256="${OPENCODE2_SHA256:-6c7390a391917b0c241a1530b2efb40ac7255d9a2c49dd363f5c7dc8178adaeb}"
 PORT="${PORT:-30000}"
 HF_CACHE="${HF_CACHE:-$HOME/.cache/huggingface}"
 CONFIG_DIR="$HOME/.config/qwen38"
@@ -497,6 +582,7 @@ NO_START=0
 NO_SERVICE=0
 NO_OPENCODE=0
 WITH_OPENCODE=0
+OPENCODE_MAJOR_WANT=""
 NO_COCKPIT=0
 WITH_COCKPIT=0
 WITH_IMAGE=0
@@ -517,6 +603,28 @@ WITH_FLASH_LOCAL=0
 NO_FLASH_LOCAL=0
 WITH_ORNITH_122B=0
 NO_ORNITH_122B=0
+WITH_FLASH_UNSLOTH=0
+NO_FLASH_UNSLOTH=0
+WITH_IMAGE_H3=0
+NO_IMAGE_H3=0
+WITH_TRANSCRIBE=0
+NO_TRANSCRIBE=0
+WITH_SPEECH=0
+NO_SPEECH=0
+WITH_LFM25=0
+NO_LFM25=0
+WITH_LFM3=0
+NO_LFM3=0
+WITH_INKLING=0
+NO_INKLING=0
+WITH_QWEN4_35B=0
+NO_QWEN4_35B=0
+WITH_EMBEDDINGS=0
+NO_EMBEDDINGS=0
+WITH_CLIPSTRAL=0
+NO_CLIPSTRAL=0
+WITH_OCR=0
+NO_OCR=0
 ALL_WEIGHTS=0
 PLAN_ONLY=0
 # --recommended (v1.36.0): every setting the list before step 1 compares, but the site's (the
@@ -525,7 +633,13 @@ PLAN_ONLY=0
 # box gets (Hasan, 2026-10-17). The run for the other text lane and the side lanes' installers
 # read it as QWEN38_RECOMMENDED.
 RECOMMENDED="${QWEN38_RECOMMENDED:-0}"
-for arg in "$@"; do
+# The parser below consumes the arguments (while + shift, so that --opencode takes its
+# value; a for loop let the value fall to the catch-all), and puts them back after: the
+# relaunches of this script (docker_session, docker_grant) hand the original command
+# line over, flags included.
+ORIG_ARGS=("$@")
+while [ $# -gt 0 ]; do
+  arg="$1"; shift
   case "$arg" in
     --plan) PLAN_ONLY=1 ;;
     --recommended) RECOMMENDED=1 ;;
@@ -533,6 +647,8 @@ for arg in "$@"; do
     --no-service) NO_SERVICE=1 ;;
     --no-opencode) NO_OPENCODE=1 ;;
     --with-opencode) WITH_OPENCODE=1 ;;
+    --opencode) if [ $# -gt 0 ]; then OPENCODE_MAJOR_WANT="$1"; shift
+                 else printf -- '--opencode takes 1 or 2 (which OpenCode to serve)\n' >&2; exit 1; fi ;;
     --no-cockpit) NO_COCKPIT=1 ;;
     --with-cockpit) WITH_COCKPIT=1 ;;
     --with-image) WITH_IMAGE=1 ;;
@@ -553,6 +669,28 @@ for arg in "$@"; do
     --no-flash-local) NO_FLASH_LOCAL=1 ;;
     --with-ornith-122b) WITH_ORNITH_122B=1 ;;
     --no-ornith-122b) NO_ORNITH_122B=1 ;;
+    --with-flash-unsloth) WITH_FLASH_UNSLOTH=1 ;;
+    --no-flash-unsloth) NO_FLASH_UNSLOTH=1 ;;
+    --with-image-h3) WITH_IMAGE_H3=1 ;;
+    --no-image-h3) NO_IMAGE_H3=1 ;;
+    --with-transcribe) WITH_TRANSCRIBE=1 ;;
+    --no-transcribe) NO_TRANSCRIBE=1 ;;
+    --with-speech) WITH_SPEECH=1 ;;
+    --no-speech) NO_SPEECH=1 ;;
+    --with-lfm25) WITH_LFM25=1 ;;
+    --no-lfm25) NO_LFM25=1 ;;
+    --with-lfm3) WITH_LFM3=1 ;;
+    --no-lfm3) NO_LFM3=1 ;;
+    --with-inkling) WITH_INKLING=1 ;;
+    --no-inkling) NO_INKLING=1 ;;
+    --with-qwen4-35b) WITH_QWEN4_35B=1 ;;
+    --no-qwen4-35b) NO_QWEN4_35B=1 ;;
+    --with-embeddings) WITH_EMBEDDINGS=1 ;;
+    --no-embeddings) NO_EMBEDDINGS=1 ;;
+    --with-clipstral) WITH_CLIPSTRAL=1 ;;
+    --no-clipstral) NO_CLIPSTRAL=1 ;;
+    --with-ocr) WITH_OCR=1 ;;
+    --no-ocr) NO_OCR=1 ;;
     --all-weights) ALL_WEIGHTS=1 ;;
     --with-claude-warmup)
       echo "NOTE: --with-claude-warmup was removed in v1.3 (the repo's client story moved to opencode)."
@@ -567,6 +705,17 @@ Usage: ./install.sh [--no-start] [--no-service] [--no-opencode | --with-opencode
                    [--no-nemotron-super | --with-nemotron-super]
                    [--no-flash-local | --with-flash-local]
                    [--no-ornith-122b | --with-ornith-122b]
+                   [--no-flash-unsloth | --with-flash-unsloth]
+                   [--no-image-h3 | --with-image-h3]
+                   [--no-transcribe | --with-transcribe]
+                   [--no-lfm25 | --with-lfm25]
+                   [--no-lfm3 | --with-lfm3]
+                   [--no-inkling | --with-inkling]
+                   [--no-qwen4-35b | --with-qwen4-35b]
+                   [--no-embeddings | --with-embeddings]
+                   [--no-clipstral | --with-clipstral]
+                   [--no-ocr | --with-ocr]
+                   [--no-speech | --with-speech]
                    [--all-weights] [--plan] [--recommended]
 
 Run it as yourself. Never with sudo in front: it calls sudo itself for the
@@ -580,17 +729,31 @@ demand: a run puts in its units, and the first Load of each from the cockpit
 prepares it as the user, with no sudo, and fetches its weights. That is the
 other text lane (the flash beside the 27B, its image, checkpoint and PLE table,
 223 GB; or the 27B beside a serving flash, its image, draft and checkpoint,
-58), the image lane (46), the video lane (174), the Kolibri lane (Aleph
+63), the image lane (46), the video lane (174), the Kolibri lane (Aleph
 Alpha's Kolibri-1, on vLLM, 102), the Nemotron lane (NVIDIA's Nemotron 3.5
 Bolt, on vLLM, 51), the Nemotron Super lane (NVIDIA's Nemotron 3.5 Super VL
 on vLLM, in the Nemotron lane's image: 77 beside it, else 102), the Flash
-FP4-Local lane (NVIDIA's FP4 build of the flash model, on vLLM, 121; 32 more
+FP4-Local lane (NVIDIA's FP4 build of the flash model, on vLLM, 121; 33 more
 when the HF cache is on another disk than the home directory's, for the copy
-of its n-gram table) and the Ornith 122B lane (Ornith AI's Ornith 1.5 122B,
-on vLLM, in the Qwen3.8 Flash-Next FP4-Local lane's image: 78 beside it, else 96). The lane that
-serves proves it serves before the run ends; on a new box the 27B takes 58 GB
-of disk, about 39 GB of
-downloads (about 6 to 7 minutes at 100 MB/s). A lane installed whole (--all-weights, --with-<lane>)
+of its n-gram table), the Ornith 122B lane (Ornith AI's Ornith 1.5 122B,
+on vLLM, in the Qwen3.8 Flash-Next FP4-Local lane's image: 78 beside it, else 96),
+the Qwen3.8 Flash-Next Unsloth GGUF lane (Unsloth's GGUF of the flash
+model, on llama.cpp, 90), the MiniMax-H3-Image lane (MiniMax's image
+model, up to 16.9 megapixels, its text encoder the video lane's: 84 beside
+it, else 151), the NVIDIA Nemotron Transcribe lane (NVIDIA's speech
+recognizer, on llama.cpp, in the Unsloth GGUF lane's image: 37 beside it,
+else 45), the Liquid AI LFM2.5 24B-A2B lane (Liquid AI's mixture of
+experts and its draft, on SGLang, in the 27B lane's image: 26 beside it,
+else 80), the Liquid AI LFM3 lane (Liquid AI's LFM3 1.7B, on vLLM's
+own nightly image: 41), the Inkling 2 Mini lane (Thinking Machines' looped
+mixture of experts, on SGLang's own image for it: 75) and the Qwen4 35B-A3B lane (Qwen's
+mixture of experts, on SGLang's own image for Qwen4: 101), the pplx-embed v1 0.6B lane (Perplexity's
+embeddings model, on the CPU beside every lane, in the 27B lane's image: 3 beside it, else 57) and the Mistral Multimodal
+Embed 1B lane (Mistral's embeddings of texts and images, on the CPU beside every lane, in the 27B lane's image: 3 beside
+it, else 57), the OvisOCR3 lane (ATH-MaaS's OvisOCR3, on SGLang, in the 27B
+lane's image: 2 beside it, else 56). The lane that serves proves it serves before the run ends; on a new box the 27B takes 63 GB
+of disk, about 41 GB of
+downloads (about 7 minutes at 100 MB/s). A lane installed whole (--all-weights, --with-<lane>)
 that does not fit on the disk is left out and named at the end, with the
 command that adds it later. When it finishes it prints the
 cockpit URL, and from there you start, stop, switch, watch and benchmark
@@ -607,6 +770,13 @@ without a terminal.
                         default model alone). Remembered by later runs, each of
                         which says so.
   --with-opencode       re-enable it after a --no-opencode
+  --opencode 2|1        which OpenCode this box serves: 2 is the default (the pinned
+                        OPENCODE2_VERSION), 1 goes back to the pinned 1.x
+                        (OPENCODE_VERSION): the oc launcher, the Agent view and its
+                        guards follow the choice. Remembered by later runs in
+                        ~/.config/qwen38/opencode.major, so an update does not move a
+                        box that chose 1; --opencode 1 also takes our v2 deny array out
+                        of your global config.
   --no-cockpit          skip the web cockpit and its Agent view (no dashboard
                         unit, no sudoers allowlist). Remembered by later runs,
                         each of which says so.
@@ -624,7 +794,7 @@ without a terminal.
                         the one serving (223 GB), the same way
   --with-flash          install it whole now beside the lane that serves
   --no-27b              leave the 27B lane out of this run when it is not the
-                        one serving (58 GB), the same way
+                        one serving (63 GB), the same way
   --with-27b            install it whole now beside the lane that serves
   --no-kolibri          leave the Kolibri-1 lane out of this run (vLLM, 102 GB),
                         the same way (./install-kolibri.sh --uninstall removes it)
@@ -641,11 +811,51 @@ without a terminal.
   --no-ornith-122b      leave the Ornith 1.5 122B lane (vLLM, 96 GB) out of this
                         run, the same way (./install-ornith-122b.sh --uninstall)
   --with-ornith-122b    install it whole now and prove it
+  --no-flash-unsloth    leave the Qwen3.8 Flash-Next Unsloth GGUF lane (llama.cpp, 90 GB)
+                        out of this run, the same way (./install-flash-unsloth.sh --uninstall)
+  --with-flash-unsloth  install it whole now and prove it
+  --no-image-h3         leave the MiniMax-H3-Image lane out of this run (151 GB), the
+                        same way (./install-image-h3.sh --uninstall). Its licence is
+                        not granted in the EU, the UK, South Korea or the US
+  --with-image-h3       install it whole now and prove it
+  --no-transcribe       leave the NVIDIA Nemotron Transcribe lane (llama.cpp, 45 GB) out
+                        of this run, the same way (./install-transcribe.sh --uninstall)
+  --with-transcribe     install it whole now and prove it
+  --no-lfm25            leave the Liquid AI LFM2.5 24B-A2B lane (SGLang, 80 GB) out of
+                        this run, the same way (./install-lfm25.sh --uninstall)
+  --with-lfm25          install it whole now and prove it
+  --no-lfm3             leave the Liquid AI LFM3 lane (vLLM, 41 GB) out of this run,
+                        the same way (./install-lfm3.sh --uninstall)
+  --with-lfm3           install it whole now and prove it
+  --no-inkling          leave the Inkling 2 Mini lane (SGLang, 75 GB) out of this run,
+                        the same way (./install-inkling.sh --uninstall)
+  --with-inkling        install it whole now and prove it
+  --no-qwen4-35b        leave the Qwen4 35B-A3B lane (SGLang, 101 GB) out of this run,
+                        the same way (./install-qwen4-35b.sh --uninstall)
+  --with-qwen4-35b      install it whole now and prove it
+  --no-embeddings       leave the pplx-embed v1 0.6B lane (PyTorch, 57 GB) out of
+                        this run, the same way (./install-embeddings.sh --uninstall)
+  --with-embeddings     install it whole now and prove it
+  --no-clipstral        leave the Mistral Multimodal Embed 1B lane (PyTorch, 57 GB)
+                        out of this run, the same way (./install-clipstral.sh --uninstall)
+  --with-clipstral      install it whole now and prove it
+  --no-ocr              leave the OvisOCR3 lane (SGLang, 56 GB) out of this run,
+                        the same way (./install-ocr.sh --uninstall)
+  --with-ocr            install it whole now and prove it
+  --no-speech           leave the speech lane out of this run (speech recognition
+                        and synthesis on the CPU, beside any lane, 2 GB; a box
+                        that has it keeps it: ./install-speech.sh --uninstall)
+  --with-speech         install it or bring it up to date, and prove it again
   --all-weights         install every lane whole now (the flash beside the 27B,
                         the image, video, Kolibri, both Nemotron, the Flash
-                        FP4-Local and the Ornith lanes), runtime and weights, about
-                        930 GB of disk (962 with the cache on another disk), and prove
-                        each new one
+                        FP4-Local, the Ornith, the Unsloth GGUF, the
+                        MiniMax-H3-Image, the NVIDIA Nemotron Transcribe, the
+                        Liquid AI LFM2.5 24B-A2B, the Liquid AI LFM3, the
+                        Inkling 2 Mini, the Qwen4 35B-A3B, the pplx-embed v1
+                        0.6B, the Mistral Multimodal Embed 1B and the OvisOCR3
+                        lanes), runtime and weights, about
+                        1424 GB of disk (1457 with the cache on another
+                        disk), and prove each new one
                         (without it, each is prepared at its first Load from
                         the cockpit; --with-<lane> does the same for that one
                         lane)
@@ -664,16 +874,21 @@ without a terminal.
                         --recommended lists what it moves)
 
 Re-running over an existing install keeps the operator's choices: the target
-model (any of the seven), the context mode (native/1m), the flash serving tier,
+model (any of the nine), the context mode (native/1m), the flash serving tier,
 the port, the HF cache location and the opencode on/off choice are read from
 the installed unit or launcher (or the marker file) unless the env var or flag
 is passed explicitly, or --recommended. A value only an older release's default put there, which
 nothing records as chosen, moves to today's default (since v1.36.0); the list
 printed before step 1 says which, and --plan prints it alone.
+A box with no lane at boot keeps none, and a lane that serves without being the
+boot lane goes on serving (since v1.59.1): such a run starts and stops no lane,
+gives the boot to none, and says how to load one. A boot lane stopped by hand
+stays stopped (since v1.60.0). MODEL_CHOICE= and --recommended name the lane to
+serve; --with-<lane> installs its lane whole now.
 
 Env overrides (defaults are pinned to the versions validated on the reference
-box, the 27B image on 2026-10-23):
-  IMAGE=lmsysorg/sglang:v0.5.22      the moving tag of the pinned digest, instead
+box, the 27B image on 2026-12-02):
+  IMAGE=lmsysorg/sglang:v1.0.0      the moving tag of the pinned digest, instead
                                      of the digest itself (this run only: IMAGE
                                      is not remembered, pass it on every run)
   MODEL_REV=main                     use the latest target revision
@@ -688,6 +903,10 @@ box, the 27B image on 2026-10-23):
                                      decode; its 1M pool measured 881,895 tokens
                                      against 887,797 for NVFP4, 2026-09-18)
   MODEL_CHOICE=uncensored-fp8        the huihui abliteration in that same FP8 format
+  MODEL_CHOICE=arete                 serve Arete 27B, Nous Research's fine-tune of
+                                     the 27B, in atakans's NVFP4 (21.1 GB)
+  MODEL_CHOICE=daisyrose             serve DaisyRose 27B, RadixArk's RL-only fine-tune
+                                     of the 27B, in RadixArk's NVFP4 (21.95 GB)
   MODEL_CHOICE=flash                 serve Qwen3.8-Flash-Next (176B hybrid MoE,
                                      NVFP4, SGLang engine, ~136 GB download; the
                                      47.7 GiB N-gram table is served from a file
@@ -733,9 +952,14 @@ HLP
     *) printf 'Unknown flag: %s (see --help)\n' "$arg" >&2; exit 1 ;;
   esac
 done
+set -- "${ORIG_ARGS[@]}"
 [ "$PLAN_ONLY" -eq 0 ] || [ "$NO_SERVICE" -eq 0 ] \
   || die "--plan lists what a run does to the box's services; --no-service writes none."
 case "$RECOMMENDED" in 0|1) ;; *) die "QWEN38_RECOMMENDED takes 0 or 1 (got: $RECOMMENDED)" ;; esac
+case "$_ENV_FLASH_UNSLOTH_TARGET" in
+  ""|flash-unsloth|flash-unsloth-iq3) ;;
+  *) die "FLASH_UNSLOTH_TARGET takes flash-unsloth (UD-Q4_K_XL) or flash-unsloth-iq3 (UD-IQ3_XXS), got: $_ENV_FLASH_UNSLOTH_TARGET" ;;
+esac
 # A terminal opened before its account joined the docker group has none of the group's rights: the
 # run goes on with them from here, where it has printed and exported nothing yet (lanes.sh). An
 # account outside the group is added at step 1, after every refusal that comes before it.
@@ -751,7 +975,7 @@ export QWEN38_RECOMMENDED="$RECOMMENDED"   # the side lanes' installers this run
 
 # ── Converge on the operator's installed choices ──
 # Re-running the installer (or the get.sh one-liner) must never silently reset
-# a choice that is already serving: the target model (any of the seven targets),
+# a choice that is already serving: the target model (any of the nine targets),
 # the port, and the HF cache location are read from the installed units and
 # kept, unless the corresponding env var was passed explicitly on this
 # invocation. Everything else (image digest, checkpoint revisions, launch
@@ -783,6 +1007,15 @@ NEMOTRON_UNIT_PATH="/etc/systemd/system/qwen38-nemotron.service"
 NEMOTRON_SUPER_UNIT_PATH="/etc/systemd/system/qwen38-nemotron-super.service"
 FLASH_LOCAL_UNIT_PATH="/etc/systemd/system/qwen38-flash-local.service"
 ORNITH_122B_UNIT_PATH="/etc/systemd/system/qwen38-ornith-122b.service"
+FLASH_UNSLOTH_UNIT_PATH="/etc/systemd/system/qwen38-flash-unsloth.service"
+TRANSCRIBE_UNIT_PATH="/etc/systemd/system/qwen38-transcribe.service"
+LFM25_UNIT_PATH="/etc/systemd/system/qwen38-lfm25.service"
+LFM3_UNIT_PATH="/etc/systemd/system/qwen38-lfm3.service"
+INKLING_UNIT_PATH="/etc/systemd/system/qwen38-inkling.service"
+QWEN4_35B_UNIT_PATH="/etc/systemd/system/qwen38-qwen4-35b.service"
+EMBEDDINGS_UNIT_PATH="/etc/systemd/system/qwen38-embed.service"
+CLIPSTRAL_UNIT_PATH="/etc/systemd/system/qwen38-clipstral.service"
+OCR_UNIT_PATH="/etc/systemd/system/qwen38-ocr.service"
 for _p in "$SGL_UNIT_PATH" "$FLASH_UNIT_PATH"; do
   if [ -f "$_p" ] && [ ! -r "$_p" ]; then
     echo "NOTE: an installed unit ($_p) exists but is not readable (pre-v1.2.3 installs used mode 600),"
@@ -948,7 +1181,105 @@ if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-ornith-122b.servic
     echo "without making one of them the boot lane again. Switch from the cockpit when you want another."
   fi
 fi
-SIDE_BOOT=$((IMAGE_BOOT + VIDEO_BOOT + KOLIBRI_BOOT + NEMOTRON_BOOT + NEMOTRON_SUPER_BOOT + FLASH_LOCAL_BOOT + ORNITH_122B_BOOT))
+# And the Qwen3.8 Flash-Next Unsloth GGUF lane, under the same promise.
+FLASH_UNSLOTH_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-flash-unsloth.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the Qwen3.8 Flash-Next Unsloth GGUF lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the Qwen3.8 Flash-Next Unsloth GGUF lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    FLASH_UNSLOTH_BOOT=1
+    echo "The Qwen3.8 Flash-Next Unsloth GGUF lane is this box's boot lane: this run brings the other lanes up to date"
+    echo "without making one of them the boot lane again. Switch from the cockpit when you want another."
+  fi
+fi
+# And the MiniMax-H3-Image lane, the second image lane, under the same promise.
+IMAGE_H3_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-image-h3.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the MiniMax-H3-Image lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the MiniMax-H3-Image lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    IMAGE_H3_BOOT=1
+    echo "The MiniMax-H3-Image lane is this box's boot lane: this run brings the text lane up to date"
+    echo "without making it the boot lane again. Switch back to text from the cockpit when you want it."
+  fi
+fi
+# And the NVIDIA Nemotron Transcribe lane, under the same promise.
+TRANSCRIBE_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-transcribe.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the NVIDIA Nemotron Transcribe lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the NVIDIA Nemotron Transcribe lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    TRANSCRIBE_BOOT=1
+    echo "The NVIDIA Nemotron Transcribe lane is this box's boot lane: this run brings the text lane up to date"
+    echo "without making it the boot lane again. Switch back to text from the cockpit when you want it."
+  fi
+fi
+# And the Liquid AI LFM2.5 24B-A2B lane, under the same promise.
+LFM25_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-lfm25.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the Liquid AI LFM2.5 24B-A2B lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the Liquid AI LFM2.5 24B-A2B lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    LFM25_BOOT=1
+    echo "The Liquid AI LFM2.5 24B-A2B lane is this box's boot lane: this run brings the other lanes up to date"
+    echo "without making one of them the boot lane again. Switch from the cockpit when you want another."
+  fi
+fi
+# And the Liquid AI LFM3 lane, under the same promise.
+LFM3_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-lfm3.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the Liquid AI LFM3 lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the Liquid AI LFM3 lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    LFM3_BOOT=1
+    echo "The Liquid AI LFM3 lane is this box's boot lane: this run brings the other lanes up to date"
+    echo "without making one of them the boot lane again. Switch from the cockpit when you want another."
+  fi
+fi
+# And the Inkling 2 Mini lane, under the same promise.
+INKLING_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-inkling.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the Inkling 2 Mini lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the Inkling 2 Mini lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    INKLING_BOOT=1
+    echo "The Inkling 2 Mini lane is this box's boot lane: this run brings the other lanes up to date"
+    echo "without making one of them the boot lane again. Switch from the cockpit when you want another."
+  fi
+fi
+# And the Qwen4 35B-A3B lane, under the same promise.
+QWEN4_35B_BOOT=0
+if [ -z "$SECONDARY" ] && systemctl is-enabled --quiet qwen38-qwen4-35b.service 2>/dev/null \
+   && [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ]; then
+  if [ -n "$_ENV_MODEL_CHOICE" ]; then
+    echo "MODEL_CHOICE=$_ENV_MODEL_CHOICE given on a box booting the Qwen4 35B-A3B lane: making that text lane the boot lane again."
+  elif [ "$RECOMMENDED" -eq 1 ]; then
+    echo "--recommended on a box booting the Qwen4 35B-A3B lane: the 27B lane becomes the boot lane again, as on a new box."
+  else
+    QWEN4_35B_BOOT=1
+    echo "The Qwen4 35B-A3B lane is this box's boot lane: this run brings the other lanes up to date"
+    echo "without making one of them the boot lane again. Switch from the cockpit when you want another."
+  fi
+fi
+SIDE_BOOT=$((IMAGE_BOOT + VIDEO_BOOT + KOLIBRI_BOOT + NEMOTRON_BOOT + NEMOTRON_SUPER_BOOT + FLASH_LOCAL_BOOT + ORNITH_122B_BOOT + FLASH_UNSLOTH_BOOT + IMAGE_H3_BOOT + TRANSCRIBE_BOOT + LFM25_BOOT + LFM3_BOOT + INKLING_BOOT + QWEN4_35B_BOOT))
 # Which text lane to bring up to date on that path. Both text units can be on disk with
 # neither enabled, since a switch to a side lane disables both, so enablement cannot say which
 # one was in use; switch-model.sh writes it down instead (lanes.sh: one record since v1.30, the
@@ -956,18 +1287,58 @@ SIDE_BOOT=$((IMAGE_BOOT + VIDEO_BOOT + KOLIBRI_BOOT + NEMOTRON_BOOT + NEMOTRON_S
 # the same one the code below picks when nothing is enabled.
 text_lane_migrate
 TEXT_LANE_LAST="$(text_lane_last)"
+# A plain run starts no lane and gives the boot to none (STARTS_NONE, why) where that is a person's to do (2026-11-30):
+#   boot    no lane starts at boot, as the cockpit says it ("no lane starts at boot; load one from Lanes"). The record
+#           just read tells it from an install cut before its unit was enabled: it is written right after that enable,
+#           by a switch, and by a run that finds a text lane at boot, so a box that has it had one, and somebody took
+#           it away since (systemctl disable, a side lane at boot uninstalled). systemd says the word, disabled: no
+#           answer from it is not that. The run took the 27B for such a box's lane, enabled it, loaded its 90 GB beside
+#           what held the memory, and fetched its weights again when they had been deleted from Library.
+#   beside  a lane serves that is not the boot lane (SERVES, started by hand). The run stopped it when it was the other
+#           text lane, and when it was a side lane died at step 9: systemd refuses a restart while a unit it conflicts
+#           with both ways is active ("Transaction order is cyclic"), and the text lane was enabled by then.
+#   stopped the boot lane ran since the box started and was stopped, by a person (STOPPED; lanes.sh's lane_stopped): it
+#           stays so, and at boot as it was. Any run loaded it again, its 90 GB on a box somebody had just freed for
+#           something else (2026-12-01). A lane that failed, one the boot has not reached, and one a run stopped itself
+#           and left there are started as before: ~/.config/qwen38/install-starts is there from a run's stop of the boot
+#           lane until that lane answers again.
+# MODEL_CHOICE= and --recommended ask for a lane to serve, RESTART_ENGINE=1 for this one, a box with no text lane
+# installed gets one, and --no-service and the run for the other text lane start nothing anyway; --no-start stops before
+# step 9, and enables its lane at boot.
+STARTS_NONE=""; SERVES=""; STOPPED=""
+if [ -z "$SECONDARY" ] && [ "$NO_SERVICE" -eq 0 ] && [ -z "$_ENV_MODEL_CHOICE" ] && [ "$RECOMMENDED" -eq 0 ] \
+   && { [ -f "$SGL_UNIT_PATH" ] || [ -f "$FLASH_UNIT_PATH" ]; } && [ "$SIDE_BOOT" -eq 0 ]; then
+  SERVES="$(lane_serving)"
+  if [ -n "$SERVES" ] && systemctl is-enabled --quiet "$SERVES" 2>/dev/null; then SERVES=""; fi
+  if [ "$SGL_ENABLED" -eq 0 ] && [ "$FLASH_ENABLED" -eq 0 ] && [ -n "$TEXT_LANE_LAST" ]; then
+    for _u in qwen38-sglang.service qwen38-flash.service; do
+      [ "$(systemctl is-enabled "$_u" 2>/dev/null || true)" != disabled ] || STARTS_NONE=boot
+    done
+    unset _u
+  fi
+  if [ -z "$STARTS_NONE" ] && [ -n "$SERVES" ] && [ "$NO_START" -eq 0 ]; then STARTS_NONE=beside; fi
+  if [ -z "$STARTS_NONE" ] && [ "$NO_START" -eq 0 ] && [ "${RESTART_ENGINE:-0}" != 1 ] && [ ! -e "$CONFIG_DIR/install-starts" ]; then
+    if [ "$SGL_ENABLED" -eq 1 ]; then STOPPED=qwen38-sglang.service
+    elif [ "$FLASH_ENABLED" -eq 1 ]; then STOPPED=qwen38-flash.service; fi
+    if [ -n "$STOPPED" ] && lane_stopped "$STOPPED"; then STARTS_NONE=stopped; else STOPPED=""; fi
+  fi
+fi
+[ -z "$STARTS_NONE" ] || export QWEN38_KEEPS_SERVING=1      # to the image lane's installer, which restarts a lane that serves older files
 if [ "$FLASH_READABLE" -eq 1 ] && [ "$FLASH_ENABLED" -eq 1 ] && [ "$SGL_ENABLED" -eq 1 ]; then
   echo "NOTE: both qwen38-sglang and qwen38-flash are enabled (only one can serve the port)."
   echo "      Following the 27B unit; run ./switch-model.sh to resolve this cleanly."
 fi
 if [ "$FLASH_READABLE" -eq 1 ] && [ "$FLASH_ENABLED" -eq 1 ] && [ "$SGL_ENABLED" -eq 0 ]; then
   INSTALLED_CHOICE=flash
-elif [ "$SIDE_BOOT" -gt 0 ] && [ "$TEXT_LANE_LAST" = "qwen38-flash.service" ] && [ "$FLASH_READABLE" -eq 1 ]; then
-  INSTALLED_CHOICE=flash          # the text lane this box used before it switched to a side lane
+elif { [ "$SIDE_BOOT" -gt 0 ] || [ "$STARTS_NONE" = boot ]; } && [ "$TEXT_LANE_LAST" = "qwen38-flash.service" ] && [ "$FLASH_READABLE" -eq 1 ]; then
+  INSTALLED_CHOICE=flash          # the text lane this box used before it switched to a side lane, or lost its boot
 elif [ "$SGL_READABLE" -eq 1 ]; then
   INSTALLED_CHOICE=27b
-elif [ "$FLASH_READABLE" -eq 1 ]; then
-  # flash unit present but not enabled and no sglang unit: still the only choice
+elif [ "$FLASH_READABLE" -eq 1 ] && { [ "$TEXT_LANE_LAST" = "qwen38-flash.service" ] || text_lane_prepared flash; }; then
+  # flash unit present but not enabled and no sglang unit: still the only choice, when it was the box's lane or can
+  # serve. A new box gets that unit beside its 27B at step 6, before the 27B's own at step 8: an install cut between
+  # the two (Ctrl-C, a closed terminal, a power cut) was a flash box to the next run, which asked 230 GiB of free disk
+  # and fetched 152 GB (2026-11-30)
   INSTALLED_CHOICE=flash
 fi
 # The secondary run converges on its own lane's unit, whichever one is enabled: the
@@ -1078,13 +1449,15 @@ elif [ "$INSTALLED_CHOICE" = "27b" ]; then
       "$UNC_REPO")    MODEL_CHOICE=uncensored;     MODEL_REPO="$UNC_REPO";    MODEL_REV="${_ENV_MODEL_REV:-$UNC_REV}" ;;
       "$FP8_REPO")    MODEL_CHOICE=fp8;            MODEL_REPO="$FP8_REPO";    MODEL_REV="${_ENV_MODEL_REV:-$FP8_REV}" ;;
       "$UNCFP8_REPO") MODEL_CHOICE=uncensored-fp8; MODEL_REPO="$UNCFP8_REPO"; MODEL_REV="${_ENV_MODEL_REV:-$UNCFP8_REV}" ;;
+      "$ARETE_REPO")  MODEL_CHOICE=arete;          MODEL_REPO="$ARETE_REPO";  MODEL_REV="${_ENV_MODEL_REV:-$ARETE_REV}" ;;
+      "$DAISYROSE_REPO") MODEL_CHOICE=daisyrose;     MODEL_REPO="$DAISYROSE_REPO"; MODEL_REV="${_ENV_MODEL_REV:-$DAISYROSE_REV}" ;;
       *) KEEP_MODEL_VERBATIM=1; MODEL_CHOICE=custom; MODEL_REPO="$CUR_MODEL" ;;
     esac
     LANE=27b; UNIT_NAME="qwen38-sglang.service"
     if [ "$KEEP_MODEL_VERBATIM" -eq 1 ]; then
       echo "NOTE: keeping the custom --model-path already installed ($CUR_MODEL)."
       echo "      Its download and template steps are skipped (it is already serving from cache)."
-      echo "      Pass MODEL_CHOICE=stock, uncensored, fp8 or uncensored-fp8 to override."
+      echo "      Pass MODEL_CHOICE=stock, uncensored, fp8, uncensored-fp8, arete or daisyrose to override."
     else
       echo "Keeping the installed target model: $MODEL_CHOICE ($MODEL_REPO). Pass MODEL_CHOICE= to change."
     fi
@@ -1241,10 +1614,45 @@ elif [ "$WITH_OPENCODE" -eq 0 ] && [ -f "$OC_OFF_MARK" ]; then
   OPENCODE=0
   echo "Keeping the opencode integration off (your earlier --no-opencode). Pass --with-opencode to re-enable."
 fi
+# Which OpenCode this box serves. The choice persists like the on/off one, by a marker
+# in CONFIG_DIR written when the step below actually puts a matching binary in place (a
+# failed download never opts a box in or out). OpenCode 2 is the default since v1.56.0
+# (decision 1546 of 2026-11-20, replacing the opt-in plan of 2026-10-22): a plain run
+# serves it, and so does the first update of a box installed before v1.56.0, whose marker
+# does not exist yet. --opencode 1 pins the box back to the tested 1.x and writes the
+# marker "1", so a later update does not move the box to 2 behind the operator's back.
+OPENCODE_MAJOR=2
+# The marker as it stands at the START of this run, read before the step below rewrites
+# it: a run that goes back to 1.x uses "2" to take the v2-only keys back out of the configs
+# the v2 wrote them in (OC_WAS_2), and "1" keeps the box on 1.x. A box with no marker was
+# installed before v1.56.0 and is not touched by the rollbacks either.
+OC_WAS_2=0
+OC_MARKER_MAJOR=""
+if [ -s "$CONFIG_DIR/opencode.major" ]; then
+  OC_MARKER_MAJOR="$(head -1 "$CONFIG_DIR/opencode.major" 2>/dev/null || true)"
+  if [ "$OC_MARKER_MAJOR" = "2" ]; then OC_WAS_2=1; fi
+fi
+if [ -n "$OPENCODE_MAJOR_WANT" ]; then
+  case "$OPENCODE_MAJOR_WANT" in
+    1|2) OPENCODE_MAJOR="$OPENCODE_MAJOR_WANT" ;;
+    *) printf -- '--opencode takes 1 or 2 (which OpenCode to serve), not %s\n' "$OPENCODE_MAJOR_WANT" >&2; exit 1 ;;
+  esac
+else
+  # no flag: the marker decides when it exists ("1" keeps the box on 1.x), the default
+  # (2) otherwise, which is also what the first update of a pre-v1.56.0 1.x box gets
+  if [ "$OC_MARKER_MAJOR" = "1" ]; then OPENCODE_MAJOR=1; fi
+fi
+# The helpers that write opencode's config read the same choice (oc-merge-limits.py
+# --compaction writes the v2 compaction block on a box that chose OpenCode 2), so the
+# shell exports it once here and every python3 call below inherits it.
+export OC_MAJOR="$OPENCODE_MAJOR"
 # Before anything is pulled or downloaded: this was refused at step 7, after the image,
 # the checkpoints and the engine's configs (found in review, 2026-09-24).
 if [ "$OPENCODE" -eq 1 ] && [ -n "$_ENV_OPENCODE_VERSION" ] && [ -z "$_ENV_OPENCODE_SHA256" ]; then
   die "OPENCODE_VERSION=$OPENCODE_VERSION needs OPENCODE_SHA256 too (GitHub's digest of opencode-linux-arm64.tar.gz for that release): a version with no checksum is not a pin"
+fi
+if [ "$OPENCODE" -eq 1 ] && [ -n "$_ENV_OPENCODE2_VERSION" ] && [ -z "$_ENV_OPENCODE2_SHA256" ]; then
+  die "OPENCODE2_VERSION=$OPENCODE2_VERSION needs OPENCODE2_SHA256 too (GitHub's digest of opencode-linux-arm64.tar.gz for that release): a version with no checksum is not a pin"
 fi
 # A secondary run installs the lane it was started for, and nothing else.
 if [ -n "$SECONDARY" ] && [ "$LANE" != "$SECONDARY" ]; then
@@ -1272,7 +1680,7 @@ if [ "$MEM_CLASS" = 64 ]; then
   [ "$LANE" != flash ] || die "The flash lane needs a 128 GB DGX Spark (its checkpoint alone is 135.3 GB), and this box is a 64 GB one. MODEL_CHOICE=stock ./install.sh serves the 27B, sized for it."
   # custom is a 27B unit serving a model of its own, whose size boxmem.py cannot know: kept, as on
   # any box (it read as an FP8 target, and the box could not be updated, found in review, 2026-10-23)
-  [ "$MODEL_CHOICE" = custom ] || target_fits "$MODEL_CHOICE" || die "MODEL_CHOICE=$MODEL_CHOICE (Qwen's FP8 weights, 30.9 GB) leaves the 27B's KV pool too little on a 64 GB DGX Spark: MODEL_CHOICE=stock or uncensored (NVFP4) serve here."
+  [ "$MODEL_CHOICE" = custom ] || target_fits "$MODEL_CHOICE" || die "MODEL_CHOICE=$MODEL_CHOICE (Qwen's FP8 weights, 30.9 GB) leaves the 27B's KV pool too little on a 64 GB DGX Spark: MODEL_CHOICE=stock, uncensored, arete or daisyrose (NVFP4) serve here."
   [ "$CONTEXT_MODE" != 1m ] || die "CONTEXT_MODE=1m needs a 128 GB DGX Spark (the 1M window's KV pool alone is more memory than this box has), and this box is a 64 GB one. Drop CONTEXT_MODE: the 27B serves its native 262144 window here."
 fi
 if [ -z "$CONTEXT_MODE" ]; then
@@ -1323,6 +1731,39 @@ fi
 if [ "$NO_ORNITH_122B" -eq 1 ] && [ "$WITH_ORNITH_122B" -eq 1 ]; then
   printf -- '--no-ornith-122b and --with-ornith-122b contradict each other (drop one flag)\n' >&2; exit 1
 fi
+if [ "$NO_FLASH_UNSLOTH" -eq 1 ] && [ "$WITH_FLASH_UNSLOTH" -eq 1 ]; then
+  printf -- '--no-flash-unsloth and --with-flash-unsloth contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_IMAGE_H3" -eq 1 ] && [ "$WITH_IMAGE_H3" -eq 1 ]; then
+  printf -- '--no-image-h3 and --with-image-h3 contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_TRANSCRIBE" -eq 1 ] && [ "$WITH_TRANSCRIBE" -eq 1 ]; then
+  printf -- '--no-transcribe and --with-transcribe contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_SPEECH" -eq 1 ] && [ "$WITH_SPEECH" -eq 1 ]; then
+  printf -- '--no-speech and --with-speech contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_LFM25" -eq 1 ] && [ "$WITH_LFM25" -eq 1 ]; then
+  printf -- '--no-lfm25 and --with-lfm25 contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_LFM3" -eq 1 ] && [ "$WITH_LFM3" -eq 1 ]; then
+  printf -- '--no-lfm3 and --with-lfm3 contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_INKLING" -eq 1 ] && [ "$WITH_INKLING" -eq 1 ]; then
+  printf -- '--no-inkling and --with-inkling contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_QWEN4_35B" -eq 1 ] && [ "$WITH_QWEN4_35B" -eq 1 ]; then
+  printf -- '--no-qwen4-35b and --with-qwen4-35b contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_EMBEDDINGS" -eq 1 ] && [ "$WITH_EMBEDDINGS" -eq 1 ]; then
+  printf -- '--no-embeddings and --with-embeddings contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_CLIPSTRAL" -eq 1 ] && [ "$WITH_CLIPSTRAL" -eq 1 ]; then
+  printf -- '--no-clipstral and --with-clipstral contradict each other (drop one flag)\n' >&2; exit 1
+fi
+if [ "$NO_OCR" -eq 1 ] && [ "$WITH_OCR" -eq 1 ]; then
+  printf -- '--no-ocr and --with-ocr contradict each other (drop one flag)\n' >&2; exit 1
+fi
 
 # --no-start and --no-service both return before the image step, so the flag would be
 # accepted and silently do nothing. Say so here rather than at the end of a long install.
@@ -1359,6 +1800,61 @@ fi
 if [ "$WITH_ORNITH_122B" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
   printf -- '--with-ornith-122b needs the full install: it installs a systemd unit and proves it serves.\n' >&2
   printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-ornith-122b.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_FLASH_UNSLOTH" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-flash-unsloth needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-flash-unsloth.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_IMAGE_H3" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-image-h3 needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-image-h3.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_SPEECH" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-speech needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-speech.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_TRANSCRIBE" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-transcribe needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-transcribe.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_LFM25" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-lfm25 needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-lfm25.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_LFM3" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-lfm3 needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-lfm3.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_INKLING" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-inkling needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-inkling.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_QWEN4_35B" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-qwen4-35b needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-qwen4-35b.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_EMBEDDINGS" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-embeddings needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-embeddings.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_CLIPSTRAL" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-clipstral needs the full install: it installs a systemd unit and proves it serves.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-clipstral.sh on its own.\n' >&2
+  exit 1
+fi
+if [ "$WITH_OCR" -eq 1 ] && { [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; }; then
+  printf -- '--with-ocr needs the full install: it installs a systemd unit and proves it reads.\n' >&2
+  printf -- 'Run ./install.sh without --no-start/--no-service, or ./install-ocr.sh on its own.\n' >&2
   exit 1
 fi
 # the same for the whole box: --no-service did none of it, --no-start the other text lane alone
@@ -1405,7 +1901,11 @@ lane_title(){  # $1 a lane, by its flag's name: the name a run says
     27b) echo "Qwen3.8 27B" ;; flash) echo "Qwen3.8 Flash-Next" ;; image) echo "image (Qwen-Image 2.1)" ;;
     video) echo "video (MiniMax-H3)" ;; kolibri) echo "Kolibri-1" ;; nemotron) echo "Nemotron 3.5 Bolt" ;;
     nemotron-super) echo "Nemotron 3.5 Super VL" ;; flash-local) echo "Qwen3.8 Flash-Next FP4-Local" ;;
-    ornith-122b) echo "Ornith 1.5 122B" ;; *) echo "$1" ;;
+    ornith-122b) echo "Ornith 1.5 122B" ;; flash-unsloth) echo "Qwen3.8 Flash-Next Unsloth GGUF" ;;
+    image-h3) echo "MiniMax-H3-Image" ;; transcribe) echo "NVIDIA Nemotron Transcribe" ;;
+    lfm25) echo "Liquid AI LFM2.5 24B-A2B" ;; lfm3) echo "Liquid AI LFM3" ;; inkling) echo "Inkling 2 Mini" ;; qwen4-35b) echo "Qwen4 35B-A3B" ;;
+    embeddings) echo "pplx-embed v1 0.6B" ;; clipstral) echo "Mistral Multimodal Embed 1B" ;; ocr) echo "OvisOCR3" ;;
+    *) echo "$1" ;;
   esac
 }
 lane_wanted(){  # $1 lane (image, video, flash, 27b), $2 --no-$1 given, $3 --with-$1 given: sets WANT
@@ -1430,11 +1930,34 @@ lane_wanted(){  # $1 lane (image, video, flash, 27b), $2 --no-$1 given, $3 --wit
 # The text lane this run serves is brought up to date whatever its flag says: ./install.sh --help
 # leaves a lane out "when it is not the one serving". It said "Leaving the flash lane out" over the
 # run that updated it (issue #57). True, and said, when $1 is that lane.
-serves_anyway(){ [ "$1" = "$LANE" ] && [ "$SIDE_BOOT" -eq 0 ]; }   # $1 a lane left out
+serves_anyway(){ [ "$1" = "$LANE" ] && [ "$SIDE_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; }   # $1 a lane left out
 # Said of it, without "brought up to date": on a GPU outside its ATS mode the flash lane that serves
 # gets its units only, and the run then says so (issue #54; both said, found in review, 2026-10-21).
 serves_said(){ echo "The ${1/27b/27B} lane is the one this run serves: --no-$1 leaves nothing out of it."; }
-WANT_IMAGE=0; WANT_VIDEO=0; WANT_FLASH=0; WANT_27B=0; WANT_KOLIBRI=0; WANT_NEMOTRON=0; WANT_NEMOTRON_SUPER=0; WANT_FLASH_LOCAL=0; WANT_ORNITH_122B=0
+# A run that starts no lane says so first (STARTS_NONE), with the lane that serves by its name (SERVES).
+SERVES_NAME=""
+if [ -n "$SERVES" ]; then
+  SERVES_NAME="${SERVES#qwen38-}"; SERVES_NAME="${SERVES_NAME%.service}"
+  SERVES_NAME="$(lane_title "${SERVES_NAME/sglang/27b}")"
+fi
+HOW_TO_LOAD=""   # for its end
+case "$STARTS_NONE" in
+  boot)
+    echo "No lane starts at boot on this box: this run brings its lanes up to date, starts none of them and gives the boot"
+    echo "to none.${SERVES_NAME:+ The $SERVES_NAME lane, started by hand, goes on serving.} Load the lane you want from the cockpit."
+    HOW_TO_LOAD="  load one  : Load on a lane in the cockpit's Lanes view, or ./switch-model.sh <target> and the command it prints: it starts at boot from then on
+  for now   : sudo systemctl start <its unit> starts a lane that is ready, and leaves the boot as it is" ;;
+  beside)
+    echo "The $SERVES_NAME lane serves and is not this box's boot lane: this run brings the lanes up to date beside it,"
+    echo "without stopping it or starting another." ;;
+  stopped)
+    STOPPED_NAME="${STOPPED#qwen38-}"; STOPPED_NAME="${STOPPED_NAME%.service}"
+    STOPPED_NAME="$(lane_title "${STOPPED_NAME/sglang/27b}")"
+    echo "The $STOPPED_NAME lane, this box's boot lane, is stopped: this run brings the lanes up to date and starts none of them."
+    echo "It still starts with the box."
+    HOW_TO_LOAD="  start it  : Load on its card in the cockpit's Lanes view, or sudo systemctl start $STOPPED" ;;
+esac
+WANT_IMAGE=0; WANT_VIDEO=0; WANT_FLASH=0; WANT_27B=0; WANT_KOLIBRI=0; WANT_NEMOTRON=0; WANT_NEMOTRON_SUPER=0; WANT_FLASH_LOCAL=0; WANT_ORNITH_122B=0; WANT_FLASH_UNSLOTH=0; WANT_IMAGE_H3=0; WANT_TRANSCRIBE=0; WANT_LFM25=0; WANT_LFM3=0; WANT_INKLING=0; WANT_QWEN4_35B=0; WANT_EMBEDDINGS=0; WANT_CLIPSTRAL=0; WANT_OCR=0; WANT_SPEECH=0
 TOO_BIG=()
 if [ -z "$SECONDARY" ]; then
   lane_wanted image "$NO_IMAGE" "$WITH_IMAGE"; WANT_IMAGE="$WANT"
@@ -1446,14 +1969,53 @@ if [ -z "$SECONDARY" ]; then
   lane_wanted nemotron-super "$NO_NEMOTRON_SUPER" "$WITH_NEMOTRON_SUPER"; WANT_NEMOTRON_SUPER="$WANT"
   lane_wanted flash-local "$NO_FLASH_LOCAL" "$WITH_FLASH_LOCAL"; WANT_FLASH_LOCAL="$WANT"
   lane_wanted ornith-122b "$NO_ORNITH_122B" "$WITH_ORNITH_122B"; WANT_ORNITH_122B="$WANT"
+  lane_wanted flash-unsloth "$NO_FLASH_UNSLOTH" "$WITH_FLASH_UNSLOTH"; WANT_FLASH_UNSLOTH="$WANT"
+  lane_wanted image-h3 "$NO_IMAGE_H3" "$WITH_IMAGE_H3"; WANT_IMAGE_H3="$WANT"
+  lane_wanted transcribe "$NO_TRANSCRIBE" "$WITH_TRANSCRIBE"; WANT_TRANSCRIBE="$WANT"
+  lane_wanted lfm25 "$NO_LFM25" "$WITH_LFM25"; WANT_LFM25="$WANT"
+  lane_wanted lfm3 "$NO_LFM3" "$WITH_LFM3"; WANT_LFM3="$WANT"
+  lane_wanted inkling "$NO_INKLING" "$WITH_INKLING"; WANT_INKLING="$WANT"
+  lane_wanted qwen4-35b "$NO_QWEN4_35B" "$WITH_QWEN4_35B"; WANT_QWEN4_35B="$WANT"
+  lane_wanted embeddings "$NO_EMBEDDINGS" "$WITH_EMBEDDINGS"; WANT_EMBEDDINGS="$WANT"
+  lane_wanted clipstral "$NO_CLIPSTRAL" "$WITH_CLIPSTRAL"; WANT_CLIPSTRAL="$WANT"
+  lane_wanted ocr "$NO_OCR" "$WITH_OCR"; WANT_OCR="$WANT"
+  lane_wanted speech "$NO_SPEECH" "$WITH_SPEECH"; WANT_SPEECH="$WANT"
 fi
+# The Unsloth GGUF lane's target: its installer keeps the one its unit serves, and UD-Q4_K_XL (flash-unsloth) is what
+# v1.48 installed by default. Such a unit moves to the default since v1.49.0, UD-IQ3_XXS (decision 1376), as an old
+# default does (old_default_moves above), handed to the installer as FLASH_UNSLOTH_TARGET; one given on the command
+# line, or ./install.sh --recommended (the installer's default whatever the unit names), decides instead.
+FLASH_UNSLOTH_DEFAULT_TARGET="$(flash_unsloth_default "$REPO_DIR/install-flash-unsloth.sh")"
+if [ "$WANT_FLASH_UNSLOTH" -eq 1 ] && [ -z "$_ENV_FLASH_UNSLOTH_TARGET" ] && [ "$RECOMMENDED" -eq 0 ]; then
+  _fu_cur="$(flash_unsloth_target "$FLASH_UNSLOTH_UNIT_PATH" "$REPO_DIR/install-flash-unsloth.sh")"
+  _fu_def="$FLASH_UNSLOTH_DEFAULT_TARGET"
+  if [ -n "$_fu_cur" ] && [ -n "$_fu_def" ] && [ "$_fu_cur" != "$_fu_def" ] && old_default_moves FLASH_UNSLOTH_TARGET "$_fu_cur"; then
+    echo "Moving the Qwen3.8 Flash-Next Unsloth GGUF lane from $_fu_cur to $_fu_def, the default since $MOVED_TAG:"
+    echo "      $_fu_cur is what installs before it got, not a choice this box recorded. To keep it:"
+    echo "      FLASH_UNSLOTH_TARGET=$_fu_cur ./install.sh"
+    export FLASH_UNSLOTH_TARGET="$_fu_def"
+  fi
+  unset _fu_cur _fu_def
+fi
+# The clients' entry is written below for the target the unit serves when this run begins; the lane's installer, later
+# in the run, may render another (FLASH_UNSLOTH_TARGET given or moved above, --recommended). Once it has, the entry
+# follows the unit as ./switch-model.sh --clients names it; an installer that failed left the unit, and the entry, as
+# they were (independent review of v1.49.0).
+unsloth_clients_follow(){
+  local now
+  now="$(flash_unsloth_target "$FLASH_UNSLOTH_UNIT_PATH" "$REPO_DIR/install-flash-unsloth.sh")"
+  [ -n "$now" ] && [ -n "${OC_FLASH_UNSLOTH_TARGET:-}" ] && [ "$now" != "$OC_FLASH_UNSLOTH_TARGET" ] || return 0
+  "$REPO_DIR/switch-model.sh" "$now" --clients && return 0
+  echo "NOTE: the clients still name $OC_FLASH_UNSLOTH_TARGET for the Qwen3.8 Flash-Next Unsloth GGUF lane;"
+  echo "      run: ./switch-model.sh $now --clients"
+}
 too_big(){ local l; for l in ${TOO_BIG[@]+"${TOO_BIG[@]}"}; do [ "$l" = "$1" ] && return 0; done; return 1; }   # $1 a lane
 if [ "${#TOO_BIG[@]}" -gt 0 ]; then
   # the lanes that fit, as boxmem.py decides them, rather than a second list of them here (review,
-  # 2026-10-23); the speech lane is installed by its own script
+  # 2026-10-23); the speech lane, on the CPU, is installed by this run too since v1.58.0 (speech_step)
   _fit=(); _speech=""
   for _l in $(fitting_lanes); do
-    if [ "$_l" = speech ]; then _speech=", and the speech lane (./install-speech.sh)"; else _fit+=("$(lane_title "$_l")"); fi
+    if [ "$_l" = speech ]; then _speech=", and the speech lane"; else _fit+=("$(lane_title "$_l")"); fi
   done
   _fits=""; for _i in "${!_fit[@]}"; do
     if [ "$_i" -eq 0 ]; then _fits="${_fit[$_i]}"; elif [ "$_i" -eq $((${#_fit[@]} - 1)) ]; then _fits+=" and ${_fit[$_i]}"; else _fits+=", ${_fit[$_i]}"; fi
@@ -1476,7 +2038,7 @@ fi
 # only, its runtime left as it was (found in review, 2026-10-15); a first Load that stopped
 # on the way is finished by the update. The cockpit reads the note, which the installer writes
 # once the whole runtime is in, to build what a Load needs first (dashboard/cockpit.py).
-side_lane_dir(){  # $1 image|video: the folder its unit runs in
+side_lane_dir(){  # $1 image|video|image-h3: the folder its unit runs in
   local unit="/etc/systemd/system/qwen38-$1.service" dir
   dir="$({ grep -m1 -E '^WorkingDirectory=' "$unit" 2>/dev/null || true; } | cut -d= -f2-)"
   echo "${dir:-$HOME/.local/share/qwen38-$1}"
@@ -1511,18 +2073,173 @@ side_pulled_begun(){  # $1 the lane's unit
   hf="$(unit_hf_cache "$1")"
   [ -n "$repo" ] && [ -n "$hf" ] && [ -d "$hf/hub/models--${repo//\//--}" ]
 }
-side_begun(){  # $1 lane (image, video, kolibri, nemotron, nemotron-super, flash-local, ornith-122b)
+# The Qwen3.8 Flash-Next Unsloth GGUF lane the same way: the image its unit names and its GGUF repository's folder in
+# the cache the unit mounts, which the unit names by its snapshot's path (llama-server takes files, not a repository
+# and a revision): the first path, its model's, the line that names it naming its draft's too.
+side_gguf_begun(){  # $1 the lane's unit
+  local img dir hf
+  img="$({ grep -m1 -oE '[^ ]+@sha256:[0-9a-f]{64}' "$1" 2>/dev/null || true; })"
+  { [ -n "$img" ] && docker image inspect "$img" >/dev/null 2>&1; } || return 1
+  # the snapshot's folder, followed by a GGUF file's name or not: the embeddings lane names it whole (--model-id),
+  # and a probe that wanted the slash read a loaded embeddings lane as never loaded (review of v1.60.0)
+  dir="$({ grep -m1 -oE 'hub/models--[^/ ]+/snapshots/[0-9a-f]{40}' "$1" 2>/dev/null || true; } | head -n1 | cut -d/ -f2)"
+  hf="$(unit_hf_cache "$1")"
+  [ -n "$dir" ] && [ -n "$hf" ] && [ -d "$hf/hub/$dir" ]
+}
+side_begun(){  # $1 lane (image, video, kolibri, nemotron, nemotron-super, flash-local, ornith-122b, flash-unsloth, image-h3,
+               # transcribe, lfm25, lfm3, inkling, qwen4-35b, embeddings, clipstral, ocr)
   case "$1" in
-    image|video) [ -x "$(side_lane_dir "$1")/venv/bin/python" ] ;;
+    image|video|image-h3) [ -x "$(side_lane_dir "$1")/venv/bin/python" ] ;;
     kolibri) side_kolibri_image ;;
     nemotron) side_nemotron_begun "$NEMOTRON_UNIT_PATH" ;;
     nemotron-super) side_nemotron_begun "$NEMOTRON_SUPER_UNIT_PATH" ;;
     flash-local) side_pulled_begun "$FLASH_LOCAL_UNIT_PATH" ;;
     ornith-122b) side_pulled_begun "$ORNITH_122B_UNIT_PATH" ;;
+    flash-unsloth) side_gguf_begun "$FLASH_UNSLOTH_UNIT_PATH" ;;
+    transcribe) side_gguf_begun "$TRANSCRIBE_UNIT_PATH" ;;
+    lfm25) side_pulled_begun "$LFM25_UNIT_PATH" ;;
+    lfm3) side_pulled_begun "$LFM3_UNIT_PATH" ;;
+    inkling) side_pulled_begun "$INKLING_UNIT_PATH" ;;
+    qwen4-35b) side_pulled_begun "$QWEN4_35B_UNIT_PATH" ;;
+    embeddings) side_gguf_begun "$EMBEDDINGS_UNIT_PATH" ;;
+    clipstral) side_gguf_begun "$CLIPSTRAL_UNIT_PATH" ;;
+    ocr) side_gguf_begun "$OCR_UNIT_PATH" ;;
     *) return 1 ;;
   esac
 }
 # The other text lane is on demand too: text_lane_prepared (lanes.sh) says when it is prepared.
+# An update downloads nothing large (decisions 1404 and 1408 to 1410 of Hasan, 2026-11-16 and 17). A lane begun on the
+# box, which a run updates whole, gets its units first (lanes.sh's unit_put, with PENDING_PUT=1): when its new unit
+# waits for its Load (it reads what the box lacks, while the unit in place has all it reads), that is all this run does
+# for it, and it says so; when nothing waits, the rest of its update follows as before, with nothing to download.
+# --with-<lane> and --all-weights update it whole now, as asked.
+SIDE_WAITED=" "
+side_install(){  # $1 lane, $2 its mode (side_mode), $3 1 when named (--with-<lane>): runs its installer
+  local unit="/etc/systemd/system/qwen38-$1.service"
+  # the embed lane's unit is the short name (install-embeddings.sh), not its flag's name
+  [ "$1" = embeddings ] && unit="/etc/systemd/system/qwen38-embed.service"
+  if [ "$2" = --no-smoke ] && [ "${PENDING_PUT:-0}" = 1 ] && [ "$ALL_WEIGHTS" -eq 0 ] && [ "${3:-0}" -eq 0 ]; then
+    # a venv whose SGLang moved waits whole, its unit in place untouched: its NEW unit, rendered by --units-only,
+    # waits too (PENDING_FORCE, lanes.sh's unit_put), so it never runs on the old venv at the lane's next boot, and
+    # the Load that clears the wait applies the moved pin too (review of v1.52.0, 2026-11-19, GLM 5.3: the unit kept
+    # waiting was the one in place, and the Load applied the old pin, losing the new one in silence)
+    local runtime_lacks="" force=0 p="$CONFIG_DIR/pending/${unit##*/}" _lacks
+    runtime_lacks="$(side_runtime_waits "$1")"
+    [ -n "$runtime_lacks" ] && force=1
+    # every update renders its lane's NEW unit, and lanes.sh's unit_put decides alone between in place and
+    # waiting: a wait of an earlier run is replaced by this one, never reused (third review of v1.52.0,
+    # 2026-11-19, GLM 5.3: the render was skipped while a wait was there and the runtime had not moved, and
+    # the Load then applied the older version's unit, losing this one's in silence)
+    PENDING_FORCE=$force "$REPO_DIR/install-$1.sh" --units-only || return 1
+    if [ -f "$p" ]; then
+      if [ -n "$runtime_lacks" ]; then
+        # the runtime lines of what it waits for, made current (an earlier run's wait learns them too)
+        { grep -v '^runtime ' "$p.needs" 2>/dev/null || true; printf '%s\n' "$runtime_lacks"; } > "$p.needs.tmp" \
+          && mv "$p.needs.tmp" "$p.needs"
+      fi
+      SIDE_WAITED="$SIDE_WAITED$1 "
+      echo "NOTE: the $(lane_title "$1") lane's update waits for its next Load, which downloads what it lacks ($(unit_pending_says "$unit")); it serves the release it served until then (./install.sh --with-$1 downloads it now)."
+      return 0
+    fi
+    # a lane whose unit lacks what it reads (a checkpoint deleted from Library) cannot serve as it is: its units only,
+    # and its Load prepares it; the rest of its update downloaded it all again (code review of v1.52.0).
+    # An "unknown" line is never a lack, read the same way as lanes.sh's unit_put_waits: docker did not answer or the
+    # cache cannot be read, and the lane keeps serving what it served, the rest of its update follows (sixth review
+    # of v1.52.0, 2026-11-19, GLM 5.3: the line read as a lack, the run skipped the rest of the update with a false
+    # "its units only" message, and no Load could prepare an "unknown")
+    _lacks="$(unit_needs "$unit" | grep -v '^unknown ' || true)"
+    if [ -n "$_lacks" ]; then
+      SIDE_WAITED="$SIDE_WAITED$1 "
+      echo "NOTE: the $(lane_title "$1") lane lacks what its unit reads ($(printf '%s' "$_lacks" | paste -sd ';' | sed 's/;/; /g')): its units only, and its next Load prepares it."
+      return 0
+    fi
+  fi
+  "$REPO_DIR/install-$1.sh" "$2"
+}
+side_waited(){ case "$SIDE_WAITED" in *" $1 "*) return 0 ;; esac; return 1; }  # $1 lane: its update waits for its Load
+# The image, MiniMax-H3-Image and video lanes run a venv of their own, which their installer builds again when its
+# pinned SGLang wheel or source moved (the notes sglang-wheel and sglang-source in the lane's folder): gigabytes of
+# wheels. Such an update waits for the lane's Load too, with its NEW unit (side_install renders it with --units-only
+# and PENDING_FORCE, so it waits however little it reads): what the runtime lacks is printed here, one line each,
+# and side_install adds it to what the waiting unit lacks. (Review of v1.52.0, 2026-11-19, GLM 5.3: this function
+# copied the unit IN PLACE into the wait and skipped the render, so the Load applied the old pin and lost the new
+# one in silence.)
+side_runtime_waits(){  # $1 lane: prints the runtime lines the lane's update lacks (nothing when it moved nowhere)
+  local inst="$REPO_DIR/install-$1.sh" dir wheel pin had unit="/etc/systemd/system/qwen38-$1.service" lacks="" _l WHEEL PIN
+  case "$1" in image|image-h3|video) ;; *) return 0 ;; esac
+  [ -f "$unit" ] || return 0
+  dir="$(side_lane_dir "$1")"
+  [ -x "$dir/venv/bin/python" ] || return 0              # not built: its first Load builds it, as before
+  # The wheel and the pin AS THIS RUN READS THEM (the installer's ${VAR:-default} with this environment),
+  # not the default alone: an install made with SGLANG_DIFFUSION_WHEEL=0.5.23 notes 0.5.23, and comparing
+  # the default would say the runtime moved at every update (seventh pass of the v1.52.0 reviews,
+  # 2026-11-19).
+  wheel=""; pin=""
+  _l="$(grep -m1 -E '^WHEEL="\$\{[A-Z0-9_]+:-[^}]+\}"' "$inst" || true)"
+  if [ -n "$_l" ]; then eval "$_l"; wheel="$WHEEL"; fi
+  _l="$(grep -m1 -E '^PIN="\$\{[A-Z0-9_]+:-[0-9a-f]{40}\}' "$inst" || true)"
+  if [ -n "$_l" ]; then eval "$_l"; pin="$PIN"; fi
+  unset _l WHEEL PIN
+  had="$(cat "$dir/sglang-wheel" 2>/dev/null || true)"
+  [ -z "$wheel" ] || [ "$had" = "$wheel" ] || lacks="runtime sglang[diffusion] $wheel (it runs $had)"
+  if [ -n "$pin" ] && [ -f "$dir/sglang-source" ] && [ "$(cat "$dir/sglang-source")" != "$pin" ]; then
+    lacks="${lacks:+$lacks$'\n'}runtime SGLang source ${pin:0:12}"
+  fi
+  [ -n "$lacks" ] || return 0
+  printf '%s\n' "$lacks"
+}
+# The speech lane (speech recognition and synthesis on the CPU, docs/speech-lane.md), installed by a plain run since
+# v1.58.0 (decision 1564, 2026-11-22: what this repo ships is there for everyone, nobody left without it). It is no GPU
+# lane, so none of the machinery above applies: no Load, no switch target, no tens of gigabytes. install-speech.sh
+# does it whole (llama.cpp built for the CPU, a venv, 1.4 GB of models checked by sha256) and, on a box that has the
+# lane, changes only what moved and restarts it if it was running. Its round trip (a sentence spoken, then heard back)
+# runs when the lane is new here or was named (--with-speech); it leaves the lane as it found it, stopped on a new box
+# (2.5 GB of host memory at rest: started from the cockpit, or with the box by SPEECH_BOOT=1). A lane that does not
+# install (no room, a download, a compiler) is said, and the rest of the run goes on.
+SPEECH_UNIT_PATH="/etc/systemd/system/qwen38-speech.service"
+# Written when the lane's installer fails, removed when its round trip passes: a lane whose first proof failed has
+# its unit, and a later run that took the unit for "installed" passed --no-smoke for good and called it up to date
+# (review of v1.58.0, 2026-11-23). While the marker is there, a plain run proves the lane again.
+SPEECH_UNPROVED="$CONFIG_DIR/speech.unproved"
+SPEECH_STATE=off; SPEECH_HAD=0
+speech_step(){  # $1 "beside" on a box that boots another lane than its text lane: nothing is proved beside what serves
+  [ "$WANT_SPEECH" -eq 1 ] || return 0
+  local opt=()
+  SPEECH_HAD=0; [ -f "$SPEECH_UNIT_PATH" ] && SPEECH_HAD=1
+  if [ "${1:-}" = beside ] && [ "$WITH_SPEECH" -eq 0 ]; then
+    # as for every lane on that path: its round trip starts two engines on the CPU beside a lane that may be at work
+    opt=(--no-smoke)
+  elif [ "$SPEECH_HAD" -eq 1 ] && [ "$WITH_SPEECH" -eq 0 ] && [ ! -e "$SPEECH_UNPROVED" ]; then
+    opt=(--no-smoke)
+  fi
+  step "Speech lane (speech recognition and synthesis on the CPU, beside any lane)"
+  if "$REPO_DIR/install-speech.sh" ${opt[@]+"${opt[@]}"}; then
+    if [ "${#opt[@]}" -eq 0 ]; then
+      SPEECH_STATE=proved; rm -f "$SPEECH_UNPROVED"
+    elif [ "$SPEECH_HAD" -eq 0 ] || [ -e "$SPEECH_UNPROVED" ]; then
+      # installed and never proved (a box booting another lane): said, and the next plain run of a box back on its
+      # text lane proves it
+      SPEECH_STATE=unproved; : > "$SPEECH_UNPROVED"
+    else
+      SPEECH_STATE=installed
+    fi
+  else
+    SPEECH_STATE=failed; : > "$SPEECH_UNPROVED"
+    echo "NOTE: the speech lane did not install or update (the lines above say why); the rest goes on. Retry with ./install-speech.sh"
+  fi
+}
+speech_line(){  # the summary's line for it
+  case "$SPEECH_STATE" in
+    proved)    echo "  Speech     : installed and proved it hears what it says; start it from the cockpit (or: sudo systemctl start qwen38-speech.service); docs/speech-lane.md" ;;
+    installed) echo "  Speech     : installed and up to date$(systemctl is-active --quiet qwen38-speech.service 2>/dev/null && echo ', running')" ;;
+    unproved)  echo "  Speech     : installed, its round trip not run beside the lane that serves: ./install.sh --with-speech (or ./install-speech.sh) proves it" ;;
+    # an update that failed leaves the lane that was there as it was: not the same news as a lane that never came
+    failed)    if [ "$SPEECH_HAD" -eq 1 ]; then echo "  Speech     : its update did NOT go through, see its NOTE above; the lane installed before is as it was: ./install-speech.sh tries again"
+               else echo "  Speech     : NOT ready, see its NOTE above: ./install-speech.sh installs it"; fi ;;
+    off)       if [ -f "$SPEECH_UNIT_PATH" ]; then echo "  Speech     : left as it is, as asked (--no-speech)"
+               else echo "  Speech     : left out of this run, as asked (--no-speech); ./install-speech.sh installs it"; fi ;;
+  esac
+}
 side_mode(){  # $1 lane, $2 --with-<lane> given: the installer's option for this run
   if [ "$ALL_WEIGHTS" -eq 1 ] || [ "$2" -eq 1 ] || side_begun "$1"; then echo --no-smoke; else echo --units-only; fi
 }
@@ -1574,6 +2291,7 @@ collect_choices() {
   if [ -n "$_ENV_FLASH_LOCAL_VARIANT" ]; then CHOSE+=(--chose "FLASH_LOCAL_VARIANT=$_ENV_FLASH_LOCAL_VARIANT"); fi
   if [ -n "$_ENV_IMAGE_MODEL" ]; then CHOSE+=(--chose "IMAGE_MODEL=$_ENV_IMAGE_MODEL"); fi
   if [ -n "$_ENV_VIDEO_VARIANT" ]; then CHOSE+=(--chose "VIDEO_VARIANT=$_ENV_VIDEO_VARIANT"); fi
+  if [ -n "$_ENV_FLASH_UNSLOTH_TARGET" ]; then CHOSE+=(--chose "FLASH_UNSLOTH_TARGET=$_ENV_FLASH_UNSLOTH_TARGET"); fi
   return 0
 }
 # This box against what this release recommends, in one list before anything changes
@@ -1613,6 +2331,16 @@ for _p in "HOME=$HOME" "HF_CACHE=$HF_CACHE" "PLE_DIR=$PLE_DIR"; do
   esac
 done
 unset _p
+# The clone too, for the cockpit's unit, which runs from it: what systemd, or the sed that renders it, reads as its own
+# (2026-11-30). A letter with an accent is none of them.
+if [ "$COCKPIT" -eq 1 ]; then
+  case "$REPO_DIR" in *[[:space:]\"\'\$%\\\|\&:]*) die "this clone's path, $REPO_DIR, has a space, a quote or one of \$ % \\ | & : in it: the cockpit's unit, which runs from it, cannot carry that. Move the clone, or leave the cockpit out (--no-cockpit)." ;; esac
+fi
+for _p in "$HF_CACHE" "$PLE_DIR"; do
+  _m="$(unmounted_disk_of "$_p")"
+  [ -z "$_m" ] || die "$_p is on $_m, which /etc/fstab mounts and is not mounted now: its weights would be downloaded again onto the system disk. Mount it (sudo mount $_m), then run this again."
+done
+unset _p _m
 command -v nvidia-smi >/dev/null || die "nvidia-smi not found. Is the NVIDIA driver stack installed? (stock on DGX OS)"
 # nvidia-smi says what is wrong when it cannot reach the driver, and exits non-zero:
 # inside a bare $(...) under set -e that ended the install with only "Install failed at
@@ -1641,6 +2369,13 @@ docker_grant bash "$REPO_DIR/${BASH_SOURCE[0]##*/}" "$@"
 # this run, said to the cockpit while it lasts (lanes.sh, run_mark); the run it starts for the other
 # text lane is part of it
 [ -n "$SECONDARY" ] || run_mark "$CONFIG_DIR"; trap forget_run_mark EXIT
+# The record of the text lane a box had at boot means nothing on one whose units are gone (an uninstall up to v1.59.0 left
+# it): read by the run after this one, cut before its own unit, it said that somebody had taken that boot away.
+[ -n "$SECONDARY" ] || [ -f "$SGL_UNIT_PATH" ] || [ -f "$FLASH_UNIT_PATH" ] || rm -f "$CONFIG_DIR/text-lane"
+if [ -z "$SECONDARY" ]; then
+  BESIDE="$(runs_beside "$CONFIG_DIR")"
+  [ -z "$BESIDE" ] || die "this box is busy with $(printf '%s' "$BESIDE" | paste -sd ',' | sed 's/,/, /g'): an install now would cut it or meet it half way. Run this again once it is done (the cockpit's Now view says when)."
+fi
 # A GPU outside its ATS addressing mode cannot start the flash lane (issue #54), and a flash install
 # fetches its image and its checkpoint (223 GB in all). A new flash install stops here, before the
 # first byte. A run for a box whose flash lane is installed gives it its units only, which say why at
@@ -1660,7 +2395,8 @@ if [ "$LANE" = "flash" ] && ATS_CANNOT="$(flash_cannot_start)"; then
   [ -n "$SECONDARY" ] || echo "NOTE: the flash lane cannot start on this box: $ATS_CANNOT. Its units only, none of its downloads, and this run starts nothing."
   UNITS_ONLY=1
 fi
-# Beside a side lane at boot, the text lane above is the one the box served last. Left out by its flag,
+# Beside a side lane at boot, and on a run that starts no lane (STARTS_NONE), the text lane above is the one the box
+# served last. Left out by its flag,
 # or not prepared (its image or its checkpoint not on the box), it gets its units only, as the case
 # above: none of its downloads, nothing started, the box's port, cache and binds kept, read from that
 # same lane; named (--with-<lane>), or with --all-weights, it is updated whole. The other text lane
@@ -1670,7 +2406,7 @@ fi
 # lane not prepared is what keeps those downloads off the next one too.
 LEFT_OUT=0; LEFT_WHY=""
 TEXT_NAMED="$WITH_27B"; [ "$LANE" = flash ] && TEXT_NAMED="$WITH_FLASH"
-if [ "$SIDE_BOOT" -gt 0 ]; then
+if [ "$SIDE_BOOT" -gt 0 ] || [ -n "$STARTS_NONE" ]; then
   if { [ "$LANE" = flash ] && [ "$WANT_FLASH" -eq 0 ]; } || { [ "$LANE" = 27b ] && [ "$WANT_27B" -eq 0 ]; }; then
     LEFT_OUT=1; LEFT_WHY="left out (--no-$LANE)"
     # --no-service prepares this lane for ./run.sh in the foreground: with its downloads left out, the run
@@ -1684,12 +2420,63 @@ if [ "$SIDE_BOOT" -gt 0 ]; then
     UNITS_ONLY=1
   fi
 fi
+# An update downloads nothing large (decisions 1404 and 1408 to 1410 of Hasan, 2026-11-16 and 17): weights, drafts,
+# engine images and runtimes come at a lane's Load from the cockpit, or its Download in Library. On a box where this
+# lane's unit is in place, every unit this run writes goes through lanes.sh's unit_put with PENDING_PUT=1: a new unit
+# that reads what the box lacks waits in $CONFIG_DIR/pending while the lane can serve as it is. This lane, when it can
+# serve and its new pins are not all here (the image, the target whole at its revision, the 27B's draft), gets its
+# units only: none of its downloads, the unit in place untouched (it serves the release it served, at its next boot
+# too), its update waiting for its Load. --with-<lane> and --all-weights download now, as asked; a new box downloads its
+# lane (1410).
+PENDING_PUT=0; WAITS_LOAD=0; WAITS_WHAT=""
+# armed when any lane this run may update is in place: the run's text lane, the other one, or a lane beside it
+# (a box can hold side lanes alone, installed by their own installer; review of v1.52.0, 2026-11-19, GLM 5.3:
+# only the run's text lane armed it, and on a box without that unit an update re-downloaded what a Load of a
+# side lane would have fetched)
+if [ "$ALL_WEIGHTS" -eq 0 ]; then
+  for _u in "$UNIT_NAME" qwen38-sglang.service qwen38-flash.service \
+            qwen38-image.service qwen38-video.service qwen38-image-h3.service qwen38-kolibri.service \
+            qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service \
+            qwen38-flash-unsloth.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
+    # unit NAMES, as /etc/systemd/system/ is put before them: the *_UNIT_PATH variables are whole paths, and the
+    # path they made never existed, so a box holding Kolibri, Nemotron, FP4-Local, Ornith or Unsloth alone did not
+    # arm the wait (the CI of 550345d, test_lane_lists_whole, and the box-only test, whose decor gave bare names)
+    [ -f "/etc/systemd/system/$_u" ] && { PENDING_PUT=1; break; }
+  done
+  unset _u
+fi
+export PENDING_PUT
+if [ "$PENDING_PUT" -eq 1 ] && [ "$UNITS_ONLY" -eq 0 ] && [ "$NO_SERVICE" -eq 0 ] && [ "$TEXT_NAMED" -eq 0 ] \
+   && [ "$KEEP_MODEL_VERBATIM" -eq 0 ] && text_lane_prepared "$LANE"; then
+  # what its new pins read, written as its unit names them and asked as every unit is (lanes.sh's unit_needs): one test
+  # for the run and for the unit it would write, not two that could disagree (code review of v1.52.0)
+  # the image the unit this run renders will serve, not the pin: SERVE_IMAGE=/FLASH_SERVE_IMAGE= is a documented
+  # option and __IMAGE__ is SERVE_IMAGE_FINAL below, so a box serving an override while the pin is absent does not
+  # lack it (sixth review of v1.52.0, 2026-11-19, GLM 5.3: the probe tested the pin, said the image was missing, and
+  # the update went units-only with a message that said its Load would download an image the unit never reads)
+  _wimg="$SERVE_IMAGE"; [ "$LANE" = flash ] && _wimg="$FLASH_SERVE_IMAGE"
+  _wunit="$(mktemp)"
+  { printf -- '-v %s:/root/.cache/huggingface \\\n  %s \\\n' "$HF_CACHE" "$_wimg"
+    printf '  python3 -m sglang.launch_server --model-path %s --revision %s' "$MODEL_REPO" "$MODEL_REV"
+    if [ "$LANE" = 27b ] && [ -n "${DRAFT2_REPO:-}" ]; then
+      printf ' --speculative-draft-model-path %s --speculative-draft-model-revision %s' "$DRAFT2_REPO" "${DRAFT2_REV:-main}"
+    fi
+    printf ' \\\n'; } > "$_wunit"
+  WAITS_WHAT="$(unit_needs "$_wunit" | paste -sd ';' | sed 's/;/; /g')"
+  rm -f "$_wunit"
+  if [ -n "$WAITS_WHAT" ]; then
+    WAITS_LOAD=1; UNITS_ONLY=1
+    echo "NOTE: the ${LANE/27b/27B} lane's update needs downloads ($WAITS_WHAT): this run fetches none, its units only;"
+    echo "      it keeps serving what it served until its next Load from the cockpit, which downloads them and puts its new"
+    echo "      unit in place (./install.sh --with-${LANE} downloads them now instead)."
+  fi
+fi
 # Measured where the weights actually land: HF_CACHE may live on another disk,
 # and then free space under $HOME says nothing (the error message used to send
 # people there while measuring here).
 mkdir -p "$HF_CACHE" 2>/dev/null || true
 # `|| true` inside: a df that fails (a path it cannot reach) under pipefail ended the
-# install at this line, and the "found unknown GB" below never said why (found in review,
+# install at this line, and the "found unknown GiB" below never said why (found in review,
 # 2026-09-24).
 FREE_DISK_GB=$({ df -BG --output=avail "$HF_CACHE" 2>/dev/null || true; } | tail -1 | tr -dc '0-9')
 # Fresh installs need ~45 GiB for the 27B stack (checkpoints + caches) and ~180 GiB for
@@ -1700,13 +2487,15 @@ FREE_DISK_GB=$({ df -BG --output=avail "$HF_CACHE" 2>/dev/null || true; } | tail
 # The room a pull takes at its peak, counted for both of Docker's image stores: the classic one
 # keeps a layer's download until it is unpacked, the containerd one (the default of Docker 29
 # on a new install) keeps every download beside what it unpacked. In GiB as df -BG rounds them
-# up: ceil(peak x 1.02) + 1. Measured from the registry and on the reference box (2026-10-15):
-# the 27B's image is 33.7 GB unpacked and 14.8 GB to download, 45.1 GiB at the peak; the flash
-# lane's 34.4 GB and 15.3 GB, 46.3 GiB. It asked for 40 and 35, which a pull on a disk with just
-# that free outgrew in either store (found in review, 2026-10-15).
-NEED_GB=45; DOCKER_NEED_GB=48; IMG_LABEL="31 GB Docker image"
+# up: ceil(peak x 1.02) + 1. Measured from the registry and on the reference box: the 27B's image,
+# SGLang 1.0.0's since v1.61.0, is 38.5 GB unpacked and 16.8 GB to download for arm64, 51.6 GiB at
+# the peak (2026-12-03); the 48 asked here until then was v0.5.21's 33.7 GB and 14.8 GB, 45.1 GiB
+# (review of v1.61.0). The flash lane's is 34.4 GB and 15.3 GB, 46.3 GiB (2026-10-15). It asked for
+# 40 and 35, which a pull on a disk with just that free outgrew in either store (found in review,
+# 2026-10-15).
+NEED_GB=45; DOCKER_NEED_GB=54; IMG_LABEL="36 GiB Docker image"
 if [ "$LANE" = "flash" ]; then
-  NEED_GB=180; DOCKER_NEED_GB=49; IMG_LABEL="32 GB Docker image"
+  NEED_GB=180; DOCKER_NEED_GB=49; IMG_LABEL="32 GiB Docker image"
 fi
 # What is left to download, not what a checkpoint weighs. huggingface_hub creates the
 # snapshot folder before the first byte of the first file (file_download.py, 1.31.0), so a
@@ -1717,7 +2506,11 @@ fi
 # which the switch and a first Load read through ckpt_room_gb).
 HF_REPO_CACHE="$HF_CACHE/hub/models--${MODEL_REPO//\//--}"
 if ckpt_cached "$HF_REPO_CACHE" "$MODEL_REV"; then
-  NEED_GB=10
+  # Nothing of it comes: room for what its patches write. It asked 10, and a box whose cache's disk is full of whole
+  # checkpoints (2 GiB left on the reference box, 2026-11-30) could not be updated. 10 with the 27B's draft to come.
+  NEED_GB=1
+  if [ "$LANE" = 27b ] && [ -n "${DRAFT2_REPO:-}" ] \
+     && ! ckpt_cached "$HF_CACHE/hub/models--${DRAFT2_REPO//\//--}" "${DRAFT2_REV:-main}"; then NEED_GB=10; fi
 else
   HAVE_B="$({ du -s --apparent-size -B1 "$HF_REPO_CACHE/blobs" 2>/dev/null || true; } | cut -f1)"
   NEED_GB=$((NEED_GB - ${HAVE_B:-0} / 1073741824)); [ "$NEED_GB" -ge 10 ] || NEED_GB=10   # floor: never under the need
@@ -1733,13 +2526,13 @@ if [ "$LANE" = "flash" ] && [ "$UNITS_ONLY" -eq 0 ] && ! ls "$PLE_DIR"/ple_table
   else
     PLE_OWN_DEV="$(stat -L -c %d "$PLE_PARENT")"
     PLE_FREE_GB="$({ df -BG --output=avail "$PLE_PARENT" 2>/dev/null || true; } | tail -1 | tr -dc '0-9')"
-    [ -n "$PLE_FREE_GB" ] && [ "$PLE_FREE_GB" -ge 50 ] || die "Need ~50 GB free under PLE_DIR=$PLE_DIR for the flash lane's PLE table (47.7 GiB, written at every boot); found ${PLE_FREE_GB:-unknown} GB. Free some space or set PLE_DIR to another disk."
+    [ -n "$PLE_FREE_GB" ] && [ "$PLE_FREE_GB" -ge 50 ] || die "Need ~50 GiB free under PLE_DIR=$PLE_DIR for the flash lane's PLE table (47.7 GiB, written at every boot); found ${PLE_FREE_GB:-unknown} GiB. Free some space or set PLE_DIR to another disk."
   fi
 fi
 # A lane installed on demand takes no room now: its first Load checks the room for what it
 # fetches (prepare-lane.sh, then its switch).
 [ "$UNITS_ONLY" -eq 0 ] || NEED_GB=0
-[ -n "$FREE_DISK_GB" ] && [ "$FREE_DISK_GB" -ge "$NEED_GB" ] || die "Need ~${NEED_GB} GB free for the checkpoints and caches under $HF_CACHE; found ${FREE_DISK_GB:-unknown} GB. Free some space or set HF_CACHE to another disk."
+[ -n "$FREE_DISK_GB" ] && [ "$FREE_DISK_GB" -ge "$NEED_GB" ] || die "Need ~${NEED_GB} GiB free for the checkpoints and caches under $HF_CACHE; found ${FREE_DISK_GB:-unknown} GiB. Free some space or set HF_CACHE to another disk."
 # Docker from the Snap package, beside the NVIDIA Container Toolkit DGX OS installs on the host, fails to
 # start a container with the GPU (canonical/docker-snap#357). Step 3 found it only after the image was
 # pulled, and said the toolkit was missing (issue #58, 2026-10-21). Canonical's two ways round it remove
@@ -1764,21 +2557,21 @@ if docker image inspect "$PULL_TARGET" >/dev/null 2>&1; then
   DOCKER_NEED_GB=5; IMG_LABEL="container (its image is already here)"
 fi
 [ "$UNITS_ONLY" -eq 0 ] || DOCKER_NEED_GB=0
-[ "${DOCKER_FREE_GB:-0}" -ge "$DOCKER_NEED_GB" ] || die "Need ~${DOCKER_NEED_GB} GB free on $DOCKER_ROOT for the $IMG_LABEL; found ${DOCKER_FREE_GB:-?} GB (docker images live there, not under \$HOME)."
+[ "${DOCKER_FREE_GB:-0}" -ge "$DOCKER_NEED_GB" ] || die "Need ~${DOCKER_NEED_GB} GiB free on $DOCKER_ROOT for the $IMG_LABEL; found ${DOCKER_FREE_GB:-?} GiB (docker images live there, not under \$HOME)."
 # One disk for both, as on the reference box: the two needs add up there. Checked apart,
 # 45 GB free passed a first 27B install that needs 45 for the checkpoints and 40 for the
 # image on that same disk (found in review, 2026-09-24).
 HF_DEV="$(stat -L -c %d "$HF_CACHE" 2>/dev/null || true)"; DOCKER_DEV="$(stat -L -c %d "$DOCKER_ROOT" 2>/dev/null || true)"
 if [ -n "$HF_DEV" ] && [ "$HF_DEV" = "$DOCKER_DEV" ]; then
   BOTH_GB=$((NEED_GB + DOCKER_NEED_GB))
-  [ "${FREE_DISK_GB:-0}" -ge "$BOTH_GB" ] || die "Need ~${BOTH_GB} GB free on the disk that holds both $HF_CACHE and $DOCKER_ROOT (${NEED_GB} for the checkpoints and caches, ${DOCKER_NEED_GB} for the $IMG_LABEL); found ${FREE_DISK_GB:-unknown} GB. Free some space, or set HF_CACHE to another disk."
+  [ "${FREE_DISK_GB:-0}" -ge "$BOTH_GB" ] || die "Need ~${BOTH_GB} GiB free on the disk that holds both $HF_CACHE and $DOCKER_ROOT (${NEED_GB} for the checkpoints and caches, ${DOCKER_NEED_GB} for the $IMG_LABEL); found ${FREE_DISK_GB:-unknown} GiB. Free some space, or set HF_CACHE to another disk."
 fi
 # The PLE table and the image on one disk that is not the cache's (the cache on a disk of its
 # own): their needs add up there too. Checked apart, 60 GB free passed both (found in review,
 # 2026-10-15).
 if [ -n "$PLE_OWN_DEV" ] && [ "$PLE_OWN_DEV" = "$DOCKER_DEV" ]; then
   PLE_BOTH_GB=$((50 + DOCKER_NEED_GB))
-  [ "${DOCKER_FREE_GB:-0}" -ge "$PLE_BOTH_GB" ] || die "Need ~${PLE_BOTH_GB} GB free on the disk that holds both PLE_DIR=$PLE_DIR and $DOCKER_ROOT (50 for the flash lane's PLE table, ${DOCKER_NEED_GB} for the $IMG_LABEL); found ${DOCKER_FREE_GB:-unknown} GB. Free some space or set PLE_DIR to another disk."
+  [ "${DOCKER_FREE_GB:-0}" -ge "$PLE_BOTH_GB" ] || die "Need ~${PLE_BOTH_GB} GiB free on the disk that holds both PLE_DIR=$PLE_DIR and $DOCKER_ROOT (50 for the flash lane's PLE table, ${DOCKER_NEED_GB} for the $IMG_LABEL); found ${DOCKER_FREE_GB:-unknown} GiB. Free some space or set PLE_DIR to another disk."
 fi
 # A secondary run shares the port with the lane its parent serves, which holds it by
 # design: the parent checked both ports, and owns the proxy.
@@ -1786,10 +2579,12 @@ if [ -z "$SECONDARY" ] && ss -tlnH 2>/dev/null | awk '{print $4}' | grep -q ":$P
   # The port may be held by either of OUR engines: same-engine reinstall
   # (converge) or a cross-engine switch (the old engine is stopped at step 9).
   if docker inspect qwen38-sglang --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
-    echo "Note: qwen38-sglang is already running on :$PORT, installing over it ($([ "$LANE" = flash ] && echo 'lane switch at the final step' || echo 'converging config'))."
+    if [ -n "$STARTS_NONE" ]; then echo "Note: the Qwen3.8 27B lane is serving on :$PORT; this run updates the lanes beside it."
+    else echo "Note: qwen38-sglang is already running on :$PORT, installing over it ($([ "$LANE" = flash ] && echo 'lane switch at the final step' || echo 'converging config'))."; fi
   elif docker inspect qwen38-flash --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)" \
        || docker inspect qwen38-flash --format '{{json .HostConfig.PortBindings}}' 2>/dev/null | grep -q "\"${PORT}\""; then
-    echo "Note: qwen38-flash is already running on :$PORT, installing over it ($([ "$LANE" = 27b ] && echo 'lane switch at the final step' || echo 'converging config'))."
+    if [ -n "$STARTS_NONE" ]; then echo "Note: the Qwen3.8 Flash-Next lane is serving on :$PORT; this run updates the lanes beside it."
+    else echo "Note: qwen38-flash is already running on :$PORT, installing over it ($([ "$LANE" = 27b ] && echo 'lane switch at the final step' || echo 'converging config'))."; fi
   elif docker inspect qwen38-kolibri --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
     echo "Note: the Kolibri-1 lane is serving on :$PORT; this run updates the lanes beside it."
   elif docker inspect qwen38-nemotron --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
@@ -1800,6 +2595,16 @@ if [ -z "$SECONDARY" ] && ss -tlnH 2>/dev/null | awk '{print $4}' | grep -q ":$P
     echo "Note: the Qwen3.8 Flash-Next FP4-Local lane is serving on :$PORT; this run updates the lanes beside it."
   elif docker inspect qwen38-ornith-122b --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
     echo "Note: the Ornith 1.5 122B lane is serving on :$PORT; this run updates the lanes beside it."
+  elif docker inspect qwen38-flash-unsloth --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
+    echo "Note: the Qwen3.8 Flash-Next Unsloth GGUF lane is serving on :$PORT; this run updates the lanes beside it."
+  elif docker inspect qwen38-lfm25 --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
+    echo "Note: the Liquid AI LFM2.5 24B-A2B lane is serving on :$PORT; this run updates the lanes beside it."
+  elif docker inspect qwen38-lfm3 --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
+    echo "Note: the Liquid AI LFM3 lane is serving on :$PORT; this run updates the lanes beside it."
+  elif docker inspect qwen38-inkling --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
+    echo "Note: the Inkling 2 Mini lane is serving on :$PORT; this run updates the lanes beside it."
+  elif docker inspect qwen38-qwen4-35b --format '{{join .Args " "}}' 2>/dev/null | grep -qE -- "--port ${PORT}(\s|$)"; then
+    echo "Note: the Qwen4 35B-A3B lane is serving on :$PORT; this run updates the lanes beside it."
   else
     die "Port $PORT is already in use by another program (see: ss -tlnp | grep :$PORT). Free it, or install with PORT=<other> ./install.sh"
   fi
@@ -1824,6 +2629,14 @@ if [ "$NO_SERVICE" -eq 0 ] && ! sudo -n true 2>/dev/null; then
   echo "sudo is needed from step 8 on (systemd units); it asks for your password now, before the downloads."
   sudo -v || die "sudo could not be used here: run 'sudo -v' in this terminal, then re-run ./install.sh"
 fi
+# Its timestamp (15 min on a stock box) is kept for as long as this run lasts: a lane's download is longer, and the prompt
+# that came after it, with nobody there any more, ended the install (2026-11-30).
+if [ "$NO_SERVICE" -eq 0 ] && [ -z "${SECONDARY:-}" ]; then
+  # (a read that times out, not a sleep: a child that outlives the run by a minute)
+  ( while :; do read -r -t "${SUDO_KEEP_S:-60}" _ <> <(:) || true; kill -0 "$$" && sudo -n -v || exit 0; done ) </dev/null >/dev/null 2>&1 &
+  SUDO_KEEPER=$!
+  trap 'kill "$SUDO_KEEPER" 2>/dev/null || true; forget_run_mark' EXIT
+fi
 echo "OK (aarch64, ${TOTAL_GIB} GiB of memory: a ${MEM_CLASS} GB box, ${FREE_DISK_GB} GiB free)"
 # What the image and video lanes build or run with, which DGX OS lacks: Python's headers, which
 # their first Load builds xatlas against, and ffmpeg, which the video pipeline refuses to start
@@ -1834,7 +2647,7 @@ HOST_PKGS=()
 # --no-start and --no-service return before those lanes, and need neither (nor sudo for them)
 if [ "$NO_START" -eq 1 ] || [ "$NO_SERVICE" -eq 1 ]; then
   :
-elif [ "$WANT_IMAGE" -eq 1 ] || [ "$WANT_VIDEO" -eq 1 ]; then
+elif [ "$WANT_IMAGE" -eq 1 ] || [ "$WANT_VIDEO" -eq 1 ] || [ "$WANT_IMAGE_H3" -eq 1 ]; then
   python3 -c 'import venv, ensurepip' 2>/dev/null || HOST_PKGS+=(python3-venv)
   [ -f "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["include"])' 2>/dev/null)/Python.h" ] || HOST_PKGS+=(python3-dev)
 fi
@@ -1842,22 +2655,50 @@ if [ "$NO_START" -eq 0 ] && [ "$NO_SERVICE" -eq 0 ] && [ "$WANT_VIDEO" -eq 1 ] \
    && ! { command -v ffmpeg && command -v ffprobe; } >/dev/null 2>&1; then
   HOST_PKGS+=(ffmpeg)
 fi
-[ "${#HOST_PKGS[@]}" -eq 0 ] || host_packages "the image and video lanes" "${HOST_PKGS[@]}" || true
+# The speech lane (v1.58.0) builds llama.cpp for the CPU, makes a venv and reads audio with ffmpeg: the tools its own
+# installer asks for at its step 1, asked for here too. host_packages asks once per run, and it is this call: that
+# installer's own request, later in the run, is refused, and it stopped on "cmake is missing" on a box without a
+# compiler (review of v1.58.0, 2026-11-23).
+SPEECH_PKGS=()
+if [ "$NO_START" -eq 0 ] && [ "$NO_SERVICE" -eq 0 ] && [ "$WANT_SPEECH" -eq 1 ]; then
+  for _t in git:git curl:curl cmake:cmake c++:build-essential taskset:util-linux; do
+    command -v "${_t%%:*}" >/dev/null 2>&1 || SPEECH_PKGS+=("${_t#*:}")
+  done
+  command -v ffmpeg >/dev/null 2>&1 || SPEECH_PKGS+=(ffmpeg)
+  python3 -c 'import venv, ensurepip' 2>/dev/null || SPEECH_PKGS+=(python3-venv)
+fi
+for _t in ${SPEECH_PKGS[@]+"${SPEECH_PKGS[@]}"}; do
+  case " ${HOST_PKGS[*]-} " in *" $_t "*) ;; *) HOST_PKGS+=("$_t") ;; esac
+done
+# name the lanes that asked, as the README promises it does (found in review of v1.50); no
+# `if [ "$WANT_<lane>" -eq 1 ]; then` shape here: the lane registry reads those blocks as the
+# installs themselves (one per lane, each running its installer)
+_pk_why=(); [ "$WANT_IMAGE" -eq 1 ] && _pk_why+=("image"); [ "$WANT_VIDEO" -eq 1 ] && _pk_why+=("video")
+[ "$WANT_IMAGE_H3" -eq 1 ] && _pk_why+=("MiniMax-H3-Image")
+[ "${#SPEECH_PKGS[@]}" -gt 0 ] && _pk_why+=("speech")
+case "${#_pk_why[@]}" in
+  0) _pk_reason="" ;;
+  1) _pk_reason="the ${_pk_why[0]} lane" ;;
+  *) _pk_last=$(( ${#_pk_why[@]} - 1 ))
+     _pk_reason="the $(printf '%s, ' "${_pk_why[@]:0:$_pk_last}")"; _pk_reason="${_pk_reason%, } and ${_pk_why[$_pk_last]} lanes" ;;
+esac
+[ "${#HOST_PKGS[@]}" -eq 0 ] || host_packages "$_pk_reason" "${HOST_PKGS[@]}" || true
 
 if [ "$UNITS_ONLY" -eq 1 ]; then
   if [ -n "$ATS_CANNOT" ]; then step "2/10 The Flash-Next image: not pulled, as this GPU cannot start the flash lane"
   elif [ "$LEFT_OUT" -eq 1 ] && [ "$LANE" = "flash" ]; then step "2/10 The Flash-Next image: not pulled, as the flash lane is $LEFT_WHY (its next Load pulls what it lacks)"
   elif [ "$LEFT_OUT" -eq 1 ]; then step "2/10 The SGLang image: not pulled, as the 27B lane is $LEFT_WHY (its next Load pulls what it lacks)"
+  elif [ "$WAITS_LOAD" -eq 1 ]; then step "2/10 The image: not pulled now, as the ${LANE/27b/27B} lane's update waits for its next Load (decision 1408)"
   elif [ "$LANE" = "flash" ]; then step "2/10 The Flash-Next image: pulled at the lane's first Load (~16 GB to download, 35 GB on disk)"
-  else step "2/10 The SGLang image: pulled at the lane's first Load (~15 GB to download)"; fi
+  else step "2/10 The SGLang image: pulled at the lane's first Load (~17 GB to download)"; fi
   PULLED_IMAGE="$PULL_TARGET"
 elif [ "$LANE" = "flash" ]; then
   step "2/10 Pulling the official SGLang Flash-Next image (~16 GB to download, 35 GB on disk, one-time, resumable)"
-  docker pull "$PULL_TARGET" || die "docker pull failed. Causes: no internet, Docker Hub rate limit (retry in a few minutes or 'docker login'), or the pinned image was removed upstream, its dated tag (lmsysorg/sglang:nightly-cu134-20261011-53295c6) with it: update this repo, or open an issue on GitHub if it is up to date"
+  have_image "$PULL_TARGET" || docker pull "$PULL_TARGET" || die "docker pull failed. Causes: no internet, Docker Hub rate limit (retry in a few minutes or 'docker login'), or the pinned image was removed upstream, its dated tag (lmsysorg/sglang:nightly-cu134-20261011-53295c6) with it: update this repo, or open an issue on GitHub if it is up to date"
   PULLED_IMAGE="$PULL_TARGET"
 else
-  step "2/10 Pulling the SGLang image (~15 GB to download, 34 GB on disk, one-time, resumable)"
-  docker pull "$PULL_TARGET" || die "docker pull failed. Causes: no internet, Docker Hub rate limit (retry in a few minutes or 'docker login'), or the pinned digest was removed upstream: try IMAGE=lmsysorg/sglang:v0.5.22 ./install.sh, the moving tag of the same release"
+  step "2/10 Pulling the SGLang image (~17 GB to download, 39 GB on disk, one-time, resumable)"
+  have_image "$PULL_TARGET" || docker pull "$PULL_TARGET" || die "docker pull failed. Causes: no internet, Docker Hub rate limit (retry in a few minutes or 'docker login'), or the pinned digest was removed upstream: try IMAGE=lmsysorg/sglang:v1.0.0 ./install.sh, the moving tag of the same release"
   PULLED_IMAGE="$PULL_TARGET"
 fi
 # pin_tag, the local tag a digest pull needs to survive a docker image prune: in lanes.sh
@@ -1901,6 +2742,7 @@ if [ "$UNITS_ONLY" -eq 1 ]; then
   if [ -n "$ATS_CANNOT" ]; then step "4/10 The Flash-Next checkpoint: not fetched, as this GPU cannot start the flash lane"
   elif [ "$LEFT_OUT" -eq 1 ] && [ "$LANE" = "flash" ]; then step "4/10 The Flash-Next checkpoint: not fetched, as the flash lane is $LEFT_WHY (its next Load fetches what it lacks)"
   elif [ "$LEFT_OUT" -eq 1 ]; then step "4/10 The checkpoints (the target and its DFlash2 draft): not fetched, as the 27B lane is $LEFT_WHY (its next Load fetches what it lacks)"
+  elif [ "$WAITS_LOAD" -eq 1 ]; then step "4/10 The checkpoints: not fetched now, as the ${LANE/27b/27B} lane's update waits for its next Load ($WAITS_WHAT)"
   elif [ "$LANE" = "flash" ]; then step "4/10 The Flash-Next checkpoint: fetched at the lane's first Load (~136 GB)"
   else step "4/10 The checkpoints (the target and its DFlash2 draft): fetched at the lane's first Load (~24 GB, ~33 for an FP8 target)"; fi
 elif [ "$LANE" = "flash" ]; then
@@ -2015,17 +2857,17 @@ KEY="$(cat "$CONFIG_DIR/api-key")"   # used by the step-9 smoke test
 # before every start (the units, the flash launcher, run.sh): as --api-key "$(cat ...)" it
 # was in the argv of the docker client and of the server (found in review, 2026-09-24).
 cmp -s "$REPO_DIR/engine-secrets.sh" "$CONFIG_DIR/engine-secrets.sh" \
-  || install -m 755 "$REPO_DIR/engine-secrets.sh" "$CONFIG_DIR/engine-secrets.sh"
+  || put_whole "$REPO_DIR/engine-secrets.sh" "$CONFIG_DIR/engine-secrets.sh"
 bash "$CONFIG_DIR/engine-secrets.sh" || die "could not write the engine's key file from $CONFIG_DIR/api-key (see above)"
 # Every engine unit runs this before it starts (the last engine's GPU memory has to be back,
 # see engine-preflight.sh), so it is in place before any unit that names it can start.
 cmp -s "$REPO_DIR/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh" \
-  || install -m 755 "$REPO_DIR/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"
+  || put_whole "$REPO_DIR/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"
 # The flash launcher asks it before every start (a GB10 outside its ATS addressing mode cannot
 # serve the lane's N-gram table from a file, issue #54); every box gets it, as a flash lane
 # installed on demand starts from its first Load.
 cmp -s "$REPO_DIR/flash-ats-check.sh" "$CONFIG_DIR/flash-ats-check.sh" \
-  || install -m 755 "$REPO_DIR/flash-ats-check.sh" "$CONFIG_DIR/flash-ats-check.sh"
+  || put_whole "$REPO_DIR/flash-ats-check.sh" "$CONFIG_DIR/flash-ats-check.sh"
 # One patched template per engine file name: the served template always follows
 # the served model (the five fixes: reasoning_effort normalization, lean, the
 # refusal's wording, mid-conversation system messages as <system-reminder> blocks,
@@ -2034,7 +2876,7 @@ TEMPLATE_OUT="$CONFIG_DIR/chat-template-sglang.jinja"
 [ "$LANE" = "flash" ] && TEMPLATE_OUT="$CONFIG_DIR/chat-template-flashnext.jinja"
 if [ "$KEEP_MODEL_VERBATIM" -eq 1 ]; then
   [ -s "$TEMPLATE_OUT" ] \
-    || die "custom model kept, but no patched template at $TEMPLATE_OUT. Pass MODEL_CHOICE=stock, uncensored, fp8 or uncensored-fp8 to regenerate it."
+    || die "custom model kept, but no patched template at $TEMPLATE_OUT. Pass MODEL_CHOICE=stock, uncensored, fp8, uncensored-fp8, arete or daisyrose to regenerate it."
   echo "custom target model kept: existing patched template left untouched"
 elif [ "$UNITS_ONLY" -eq 1 ]; then
   [ -n "$ATS_CANNOT" ] || echo "the chat template comes from the checkpoint: the lane's $([ "$LEFT_OUT" -eq 1 ] && echo next || echo first) Load writes it (its switch)"
@@ -2100,6 +2942,16 @@ apply_context_configs(){
       fi
       python3 "$REPO_DIR/patch-yarn.py" --restore "$HF_CACHE" "$DRAFT2_REPO" "$DRAFT2_REV" || die "YaRN restore failed on the DFlash2 draft"
     fi
+  fi
+  # Arete's checkpoint declares no KV cache: the lane's fp8 declaration goes into its config,
+  # after the window's (a YaRN restore puts back a config saved before it), as its switch does.
+  if [ "$MODEL_CHOICE" = arete ]; then
+    python3 "$REPO_DIR/patch-kv.py" "$HF_CACHE" "$MODEL_REPO" "$MODEL_REV" || die "the fp8 KV cache declaration failed on the target model"
+  fi
+  # DaisyRose's checkpoint declares no KV cache either: the same declaration, in the same
+  # place, after the window's configs.
+  if [ "$MODEL_CHOICE" = daisyrose ]; then
+    python3 "$REPO_DIR/patch-kv.py" "$HF_CACHE" "$MODEL_REPO" "$MODEL_REV" || die "the fp8 KV cache declaration failed on the target model"
   fi
 }
 
@@ -2184,7 +3036,7 @@ step "7/10 opencode provider config + oc launcher"
 # is not there yet is part of the answer, not a failure: cat fails on a missing file, and
 # under pipefail that failed the assignment, so set -e ended every first install here,
 # where neither file exists yet (v1.18.7 on a box with nothing installed, 2026-09-30).
-oc_configs_sum(){ { cat "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json" 2>/dev/null || true; } | sha256sum; }
+oc_configs_sum(){ { cat "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.jsonc" 2>/dev/null || true; } | sha256sum; }
 OC_SUM_BEFORE="$(oc_configs_sum)"
 # ── opencode itself, at the pinned version (see the OPENCODE_VERSION pin) ─────────
 # Absent: the release asset is downloaded, checked against its pinned sha256 and put
@@ -2199,8 +3051,18 @@ OC_SUM_BEFORE="$(oc_configs_sum)"
 # opencode wrote unreadable. None of it fails the install: opencode is one integration.
 OC_HOME_BIN="$HOME/.opencode/bin/opencode"
 OC_HOME_DIR="${OC_HOME_BIN%/opencode}"
-oc_version(){ { "$1" --version 2>/dev/null || true; } | tail -1 | tr -d 'v[:space:]'; }
+# the version, stripped of what the binary wraps it in: 1.x prints "1.19.5", OpenCode 2
+# prints "opencode v2.3.0" (measured 2026-11-14), and tr -d 'v[:space:]' would have left
+# "opencode2.3.0" behind (the Agent banner's eternal restart, etude 4 chantier b).
+oc_version(){ { "$1" --version 2>/dev/null || true; } | tail -1 | { grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true; } | tail -1; }
 ver_lt(){ [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
+# Which OpenCode this run serves, and the pair that pins it (both are GitHub release
+# assets, digested the same way: OPENCODE2 has had assets since v2.2.0, verified 2026-11-14).
+if [ "${OPENCODE_MAJOR:-1}" = "2" ]; then
+  OC_TARGET_VER="$OPENCODE2_VERSION"; OC_TARGET_SHA="$OPENCODE2_SHA256"
+else
+  OC_TARGET_VER="$OPENCODE_VERSION"; OC_TARGET_SHA="$OPENCODE_SHA256"
+fi
 # Homebrew links a formula's binary from <prefix>/Cellar/<formula>/<version>/bin and writes the
 # tap the formula came from in that keg's INSTALL_RECEIPT.json (source.tap, Homebrew's tab.rb):
 # anomalyco/tap for opencode's own 1.x formula (sst/tap before the project moved, a name an older
@@ -2209,16 +3071,19 @@ oc_brew_not_tap(){ local bin; bin="$(readlink -f "$1" 2>/dev/null || true)"
   case "$bin" in */Cellar/opencode/*/bin/opencode) ;; *) return 1 ;; esac
   ! grep -qsE '"tap"[[:space:]]*:[[:space:]]*"(anomalyco|sst)/tap"' "${bin%/bin/opencode}/INSTALL_RECEIPT.json"; }
 oc_fetch_pinned(){   # prints the cause of a failure; the caller says what it leaves behind
-  local tmp url="https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_VERSION/opencode-linux-arm64.tar.gz"
+  # the pair this run pins; the defaults keep the function usable on its own (tests render
+  # it with only OPENCODE_VERSION and OPENCODE_SHA256 set, the 1.x pair)
+  local ver="${OC_TARGET_VER:-$OPENCODE_VERSION}" sha="${OC_TARGET_SHA:-$OPENCODE_SHA256}"
+  local tmp url="https://github.com/anomalyco/opencode/releases/download/v$ver/opencode-linux-arm64.tar.gz"
   tmp="$(mktemp -d)"
   if ! curl -fsSL --retry 3 -m 600 -o "$tmp/oc.tar.gz" "$url"; then
-    rm -rf "$tmp"; echo "NOTE: could not download opencode $OPENCODE_VERSION ($url)"; return 1
+    rm -rf "$tmp"; echo "NOTE: could not download opencode $ver ($url)"; return 1
   fi
-  if ! printf '%s  %s\n' "$OPENCODE_SHA256" "$tmp/oc.tar.gz" | sha256sum -c --quiet - >/dev/null 2>&1; then
-    rm -rf "$tmp"; echo "NOTE: the opencode $OPENCODE_VERSION download does not match its pinned sha256, so it was not installed"; return 1
+  if ! printf '%s  %s\n' "$sha" "$tmp/oc.tar.gz" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    rm -rf "$tmp"; echo "NOTE: the opencode $ver download does not match its pinned sha256, so it was not installed"; return 1
   fi
   if ! tar -xzf "$tmp/oc.tar.gz" -C "$tmp" opencode; then
-    rm -rf "$tmp"; echo "NOTE: the opencode $OPENCODE_VERSION archive did not unpack"; return 1
+    rm -rf "$tmp"; echo "NOTE: the opencode $ver archive did not unpack"; return 1
   fi
   mkdir -p "$OC_HOME_DIR"
   # a new file renamed over the old one: a server still running the old binary keeps it.
@@ -2227,49 +3092,225 @@ oc_fetch_pinned(){   # prints the cause of a failure; the caller says what it le
   local placed=0
   install -m 755 "$tmp/opencode" "$OC_HOME_BIN.new" && mv -f "$OC_HOME_BIN.new" "$OC_HOME_BIN" && placed=1
   rm -rf "$tmp" "$OC_HOME_BIN.new"
-  [ "$placed" -eq 1 ] || { echo "NOTE: could not put opencode $OPENCODE_VERSION at $OC_HOME_BIN"; return 1; }
+  [ "$placed" -eq 1 ] || { echo "NOTE: could not put opencode $ver at $OC_HOME_BIN"; return 1; }
 }
 OC_FOUND="$(command -v opencode || true)"
 OC_ON_PATH="$OC_FOUND"   # what a shell of the user's finds, before the fallback below
 [ -z "$OC_FOUND" ] && [ -x "$OC_HOME_BIN" ] && OC_FOUND="$OC_HOME_BIN"
 OC_WAS_ABSENT=0; [ -z "$OC_FOUND" ] && OC_WAS_ABSENT=1
 OC_HAVE=""; [ -n "$OC_FOUND" ] && OC_HAVE="$(oc_version "$OC_FOUND")"
+# The major the box served BEFORE this run: a run that moves a 1.x box to OpenCode 2
+# (the default since v1.56.0) says so at the end of the install, with the way back.
+OC_START_MAJOR=""; [ -n "$OC_HAVE" ] && OC_START_MAJOR="${OC_HAVE%%.*}"
 if [ "$OPENCODE_PIN" != "1" ]; then
   echo "opencode ${OC_HAVE:-not installed}: kept as it is (OPENCODE_PIN=$OPENCODE_PIN)"
-elif [ "$OC_HAVE" = "$OPENCODE_VERSION" ]; then
+elif [ "$OC_HAVE" = "$OC_TARGET_VER" ]; then
   echo "opencode $OC_HAVE: the version this repo tests"
-elif [ -z "$OC_FOUND" ] || { [ "$OC_FOUND" -ef "$OC_HOME_BIN" ] && ver_lt "$OC_HAVE" "$OPENCODE_VERSION"; }; then
-  if [ -z "$OC_FOUND" ]; then
-    echo "opencode is not installed: installing $OPENCODE_VERSION (the release asset, checked against its pinned sha256)"
+elif [ -n "$OC_HAVE" ] && [ "${OC_HAVE%%.*}" != "${OPENCODE_MAJOR:-1}" ]; then
+  # the box holds the other OpenCode than the one it chose: the choice wins, straight from
+  # the pinned asset (crossing majors through the binary's own upgrader is not this repo's
+  # way: it installs whatever is latest upstream, not what was measured here)
+  echo "opencode $OC_HAVE is OpenCode ${OC_HAVE%%.*}, this box serves OpenCode ${OPENCODE_MAJOR:-1}: installing $OC_TARGET_VER (the release asset, checked against its pinned sha256)"
+  if oc_fetch_pinned; then
+    OC_FOUND="$OC_HOME_BIN"; OC_HAVE="$(oc_version "$OC_HOME_BIN")"
+    echo "opencode $OC_HAVE installed at $OC_HOME_BIN"
+    [ -n "$OC_ON_PATH" ] && echo "      NOTE: a shell finds $OC_ON_PATH first: the Agent unit and this run take"
+    [ -n "$OC_ON_PATH" ] && echo "      the installed copy at ~/.opencode/bin; keep only one OpenCode 2 on the PATH"
   else
-    echo "opencode $OC_HAVE -> $OPENCODE_VERSION: replacing it with the release asset, checked against its pinned sha256"
+    # the choice wins both ways: a run that could not download neither installs the pin nor writes
+    # anything for the major it was asked to switch to. The binary in place keeps serving, and
+    # everything below (config, unit, launcher) is written for ITS major only (OC_SERVE_MAJOR),
+    # so no mixed state is left behind; the message says what really serves (blind review of
+    # 2026-11-20, D2/D3)
+    echo "      $OC_TARGET_VER could not come down: this run keeps serving the OpenCode already installed,"
+    echo "      $OC_HAVE at $OC_FOUND (OpenCode ${OC_HAVE%%.*}); nothing is written for ${OPENCODE_MAJOR:-1}.x"
+    echo "      (no marker, no config key, no unit), so the box is not left in a mixed state."
+    echo "      Re-run ./install.sh --opencode ${OPENCODE_MAJOR:-1} once GitHub is reachable to install $OC_TARGET_VER."
+  fi
+elif [ -z "$OC_FOUND" ] || { [ "$OC_FOUND" -ef "$OC_HOME_BIN" ] && ver_lt "$OC_HAVE" "$OC_TARGET_VER"; }; then
+  if [ -z "$OC_FOUND" ]; then
+    echo "opencode is not installed: installing $OC_TARGET_VER (the release asset, checked against its pinned sha256)"
+  else
+    echo "opencode $OC_HAVE -> $OC_TARGET_VER: replacing it with the release asset, checked against its pinned sha256"
   fi
   if oc_fetch_pinned; then
     OC_FOUND="$OC_HOME_BIN"; OC_HAVE="$(oc_version "$OC_HOME_BIN")"
     echo "opencode $OC_HAVE installed at $OC_HOME_BIN"
   elif [ -z "$OC_FOUND" ]; then
     echo "      opencode is still not installed, and the Agent view and the oc launcher need it. Re-run ./install.sh"
-    echo "      once GitHub is reachable, or install it from https://opencode.ai (this repo tests $OPENCODE_VERSION)."
+    echo "      once GitHub is reachable, or install it from https://opencode.ai (this repo tests $OC_TARGET_VER)."
   else
     echo "      opencode stays at $OC_HAVE."
   fi
-elif ver_lt "$OC_HAVE" "$OPENCODE_VERSION" && oc_brew_not_tap "$OC_FOUND"; then
+elif ver_lt "$OC_HAVE" "$OC_TARGET_VER" && oc_brew_not_tap "$OC_FOUND"; then
   echo "NOTE: opencode $OC_HAVE comes from Homebrew, not from opencode's own tap, kept: its upgrader would"
-  echo "      run brew upgrade, which installs Homebrew's version, not $OPENCODE_VERSION, and Homebrew Core's"
-  echo "      formula is OpenCode 2 now, which oc and the Agent view are not written for. For $OPENCODE_VERSION:"
-  echo "      brew uninstall opencode, then run this installer again (it installs $OPENCODE_VERSION at"
+  echo "      run brew upgrade, which installs Homebrew's version, not $OC_TARGET_VER, and Homebrew Core's"
+  echo "      formula is OpenCode 2 now, which oc and the Agent view are not written for. For $OC_TARGET_VER:"
+  echo "      brew uninstall opencode, then run this installer again (it installs $OC_TARGET_VER at"
   echo "      ~/.opencode/bin), or brew install anomalyco/tap/opencode (opencode's own formula, on 1.x)."
-elif ver_lt "$OC_HAVE" "$OPENCODE_VERSION"; then
-  echo "opencode $OC_HAVE -> $OPENCODE_VERSION through opencode's own upgrader ($OC_FOUND)"
-  "$OC_FOUND" upgrade "$OPENCODE_VERSION" </dev/null >/dev/null 2>&1 \
-    || echo "NOTE: opencode upgrade $OPENCODE_VERSION failed; run it yourself"
+elif [ "${OPENCODE_MAJOR:-1}" = 2 ] && ver_lt "$OC_HAVE" "$OC_TARGET_VER"; then
+  # v2 has no opencode-side upgrader this repo trusts (2.x ships no GitHub releases before
+  # v2.2.0 and the npm route runs a postinstall): the pinned asset is the one way.
+  echo "opencode $OC_HAVE -> $OC_TARGET_VER: replacing it with the release asset, checked against its pinned sha256"
+  if oc_fetch_pinned; then
+    OC_FOUND="$OC_HOME_BIN"; OC_HAVE="$(oc_version "$OC_HOME_BIN")"
+    echo "opencode $OC_HAVE installed at $OC_HOME_BIN"
+  else
+    echo "      opencode stays at $OC_HAVE."
+  fi
+elif ver_lt "$OC_HAVE" "$OC_TARGET_VER"; then
+  echo "opencode $OC_HAVE -> $OC_TARGET_VER through opencode's own upgrader ($OC_FOUND)"
+  "$OC_FOUND" upgrade "$OC_TARGET_VER" </dev/null >/dev/null 2>&1 \
+    || echo "NOTE: opencode upgrade $OC_TARGET_VER failed; run it yourself"
   OC_HAVE="$(oc_version "$OC_FOUND")"
 else
-  echo "NOTE: opencode $OC_HAVE is newer than the $OPENCODE_VERSION this repo tests. Kept: going back"
+  echo "NOTE: opencode $OC_HAVE is newer than the $OC_TARGET_VER this repo tests. Kept: going back"
   echo "      a version can leave sessions a newer opencode wrote unreadable. OPENCODE_PIN=0 silences this."
 fi
-if [ "$OPENCODE_PIN" = "1" ] && [ -n "$OC_HAVE" ] && ver_lt "$OC_HAVE" "$OPENCODE_VERSION"; then
+# What this run actually SERVES: the major of the binary that stands after the step above.
+# A crossing whose download failed leaves the old binary in place, so everything below (the
+# rollback of the v2 keys, the generated config, the Agent unit, the oc launcher, the final
+# summary) is written for the binary that runs, never for the major the run was asked to
+# switch to: a failed download leaves no mixed state (blind review of 2026-11-20, D2/D3).
+OC_SERVE_MAJOR="${OPENCODE_MAJOR:-1}"
+if [ -n "$OC_HAVE" ]; then
+  case "${OC_HAVE%%.*}" in 1|2) OC_SERVE_MAJOR="${OC_HAVE%%.*}" ;; esac
+fi
+export OC_MAJOR="$OC_SERVE_MAJOR"
+if [ "$OPENCODE_PIN" = "1" ] && [ -n "$OC_HAVE" ] && ver_lt "$OC_HAVE" "$OC_TARGET_VER"; then
   echo "NOTE: opencode is still $OC_HAVE after the step above; oc and the Agent view keep running it"
+fi
+# The marker records the OpenCode this box NOW serves, and only once a binary stands there:
+# a run that could not download never opts a box in, and never opts it out either. Since
+# v1.56.0 it says the major either way (decision 1546): "1" is what keeps a box on 1.x
+# across updates, "2" is the default, so a plain later run does not move the box.
+if [ "$OPENCODE_PIN" = "1" ] && [ -n "$OC_HAVE" ] && [ "${OC_HAVE%%.*}" = "${OPENCODE_MAJOR:-1}" ]; then
+  OC_STATE_DIR="${CONFIG_DIR:-$HOME/.config/qwen38}"
+  mkdir -p "$OC_STATE_DIR"
+  if [ -n "${OPENCODE_MAJOR_WANT:-}" ]; then
+    OC_MAJOR_NOTE="asked with ./install.sh --opencode $OPENCODE_MAJOR_WANT on $(date -u +%Y-%m-%dT%H:%MZ)"
+  elif [ -n "${OC_MARKER_MAJOR:-}" ]; then
+    OC_MAJOR_NOTE="kept from the box's earlier choice (the marker said $OC_MARKER_MAJOR)"
+  else
+    OC_MAJOR_NOTE="the default since v1.56.0, written on $(date -u +%Y-%m-%dT%H:%MZ)"
+  fi
+  printf '%s\n# %s\n' "${OPENCODE_MAJOR:-1}" "$OC_MAJOR_NOTE" > "$OC_STATE_DIR/opencode.major"
+elif [ "$OPENCODE_PIN" != "1" ] && [ -n "$OC_HAVE" ] && [ "${OC_SERVE_MAJOR:-1}" = "2" ]; then
+  # OPENCODE_PIN=0 keeps the user's own opencode: when that is a 2.x, the box serves OpenCode 2, and
+  # the tools that read the marker (the Agent tab's retry, switch-model.sh, vllm-lane.sh,
+  # oc-fit-limits.py) must know it (review of v1.56.0, finding 7). "2" is the default, so it moves
+  # nothing at a later run; a 1.x of the user's gets no marker, which those tools read as 1.
+  OC_STATE_DIR="${CONFIG_DIR:-$HOME/.config/qwen38}"
+  mkdir -p "$OC_STATE_DIR"
+  printf '2\n# %s\n' "OPENCODE_PIN=0: the box serves the user's own opencode $OC_HAVE, written on $(date -u +%Y-%m-%dT%H:%MZ)" \
+    > "$OC_STATE_DIR/opencode.major"
+fi
+# Going back to 1.x takes OUR v2 deny array out of the global config: OpenCode 1.19 refuses
+# to start while a config holds "permissions" ("V2 permissions are not supported by OpenCode
+# V1", measured against the box's 1.19.5 on 2026-11-14). --remove-permissions only touches
+# the array this repo wrote; a person's own table is left alone. Like the compaction rollback
+# below, the removal is guarded by OC_WAS_2: a host that never chose 2 (no marker at the start
+# of this run) is not even asked, so it gets no NOTE on every install (blind review 2026-11-20, D4).
+if [ "${OPENCODE:-1}" -eq 1 ] && [ "${OC_SERVE_MAJOR:-1}" != 2 ] && [ "${OC_WAS_2:-0}" -eq 1 ] && [ -f "$HOME/.config/opencode/opencode.json" ]; then
+  if ! OC_RM="$(python3 "$REPO_DIR/oc-merge-limits.py" "$HOME/.config/opencode/opencode.json" --remove-permissions 2>&1)"; then
+    echo "NOTE: $OC_RM"
+    echo "      OpenCode 1.19 refuses to start while a config holds \"permissions\": that array holds rules this"
+    echo "      repo did not write, so it was left alone. Take it out of $HOME/.config/opencode/opencode.json by"
+    echo "      hand, or stay on OpenCode 2 with ./install.sh --opencode 2 (docs/opencode.md)."
+  fi
+fi
+# Going back to 1.x also takes the v2 compaction keys (keep, background) out of BOTH configs
+# the v2 wrote them in, the generated one and the user's global one: OpenCode 2's block is
+# keep.tokens + background (schema config/compaction.ts of 2.3.2) and 1.x reads neither key
+# there (the box's user config kept them after a --opencode 1 on 2026-11-20, until cleaned
+# by hand). Only the keys the v2 wrote come out: the v1 keys and everything the user put in
+# the block stay, and a box that never chose 2 (no marker at the start of this run) is not
+# touched at all.
+if [ "${OPENCODE:-1}" -eq 1 ] && [ "${OC_SERVE_MAJOR:-1}" != 2 ] && [ "${OC_WAS_2:-0}" -eq 1 ]; then
+  for OC_V2_CFG in "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json"; do
+    [ -f "$OC_V2_CFG" ] || continue
+    python3 "$REPO_DIR/oc-merge-limits.py" "$OC_V2_CFG" --remove-compaction-v2 \
+      || echo "NOTE: could not take the v2 compaction keys out of $OC_V2_CFG; remove \"keep\" and \"background\" from its \"compaction\" block by hand"
+  done
+fi
+# The auto-continue plugin follows the major when the operator installed one (this repo
+# never puts a plugin in by itself): OpenCode 2 does not run the v1 plugin (module.ts of
+# 2.3.2 requires a default export) and 1.x does not run the v2 one, so a crossing swaps
+# the file. The file taken out is removed only when it is byte-for-byte the copy this repo
+# delivers (cmp -s against extras/opencode); a copy the operator edited is theirs: it is
+# moved next to the plugins dir as <name>.kept-AAAAMMJJ (never over an earlier kept copy),
+# where no major loads it (2.3.2 scans only plugin/ and plugins/ under the config root,
+# plugin/source-directory.ts of v2.3.2; 1.19.6 globs {plugin,plugins}/*.{ts,js} in it,
+# config/plugin.ts of v1.19.6), and a NOTE names the kept path. Going back to 1.x is
+# guarded by OC_WAS_2 like the config rollbacks above: a box that never was in 2 has no
+# v2 plugin of ours to take out.
+OC_PLUGIN_DIR="$HOME/.config/opencode/plugins"
+oc_plugin_take_out() {  # $1 the file to take out of plugins/, $2 the copy this repo delivers for its major
+  if cmp -s "$1" "$2"; then
+    rm -f "$1"
+    return 0
+  fi
+  local base stamp kept n
+  base="$(basename "$1")"
+  stamp="$(date -u +%Y%m%d)"
+  kept="$HOME/.config/opencode/$base.kept-$stamp"
+  n=1
+  while [ -e "$kept" ]; do n=$((n + 1)); kept="$HOME/.config/opencode/$base.kept-$stamp.$n"; done
+  if mv "$1" "$kept"; then
+    echo "NOTE: $1 was not the copy this repo delivers, so it was kept at $kept instead of removed (no major loads a file outside plugins/)"
+  else
+    echo "NOTE: could not move $1 out of the plugins dir; take it out by hand, the major now served does not run it"
+  fi
+}
+if [ "${OC_SERVE_MAJOR:-1}" = "2" ] && [ -f "$OC_PLUGIN_DIR/auto-continue.js" ]; then
+  if install -m 644 "$REPO_DIR/extras/opencode/auto-continue-v2.js" "$OC_PLUGIN_DIR/auto-continue-v2.js"; then
+    oc_plugin_take_out "$OC_PLUGIN_DIR/auto-continue.js" "$REPO_DIR/extras/opencode/auto-continue.js"
+    echo "auto-continue plugin: the OpenCode 2 port is in place ($OC_PLUGIN_DIR/auto-continue-v2.js), the 1.x one out of the plugins dir (2.x does not run it)"
+  else
+    echo "NOTE: could not install the OpenCode 2 auto-continue plugin; by hand: cp $REPO_DIR/extras/opencode/auto-continue-v2.js $OC_PLUGIN_DIR/ && take $OC_PLUGIN_DIR/auto-continue.js out"
+  fi
+elif [ "${OC_SERVE_MAJOR:-1}" != "2" ] && [ "${OC_WAS_2:-0}" -eq 1 ] && [ -f "$OC_PLUGIN_DIR/auto-continue-v2.js" ]; then
+  if install -m 644 "$REPO_DIR/extras/opencode/auto-continue.js" "$OC_PLUGIN_DIR/auto-continue.js"; then
+    oc_plugin_take_out "$OC_PLUGIN_DIR/auto-continue-v2.js" "$REPO_DIR/extras/opencode/auto-continue-v2.js"
+    echo "auto-continue plugin: back to the 1.x one ($OC_PLUGIN_DIR/auto-continue.js), the v2 one out of the plugins dir (1.x does not run it)"
+  else
+    echo "NOTE: could not restore the 1.x auto-continue plugin; by hand: cp $REPO_DIR/extras/opencode/auto-continue.js $OC_PLUGIN_DIR/ && take $OC_PLUGIN_DIR/auto-continue-v2.js out"
+  fi
+fi
+# A 1.x plugin of the person's own is skipped by OpenCode 2 without a word outside its server log:
+# 2.3.2 loads a plugin only when its default export is a definition with an id and an effect or setup
+# function (plugin/module.ts of v2.3.2: "Plugin must export a default definition with an id and an
+# effect or setup function"), and a 1.x plugin exports a function. Found on the reference box on
+# 2026-11-22: a plugin of its owner's had been silent since the move to 2. On a box that serves
+# OpenCode 2 the run names the files of the two plugin directories 2.3.2 scans (plugin/ and plugins/,
+# plugin/source-directory.ts) that do not have that shape, read as text; it touches none of them.
+oc_v1_shaped_plugins() {  # the .js/.ts files of the config's plugin dirs with no v2 default definition
+  python3 - "$HOME/.config/opencode" <<'OCPLUG'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+for d in ("plugin", "plugins"):
+    for f in (sorted((root / d).iterdir()) if (root / d).is_dir() else ()):
+        if not (f.is_file() and f.suffix in (".js", ".ts")):
+            continue
+        try:
+            code = re.sub(r"/\*.*?\*/|//[^\n]*", "", f.read_text(errors="replace"), flags=re.S)
+        except OSError:
+            continue
+        if not (re.search(r"\bexport\s+default\b", code) and re.search(r"\bid\s*:", code)
+                and re.search(r"\b(setup|effect)\s*[:(]", code)):
+            print(f)
+OCPLUG
+}
+if [ "${OC_SERVE_MAJOR:-1}" = "2" ]; then
+  OC_V1_PLUGINS="$(oc_v1_shaped_plugins 2>/dev/null || true)"
+  if [ -n "$OC_V1_PLUGINS" ]; then
+    echo "NOTE: these plugins do not look written for OpenCode 2, which would skip them and say so only in"
+    echo "      its server log (a 2.x plugin default-exports a definition with an id and a setup or effect"
+    echo "      function; a 1.x one exports a function):"
+    printf '%s\n' "$OC_V1_PLUGINS" | sed 's/^/        /'
+    echo "      Port them (extras/opencode/auto-continue-v2.js shows the shape) or move them out of that"
+    echo "      directory; ./install.sh --opencode 1 goes back to the OpenCode that runs them."
+  fi
 fi
 # The rest of this run (the Agent tab's unit, the oc launcher) finds opencode on PATH, and
 # a first install puts it in the shell's PATH the way opencode's own installer does.
@@ -2280,7 +3321,7 @@ if [ -n "$OC_FOUND" ] && [ "$OC_FOUND" -ef "$OC_HOME_BIN" ]; then
   # commented-out one, and an update never wrote it after). A commented-out line is no PATH.
   if [ -z "$OC_ON_PATH" ] && ! grep -qsE '^[^#]*\.opencode/bin' "$HOME/.bashrc"; then
     if [ "$OC_WAS_ABSENT" -eq 1 ]; then
-      printf '\n# opencode, installed by dgx-spark-qwen38 (%s)\nexport PATH="$HOME/.opencode/bin:$PATH"\n' "$OPENCODE_VERSION" >> "$HOME/.bashrc"
+      printf '\n# opencode, installed by dgx-spark-qwen38 (%s)\nexport PATH="$HOME/.opencode/bin:$PATH"\n' "$OC_TARGET_VER" >> "$HOME/.bashrc"
     else
       printf '\n# opencode, put on the PATH by dgx-spark-qwen38\nexport PATH="$HOME/.opencode/bin:$PATH"\n' >> "$HOME/.bashrc"
     fi
@@ -2343,7 +3384,7 @@ OC_PORT="$PROXY_PORT"
 # box (nobody should be offered a model that nothing serves); the model being
 # installed right now always appears. The default model is the one being
 # installed. json.dump writes the file: no hand-escaping.
-OC_27B=0; OC_FLASH=0; OC_KOLIBRI=0; OC_NEMOTRON=0; OC_NEMOTRON_SUPER=0; OC_FLASH_LOCAL=0; OC_ORNITH_122B=0
+OC_27B=0; OC_FLASH=0; OC_KOLIBRI=0; OC_NEMOTRON=0; OC_NEMOTRON_SUPER=0; OC_FLASH_LOCAL=0; OC_ORNITH_122B=0; OC_FLASH_UNSLOTH=0; OC_LFM25=0; OC_LFM3=0; OC_INKLING=0; OC_QWEN4_35B=0
 { [ "$LANE" = "27b" ] || [ -f "$SGL_UNIT_PATH" ]; } && OC_27B=1
 { [ "$LANE" = "flash" ] || [ -f "$FLASH_UNIT_PATH" ]; } && OC_FLASH=1
 # The Kolibri lane is installed at the end of a run (install-kolibri.sh): its provider comes
@@ -2398,6 +3439,58 @@ if [ "$OC_ORNITH_122B" -eq 1 ]; then
   OC_ORNITH_122B_CTX="${OC_ORNITH_122B_PAIR%% *}"; OC_ORNITH_122B_OUT="$(echo "$OC_ORNITH_122B_PAIR" | cut -d' ' -f2)"
   OC_ORNITH_122B_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label ornith-122b 1048576 || true)"
 fi
+# The Qwen3.8 Flash-Next Unsloth GGUF lane, its own provider (its own served model) with its unit.
+[ -f "$FLASH_UNSLOTH_UNIT_PATH" ] && OC_FLASH_UNSLOTH=1
+OC_FLASH_UNSLOTH_CTX=""; OC_FLASH_UNSLOTH_OUT=""; OC_FLASH_UNSLOTH_NAME=""; OC_FLASH_UNSLOTH_WINDOW=""; OC_FLASH_UNSLOTH_TARGET=""
+if [ "$OC_FLASH_UNSLOTH" -eq 1 ]; then
+  # its unit's window, the -c its llama-server takes, and the pair of that window: 262,144 for each request, 1,048,576
+  # with FLASH_UNSLOTH_CONTEXT=1m (decisions 1316 and 1318, 2026-11-12); and the target the unit serves, which the
+  # entry's name says (lanes.sh), its installer's default for a unit that names neither of its two (v1.49); a target
+  # the lane's installer renders later in the run is named once it has (unsloth_clients_follow)
+  OC_FLASH_UNSLOTH_WINDOW="$(llamacpp_window "$FLASH_UNSLOTH_UNIT_PATH")"
+  OC_FLASH_UNSLOTH_TARGET="$(flash_unsloth_target "$FLASH_UNSLOTH_UNIT_PATH" "$REPO_DIR/install-flash-unsloth.sh")"
+  OC_FLASH_UNSLOTH_TARGET="${OC_FLASH_UNSLOTH_TARGET:-$(flash_unsloth_default "$REPO_DIR/install-flash-unsloth.sh")}"
+  OC_FLASH_UNSLOTH_PAIR="$("$REPO_DIR/oc-limits.sh" "$OC_FLASH_UNSLOTH_TARGET" --from "$FLASH_UNSLOTH_UNIT_PATH")" \
+    || die "oc-limits.sh refused ${OC_FLASH_UNSLOTH_TARGET:-the Qwen3.8 Flash-Next Unsloth GGUF lane} (repo bug: please open an issue)"
+  OC_FLASH_UNSLOTH_CTX="${OC_FLASH_UNSLOTH_PAIR%% *}"; OC_FLASH_UNSLOTH_OUT="$(echo "$OC_FLASH_UNSLOTH_PAIR" | cut -d' ' -f2)"
+  OC_FLASH_UNSLOTH_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label "$OC_FLASH_UNSLOTH_TARGET" "${OC_FLASH_UNSLOTH_WINDOW:-262144}" || true)"
+fi
+# The Liquid AI LFM2.5 24B-A2B lane, its own provider (its own served model) with its unit, at its one window.
+[ -f "$LFM25_UNIT_PATH" ] && OC_LFM25=1
+OC_LFM25_CTX=""; OC_LFM25_OUT=""; OC_LFM25_NAME=""
+if [ "$OC_LFM25" -eq 1 ]; then
+  OC_LFM25_PAIR="$("$REPO_DIR/oc-limits.sh" lfm25)" \
+    || die "oc-limits.sh refused lfm25 (repo bug: please open an issue)"
+  OC_LFM25_CTX="${OC_LFM25_PAIR%% *}"; OC_LFM25_OUT="$(echo "$OC_LFM25_PAIR" | cut -d' ' -f2)"
+  OC_LFM25_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label lfm25 131072 || true)"
+fi
+# The Liquid AI LFM3 lane, its own provider (its own served model) with its unit, at its one window.
+[ -f "$LFM3_UNIT_PATH" ] && OC_LFM3=1
+OC_LFM3_CTX=""; OC_LFM3_OUT=""; OC_LFM3_NAME=""
+if [ "$OC_LFM3" -eq 1 ]; then
+  OC_LFM3_PAIR="$("$REPO_DIR/oc-limits.sh" lfm3)" \
+    || die "oc-limits.sh refused lfm3 (repo bug: please open an issue)"
+  OC_LFM3_CTX="${OC_LFM3_PAIR%% *}"; OC_LFM3_OUT="$(echo "$OC_LFM3_PAIR" | cut -d' ' -f2)"
+  OC_LFM3_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label lfm3 262144 || true)"
+fi
+# The Inkling 2 Mini lane, its own provider (its own served model) with its unit, at its one window.
+[ -f "$INKLING_UNIT_PATH" ] && OC_INKLING=1
+OC_INKLING_CTX=""; OC_INKLING_OUT=""; OC_INKLING_NAME=""
+if [ "$OC_INKLING" -eq 1 ]; then
+  OC_INKLING_PAIR="$("$REPO_DIR/oc-limits.sh" inkling)" \
+    || die "oc-limits.sh refused inkling (repo bug: please open an issue)"
+  OC_INKLING_CTX="${OC_INKLING_PAIR%% *}"; OC_INKLING_OUT="$(echo "$OC_INKLING_PAIR" | cut -d' ' -f2)"
+  OC_INKLING_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label inkling 1048576 || true)"
+fi
+# The Qwen4 35B-A3B lane, its own provider (its own served model) with its unit, at its one window.
+[ -f "$QWEN4_35B_UNIT_PATH" ] && OC_QWEN4_35B=1
+OC_QWEN4_35B_CTX=""; OC_QWEN4_35B_OUT=""; OC_QWEN4_35B_NAME=""
+if [ "$OC_QWEN4_35B" -eq 1 ]; then
+  OC_QWEN4_35B_PAIR="$("$REPO_DIR/oc-limits.sh" qwen4-35b)" \
+    || die "oc-limits.sh refused qwen4-35b (repo bug: please open an issue)"
+  OC_QWEN4_35B_CTX="${OC_QWEN4_35B_PAIR%% *}"; OC_QWEN4_35B_OUT="$(echo "$OC_QWEN4_35B_PAIR" | cut -d' ' -f2)"
+  OC_QWEN4_35B_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label qwen4-35b 1048576 || true)"
+fi
 # How much of a conversation survives a compaction verbatim, from the same table.
 OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_CTX")" \
   || die "oc-limits.sh --preserve failed for $OC_CTX (repo bug: please open an issue)"
@@ -2424,6 +3517,16 @@ PY
       || die "oc-limits.sh --preserve failed for $OC_FIT_CTX (repo bug: please open an issue)"
   fi
 fi
+# With no lane at boot (STARTS_NONE), opencode's default stays on the lane it names, the last one
+# loaded, and the compaction with it: pointed back at the text lane, an update took the Agent tab off
+# a lane somebody had started by hand (2026-11-30). The lines of this step read which lane that is
+# from <LANE>_BOOT, set here for them alone; an SGLang text lane has none, and the record names it.
+OC_STAYS=""
+if [ "${STARTS_NONE:-}" = boot ]; then
+  OC_STAYS="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["model"].split("/")[0])' "$CONFIG_DIR/opencode.json" 2>/dev/null || true)"
+  OC_STAYS="${OC_STAYS^^}"; OC_STAYS="${OC_STAYS//-/_}_BOOT"
+  if [[ "$OC_STAYS" =~ ^[A-Z][A-Z0-9_]*$ ]] && [ -n "${!OC_STAYS+x}" ]; then printf -v "$OC_STAYS" 1; else OC_STAYS=""; fi
+fi
 # The Kolibri lane serving at boot: opencode's default is Kolibri (OC_POINT_* below), and the
 # compaction block, global, goes with the default's window, as a switch to it sizes it. Sized
 # from the Qwen lane, a 27B in 1M mode kept 132,000 verbatim against Kolibri's threshold of
@@ -2448,6 +3551,26 @@ fi
 if [ "$ORNITH_122B_BOOT" -eq 1 ] && [ "$OC_ORNITH_122B" -eq 1 ] && [ -n "$OC_ORNITH_122B_CTX" ]; then
   OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_ORNITH_122B_CTX")" \
     || die "oc-limits.sh --preserve failed for $OC_ORNITH_122B_CTX (repo bug: please open an issue)"
+fi
+if [ "$FLASH_UNSLOTH_BOOT" -eq 1 ] && [ "$OC_FLASH_UNSLOTH" -eq 1 ] && [ -n "$OC_FLASH_UNSLOTH_CTX" ]; then
+  OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_FLASH_UNSLOTH_CTX")" \
+    || die "oc-limits.sh --preserve failed for $OC_FLASH_UNSLOTH_CTX (repo bug: please open an issue)"
+fi
+if [ "$LFM25_BOOT" -eq 1 ] && [ "$OC_LFM25" -eq 1 ] && [ -n "$OC_LFM25_CTX" ]; then
+  OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_LFM25_CTX")" \
+    || die "oc-limits.sh --preserve failed for $OC_LFM25_CTX (repo bug: please open an issue)"
+fi
+if [ "$LFM3_BOOT" -eq 1 ] && [ "$OC_LFM3" -eq 1 ] && [ -n "$OC_LFM3_CTX" ]; then
+  OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_LFM3_CTX")" \
+    || die "oc-limits.sh --preserve failed for $OC_LFM3_CTX (repo bug: please open an issue)"
+fi
+if [ "$INKLING_BOOT" -eq 1 ] && [ "$OC_INKLING" -eq 1 ] && [ -n "$OC_INKLING_CTX" ]; then
+  OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_INKLING_CTX")" \
+    || die "oc-limits.sh --preserve failed for $OC_INKLING_CTX (repo bug: please open an issue)"
+fi
+if [ "$QWEN4_35B_BOOT" -eq 1 ] && [ "$OC_QWEN4_35B" -eq 1 ] && [ -n "$OC_QWEN4_35B_CTX" ]; then
+  OC_KEEP="$("$REPO_DIR/oc-limits.sh" --preserve "$OC_QWEN4_35B_CTX")" \
+    || die "oc-limits.sh --preserve failed for $OC_QWEN4_35B_CTX (repo bug: please open an issue)"
 fi
 # The other engine's limits, for when both providers are present: the 27B block
 # keeps its context-mode limits, flash always serves its native window. A flash install
@@ -2478,6 +3601,8 @@ case "$(grep -oE -- '--model-path [^ ]+' "$SGL_UNIT_PATH" 2>/dev/null | head -1 
   "$UNC_REPO")    OC_27B_TARGET=uncensored ;;
   "$FP8_REPO")    OC_27B_TARGET=fp8 ;;
   "$UNCFP8_REPO") OC_27B_TARGET=uncensored-fp8 ;;
+  "$ARETE_REPO")  OC_27B_TARGET=arete ;;
+  "$DAISYROSE_REPO") OC_27B_TARGET=daisyrose ;;
 esac
 OC_27B_WINDOW=262144; [ "$OC_27B_MODE" = "1m" ] && OC_27B_WINDOW=1010000
 OC_27B_NAME="$(python3 "$REPO_DIR/oc-point-default.py" --label "$OC_27B_TARGET" "$OC_27B_WINDOW" || true)"
@@ -2517,7 +3642,19 @@ OC_FLASH_LOCAL="$OC_FLASH_LOCAL" OC_FLASH_LOCAL_CTX="$OC_FLASH_LOCAL_CTX" OC_FLA
 OC_FLASH_LOCAL_NAME="$OC_FLASH_LOCAL_NAME" OC_FLASH_LOCAL_BOOT="$FLASH_LOCAL_BOOT" \
 OC_ORNITH_122B="$OC_ORNITH_122B" OC_ORNITH_122B_CTX="$OC_ORNITH_122B_CTX" OC_ORNITH_122B_OUT="$OC_ORNITH_122B_OUT" \
 OC_ORNITH_122B_NAME="$OC_ORNITH_122B_NAME" OC_ORNITH_122B_BOOT="$ORNITH_122B_BOOT" \
+OC_FLASH_UNSLOTH="$OC_FLASH_UNSLOTH" OC_FLASH_UNSLOTH_CTX="$OC_FLASH_UNSLOTH_CTX" OC_FLASH_UNSLOTH_OUT="$OC_FLASH_UNSLOTH_OUT" \
+OC_FLASH_UNSLOTH_NAME="$OC_FLASH_UNSLOTH_NAME" OC_FLASH_UNSLOTH_BOOT="$FLASH_UNSLOTH_BOOT" \
+OC_LFM25="$OC_LFM25" OC_LFM25_CTX="$OC_LFM25_CTX" OC_LFM25_OUT="$OC_LFM25_OUT" \
+OC_LFM25_NAME="$OC_LFM25_NAME" OC_LFM25_BOOT="$LFM25_BOOT" \
+OC_LFM3="$OC_LFM3" OC_LFM3_CTX="$OC_LFM3_CTX" OC_LFM3_OUT="$OC_LFM3_OUT" \
+OC_LFM3_NAME="$OC_LFM3_NAME" OC_LFM3_BOOT="$LFM3_BOOT" \
+OC_INKLING="$OC_INKLING" OC_INKLING_CTX="$OC_INKLING_CTX" OC_INKLING_OUT="$OC_INKLING_OUT" \
+OC_INKLING_NAME="$OC_INKLING_NAME" OC_INKLING_BOOT="$INKLING_BOOT" \
+OC_QWEN4_35B="$OC_QWEN4_35B" OC_QWEN4_35B_CTX="$OC_QWEN4_35B_CTX" OC_QWEN4_35B_OUT="$OC_QWEN4_35B_OUT" \
+OC_QWEN4_35B_NAME="$OC_QWEN4_35B_NAME" OC_QWEN4_35B_BOOT="$QWEN4_35B_BOOT" \
 OC_KEEP="$OC_KEEP" OC_PIN="$OPENCODE_PIN" OC_DENY="$(python3 "$REPO_DIR/oc-merge-limits.py" --deny-permission)" \
+OC_DENY_V2="$(python3 "$REPO_DIR/oc-merge-limits.py" --deny-permissions)" \
+OC_MAJOR="${OC_SERVE_MAJOR:-${OPENCODE_MAJOR:-1}}" \
 OC_CONFIG_DIR="$CONFIG_DIR" python3 - <<'PYEOF' || die "could not write the opencode provider config"
 import json
 import os
@@ -2630,6 +3767,52 @@ if os.environ.get("OC_ORNITH_122B") == "1":
     providers["ornith-122b"] = oco.provider(base_url, f"{cfg_dir}/api-key",
                                             int(os.environ["OC_ORNITH_122B_CTX"]), int(os.environ["OC_ORNITH_122B_OUT"]),
                                             os.environ.get("OC_ORNITH_122B_NAME") or "Ornith 1.5 122B (local, 1M)")
+if os.environ.get("OC_FLASH_UNSLOTH") == "1":
+    # one definition, shared with switch-model.sh (oc-flash-unsloth.py says why)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oc_flash_unsloth", os.path.join(os.environ["OC_REPO_DIR"], "oc-flash-unsloth.py"))
+    ocu = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ocu)
+    providers["flash-unsloth"] = ocu.provider(base_url, f"{cfg_dir}/api-key",
+                                              int(os.environ["OC_FLASH_UNSLOTH_CTX"]), int(os.environ["OC_FLASH_UNSLOTH_OUT"]),
+                                              os.environ.get("OC_FLASH_UNSLOTH_NAME")
+                                              or "Qwen3.8-Flash-Next Unsloth UD-Q4_K_XL + DFlash2 (local, 262K)")
+if os.environ.get("OC_LFM25") == "1":
+    # one definition, shared with switch-model.sh (oc-lfm25.py says why)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oc_lfm25", os.path.join(os.environ["OC_REPO_DIR"], "oc-lfm25.py"))
+    ocl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ocl)
+    providers["lfm25"] = ocl.provider(base_url, f"{cfg_dir}/api-key",
+                                      int(os.environ["OC_LFM25_CTX"]), int(os.environ["OC_LFM25_OUT"]),
+                                      os.environ.get("OC_LFM25_NAME") or "Liquid AI LFM2.5 24B-A2B (local, 131K)")
+if os.environ.get("OC_LFM3") == "1":
+    # one definition, shared with switch-model.sh (oc-lfm3.py says why)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oc_lfm3", os.path.join(os.environ["OC_REPO_DIR"], "oc-lfm3.py"))
+    oc3 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oc3)
+    providers["lfm3"] = oc3.provider(base_url, f"{cfg_dir}/api-key",
+                                     int(os.environ["OC_LFM3_CTX"]), int(os.environ["OC_LFM3_OUT"]),
+                                     os.environ.get("OC_LFM3_NAME") or "Liquid AI LFM3 (local, 262K)")
+if os.environ.get("OC_INKLING") == "1":
+    # one definition, shared with switch-model.sh (oc-inkling.py says why)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oc_inkling", os.path.join(os.environ["OC_REPO_DIR"], "oc-inkling.py"))
+    oci = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oci)
+    providers["inkling"] = oci.provider(base_url, f"{cfg_dir}/api-key",
+                                        int(os.environ["OC_INKLING_CTX"]), int(os.environ["OC_INKLING_OUT"]),
+                                        os.environ.get("OC_INKLING_NAME") or "Inkling 2 Mini (local, 1M)")
+if os.environ.get("OC_QWEN4_35B") == "1":
+    # one definition, shared with switch-model.sh (oc-qwen4-35b.py says why)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("oc_qwen4_35b", os.path.join(os.environ["OC_REPO_DIR"], "oc-qwen4-35b.py"))
+    ocq4 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ocq4)
+    providers["qwen4-35b"] = ocq4.provider(base_url, f"{cfg_dir}/api-key",
+                                           int(os.environ["OC_QWEN4_35B_CTX"]), int(os.environ["OC_QWEN4_35B_OUT"]),
+                                           os.environ.get("OC_QWEN4_35B_NAME") or "Qwen4 35B-A3B (local, 1M)")
 
 default = "flashnext/qwen3.8-flash-next" if lane == "flash" else "qwen38/qwen3.8-27b"
 if os.environ.get("OC_KOLIBRI_BOOT") == "1" and "kolibri" in providers:
@@ -2642,6 +3825,16 @@ if os.environ.get("OC_FLASH_LOCAL_BOOT") == "1" and "flash-local" in providers:
     default = "flash-local/qwen3.8-flash-next-fp4"
 if os.environ.get("OC_ORNITH_122B_BOOT") == "1" and "ornith-122b" in providers:
     default = "ornith-122b/ornith-1.5-122b"
+if os.environ.get("OC_FLASH_UNSLOTH_BOOT") == "1" and "flash-unsloth" in providers:
+    default = "flash-unsloth/qwen3.8-flash-next-unsloth"
+if os.environ.get("OC_LFM25_BOOT") == "1" and "lfm25" in providers:
+    default = "lfm25/lfm2.5-24b-a2b"
+if os.environ.get("OC_LFM3_BOOT") == "1" and "lfm3" in providers:
+    default = "lfm3/lfm3-1.7b"
+if os.environ.get("OC_INKLING_BOOT") == "1" and "inkling" in providers:
+    default = "inkling/inkling-2-mini"
+if os.environ.get("OC_QWEN4_35B_BOOT") == "1" and "qwen4-35b" in providers:
+    default = "qwen4-35b/qwen4-35b-a3b"
 # Compaction is global in opencode.json, not per-model, so it is sized from the
 # INSTALLED target (oc-limits.sh --preserve) and rewritten by every install and
 # switch. preserve_recent_tokens exists because opencode's own default clamps it
@@ -2652,17 +3845,42 @@ if os.environ.get("OC_ORNITH_122B_BOOT") == "1" and "ornith-122b" in providers:
 # it), which changes the history the engine cached, so the next turn recomputes
 # everything after the first cleared output (2026-10-13: 232 of 527 tool parts
 # cleared in a 410K-token session). Room is made by compaction instead.
+# OpenCode 2 reads its own shape there (schema config/compaction.ts of 2.3.2): keep.tokens
+# is what the v1 key mapped to (the legacy key still lands, deprecated), prune does not
+# exist in 2.x, and background (default true since 2.3.1) precomputes the summary while
+# the context nears the ceiling, reading the just-processed prefix from the prompt cache,
+# so the automatic compaction swaps it in at once instead of waiting for a summary. It is
+# pinned here because the v2 auto-continue port relies on the runner resuming after an
+# auto compaction with that swap, and a default that flips would only show up as a stall.
+if os.environ.get("OC_MAJOR") == "2":
+    compaction = {"keep": {"tokens": int(os.environ["OC_KEEP"])}, "background": True}
+else:
+    compaction = {"preserve_recent_tokens": int(os.environ["OC_KEEP"]), "prune": False}
 doc = {"$schema": "https://opencode.ai/config.json", "provider": providers,
-       "compaction": {"preserve_recent_tokens": int(os.environ["OC_KEEP"]), "prune": False},
+       "compaction": compaction,
        "model": default, "small_model": default}
 # Cohere's report (2026-10-26): the shell rules for its hosts, under a key of their own, as
 # oc-merge-limits.py --deny-permission gives them (OC_DENY). opencode merges this file over the
 # user's own config for oc and the Agent tab, so they come after the user's rules there, but for
 # a key added after the block in a global config that holds it too: opencode keeps a key where
-# the first config had it (review, 2026-10-29, docs/agents-and-network.md). An OC_DENY that is
-# set but empty stops here.
+# the first config had it (review, 2026-10-29, docs/agents-and-network.md). OpenCode 2 does not
+# read "permission": its ordered "permissions" array gets the same rules from OC_DENY_V2, last.
+# An OC_DENY or OC_DENY_V2 that is set but empty stops here. The v2 keys are written ONLY for a
+# box that chose OpenCode 2 (OC_MAJOR=2): OpenCode 1.19.5 refuses to start when a config holds
+# "permissions" at all ("V2 permissions are not supported by OpenCode V1", measured 2026-11-14).
 if os.environ.get("OC_DENY") is not None:
     doc["permission"] = json.loads(os.environ["OC_DENY"])
+if os.environ.get("OC_DENY_V2") is not None and os.environ.get("OC_MAJOR") == "2":
+    doc["permissions"] = json.loads(os.environ["OC_DENY_V2"])
+    # the outside services, cut for the Agent tab: session sharing and the web search tool.
+    # opencode's own hosted provider stays listed, with its free models, beside this box's,
+    # as 1.x lists it: v1.56.0 to v1.59.0 denied it here ("policies", provider.use) and its
+    # free models left the Agent tab's picker (decision 1595, 2026-11-25). The default and
+    # the small model above stay this box's lane, so a prompt goes to the cloud only when a
+    # model of it is picked; "disabled_providers": ["opencode"] in the user's own config
+    # keeps it out (2.x reads it as that same deny, config/normalize.ts of 2.3.2).
+    doc["share"] = "disabled"
+    doc["websearch"] = False
 # With the version pinned, opencode looks for no update at all: false, the JSON boolean
 # (its schema takes a boolean or "notify", not the string "false"). With any other value
 # 1.19's TUI checks every 10 minutes and, once it is on the newest 1.x, shows "/update to
@@ -2671,7 +3889,10 @@ if os.environ.get("OC_DENY") is not None:
 # Agent tab's relay is written for. Up to 1.18, unset meant opencode installed its own
 # patch releases (see the OPENCODE_VERSION pin).
 if os.environ.get("OC_PIN") == "1":
-    doc["autoupdate"] = False
+    if os.environ.get("OC_MAJOR") == "2":
+        doc["update"] = "disable"     # the v2 key; "disable" is its literal for "no update"
+    else:
+        doc["autoupdate"] = False
 # written only when it changes, so its date says when it last did: opencode-web is
 # restarted below only for a config newer than it
 text = json.dumps(doc, indent=2) + "\n"
@@ -2681,14 +3902,25 @@ try:
 except OSError:
     same = False
 if not same:
-    with open(f"{cfg_dir}/opencode.json", "w") as f:
+    # whole or not at all: a disk that filled left half a config, opencode and the Agent tab down with it
+    with open(f"{cfg_dir}/opencode.json.new", "w") as f:
         f.write(text)
+    os.replace(f"{cfg_dir}/opencode.json.new", f"{cfg_dir}/opencode.json")
 print(f"{'kept' if same else 'wrote'} {cfg_dir}/opencode.json (default {default}, "
       f"providers: {', '.join(providers) or 'none'})")
 PYEOF
 echo "opencode limits: context $OC_CTX, output $OC_OUT, port $OC_PORT"
-# opencode's threshold is limit.input - min(20,000, limit.output) (see oc-limits.sh)
-echo "  compaction fires at $((OC_CTX - (OC_OUT < 20000 ? OC_OUT : 20000))) tokens and keeps $OC_KEEP verbatim"
+if [ "${OC_SERVE_MAJOR:-1}" = "2" ]; then
+  # OpenCode 2 keeps 15% of the window free before auto compaction, at least 16,000 tokens
+  # above a 32,000-token window (calculateCeiling, packages/core/src/session/compaction.ts
+  # of 2.3.2), and keeps OC_KEEP verbatim beside the summary (keep.tokens)
+  OC_BUF=$((OC_CTX * 15 / 100))
+  if [ "$OC_CTX" -ge 32000 ] && [ "$OC_BUF" -lt 16000 ]; then OC_BUF=16000; fi
+  echo "  compaction fires at $((OC_CTX - OC_BUF)) tokens and keeps $OC_KEEP verbatim (keep.tokens, background summary on)"
+else
+  # opencode's threshold is limit.input - min(20,000, limit.output) (see oc-limits.sh)
+  echo "  compaction fires at $((OC_CTX - (OC_OUT < 20000 ? OC_OUT : 20000))) tokens and keeps $OC_KEEP verbatim"
+fi
 OC_USER_CFG="$HOME/.config/opencode/opencode.json"
 # A box with no opencode config of its own gets this one. There is nothing to merge
 # into and nothing of the user's to keep, and nothing else points opencode at the file
@@ -2699,7 +3931,7 @@ if [ ! -e "$OC_USER_CFG" ]; then
   install -m 644 "$CONFIG_DIR/opencode.json" "$OC_USER_CFG"
   echo "  no opencode config yet: installed this repo's at $OC_USER_CFG"
   # the copy carries the shell rules for the hosts of Cohere's report already (deny_permission)
-elif ! grep -qsE '"(qwen38|flashnext|kolibri|nemotron|nemotron-super|flash-local|ornith-122b)"' "$OC_USER_CFG"; then
+elif ! grep -qsE '"(qwen38|flashnext|kolibri|nemotron|nemotron-super|flash-local|ornith-122b|flash-unsloth|lfm25|lfm3|inkling|qwen4-35b)"' "$OC_USER_CFG"; then
   # the user's own config, with none of this repo's providers in it: theirs to merge
   echo "  your $OC_USER_CFG has no provider for this box: merge the \"qwen38\" (or \"flashnext\")"
   echo "  block from $CONFIG_DIR/opencode.json into it (docs/opencode.md). oc and the Agent tab"
@@ -2714,6 +3946,20 @@ else
   # plain opencode reads this file alone: the shell rules for the hosts of Cohere's report go
   # last in it (docs/agents-and-network.md)
   python3 "$REPO_DIR/oc-merge-limits.py" "$OC_USER_CFG" --deny-bash || true
+  # OpenCode 2 does not read that block at all, and its own "permissions" array must not go
+  # into a file 1.x still reads (1.19.5 stops on it, measured 2026-11-14): the v2 array is
+  # written only on a box that chose --opencode 2, and taken back out by the rollback above.
+  if [ "${OC_SERVE_MAJOR:-1}" = "2" ]; then
+    python3 "$REPO_DIR/oc-merge-limits.py" "$OC_USER_CFG" --deny-permissions || true
+  fi
+fi
+# A fresh install of v1.56.0 to v1.59.0 copied the generated config here with its deny on opencode's
+# hosted provider, which kept that provider's free models out of the Agent tab's picker (decision 1595).
+# That deny goes when the file is still that copy, whether it lists this box's providers or a purge took
+# them out; a deny of the user's own stays, said in a NOTE (oc-merge-limits.py --remove-provider-deny).
+# Only a file that names "policies" at all is read: on every other box nothing runs, and nothing is said.
+if grep -qs '"policies"' "$OC_USER_CFG"; then
+  python3 "$REPO_DIR/oc-merge-limits.py" "$OC_USER_CFG" --remove-provider-deny || true
 fi
 # An existing opencode.json keeps the user's other providers, but its limits for
 # THIS lane must follow the served engine (v1.5.2: a flash conversation allowed
@@ -2764,10 +4010,20 @@ if [ -f "$OC_USER_CFG" ]; then
   fi
   # The Qwen3.8 Flash-Next FP4-Local lane's pair follows its unit's window (FLASH_LOCAL_CONTEXT=1m): --add-providers
   # above adds a missing provider only, and the compaction block is sized from this pair when the lane boots (second
-  # review of v1.45.2)
+  # review of v1.45.2). A config edited by hand that refuses the pair is said, as switch-model.sh says it: the update
+  # kept the old pair without a word (code review of v1.48.0, 2026-11-12). Its 3, "not in path: nothing to merge", is a
+  # config of the user's own with neither entry, and says nothing (review of v1.48.0, 2026-11-13)
   if [ "$OC_FLASH_LOCAL" -eq 1 ] && [ -n "$OC_FLASH_LOCAL_CTX" ]; then
     python3 "$REPO_DIR/oc-merge-limits.py" "$OC_USER_CFG" flash-local qwen3.8-flash-next-fp4 \
-      "$OC_FLASH_LOCAL_CTX" "$OC_FLASH_LOCAL_OUT" >/dev/null || true
+      "$OC_FLASH_LOCAL_CTX" "$OC_FLASH_LOCAL_OUT" >/dev/null \
+      || { [ $? -eq 3 ] || echo "NOTE: could not update the Qwen3.8 Flash-Next FP4-Local limits in $OC_USER_CFG; check them by hand ($OC_FLASH_LOCAL_CTX $OC_FLASH_LOCAL_OUT)"; }
+  fi
+  # and the Qwen3.8 Flash-Next Unsloth GGUF lane's follows its unit's window the same way (2026-11-12: 262,144 by
+  # default, 1,048,576 in its 1M mode)
+  if [ "${OC_FLASH_UNSLOTH:-0}" -eq 1 ] && [ -n "${OC_FLASH_UNSLOTH_CTX:-}" ]; then
+    python3 "$REPO_DIR/oc-merge-limits.py" "$OC_USER_CFG" flash-unsloth qwen3.8-flash-next-unsloth \
+      "$OC_FLASH_UNSLOTH_CTX" "$OC_FLASH_UNSLOTH_OUT" >/dev/null \
+      || { [ $? -eq 3 ] || echo "NOTE: could not update the Qwen3.8 Flash-Next Unsloth GGUF limits in $OC_USER_CFG; check them by hand ($OC_FLASH_UNSLOTH_CTX $OC_FLASH_UNSLOTH_OUT)"; }
   fi
 fi
 # The default model and the served entry's picker name follow the install, not
@@ -2796,11 +4052,32 @@ if [ "$ORNITH_122B_BOOT" -eq 1 ] && [ "$OC_ORNITH_122B" -eq 1 ]; then
   # the Ornith 1.5 122B lane is this box's lane: opencode's default stays on it
   OC_POINT_LANE=ornith-122b; OC_POINT_CHOICE=ornith-122b; OC_POINT_WINDOW=1048576
 fi
+if [ "$FLASH_UNSLOTH_BOOT" -eq 1 ] && [ "$OC_FLASH_UNSLOTH" -eq 1 ]; then
+  # the Qwen3.8 Flash-Next Unsloth GGUF lane is this box's lane: opencode's default stays on it
+  OC_POINT_LANE=flash-unsloth; OC_POINT_CHOICE="$OC_FLASH_UNSLOTH_TARGET"; OC_POINT_WINDOW="${OC_FLASH_UNSLOTH_WINDOW:-262144}"
+fi
+if [ "$LFM25_BOOT" -eq 1 ] && [ "$OC_LFM25" -eq 1 ]; then
+  # the Liquid AI LFM2.5 24B-A2B lane is this box's lane: opencode's default stays on it
+  OC_POINT_LANE=lfm25; OC_POINT_CHOICE=lfm25; OC_POINT_WINDOW=131072
+fi
+if [ "$LFM3_BOOT" -eq 1 ] && [ "$OC_LFM3" -eq 1 ]; then
+  # the Liquid AI LFM3 lane is this box's lane: opencode's default stays on it
+  OC_POINT_LANE=lfm3; OC_POINT_CHOICE=lfm3; OC_POINT_WINDOW=262144
+fi
+if [ "$INKLING_BOOT" -eq 1 ] && [ "$OC_INKLING" -eq 1 ]; then
+  # the Inkling 2 Mini lane is this box's lane: opencode's default stays on it
+  OC_POINT_LANE=inkling; OC_POINT_CHOICE=inkling; OC_POINT_WINDOW=1048576
+fi
+if [ "$QWEN4_35B_BOOT" -eq 1 ] && [ "$OC_QWEN4_35B" -eq 1 ]; then
+  # the Qwen4 35B-A3B lane is this box's lane: opencode's default stays on it
+  OC_POINT_LANE=qwen4-35b; OC_POINT_CHOICE=qwen4-35b; OC_POINT_WINDOW=1048576
+fi
 python3 "$REPO_DIR/oc-point-default.py" "$CONFIG_DIR/opencode.json" "$OC_POINT_LANE" "$OC_POINT_CHOICE" "$OC_POINT_WINDOW" \
   || die "could not point the generated opencode config at the installed lane"
 if [ -f "$OC_USER_CFG" ]; then
   python3 "$REPO_DIR/oc-point-default.py" "$OC_USER_CFG" "$OC_POINT_LANE" "$OC_POINT_CHOICE" "$OC_POINT_WINDOW" || true
 fi
+[ -z "${OC_STAYS:-}" ] || printf -v "$OC_STAYS" 0
 # pi and omp (docs/pi.md): their files are regenerated from the opencode.json written above, as
 # switch-model.sh does after a switch (block 4f), and only on a box that asked for them once
 # (./pi-gen.py made the directories). An update left them behind it: v1.30.0's changed Kolibri's
@@ -2848,7 +4125,52 @@ if [ -n "$OC_FOREIGN" ]; then
   echo "NOTE: an unrelated 'oc' command exists at $OC_FOREIGN; not installing the launcher."
   # OPENCODE_CONFIG as the launcher sets it: without it opencode sends the prompts to its
   # own hosted model when the global config names no provider for this box (2026-09-23)
-  echo "      Launch opencode with:  OPENCODE_CONFIG=$CONFIG_DIR/opencode.json OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=$OC_OUT_CAP opencode --yolo"
+  if [ "${OC_SERVE_MAJOR:-1}" = 2 ]; then
+    echo "      Launch opencode with:  OPENCODE_CONFIG=$CONFIG_DIR/opencode.json opencode --auto"
+    echo "      (OpenCode 2 has no cap to lift: the answer length follows the model's"
+    echo "       limit.output, measured on 2.3.0 the 2026-11-14, and --yolo is not a flag of it)"
+  else
+    echo "      Launch opencode with:  OPENCODE_CONFIG=$CONFIG_DIR/opencode.json OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=$OC_OUT_CAP opencode --yolo"
+  fi
+elif [ "${OC_SERVE_MAJOR:-1}" = 2 ]; then
+  mkdir -p "$HOME/.local/bin"
+  cat > "$OC_BIN" <<OCWRAP2
+#!/bin/bash
+# oc launcher installed by dgx-spark-qwen38: opencode wired to the local server.
+# This one starts OpenCode 2 (the ./install.sh --opencode 2 choice). It has no
+# 32,000-token cap to lift: the answer length follows the model's limit.output
+# in the config (max_completion_tokens, measured on 2.3.0 the 2026-11-14), and
+# --yolo is not a flag of OpenCode 2. --auto approves every tool call no rule
+# denies; the guard denies for the hosts of Cohere's report hold in the config's
+# ordered "permissions" and, for the Agent unit, in the content it injects last.
+# The box's providers and default model, over whatever the global opencode config
+# says (opencode loads OPENCODE_CONFIG after it). Without this, a config with no
+# provider for this box sent oc's prompts to opencode's own hosted model (2026-09-23).
+[ -f "$CONFIG_DIR/opencode.json" ] && export OPENCODE_CONFIG="\${OPENCODE_CONFIG:-$CONFIG_DIR/opencode.json}"
+# OpenCode 2 reads CLAUDE.md of every directory without AGENTS.md, and ~/.claude/CLAUDE.md
+# as the global fallback, into EVERY prompt (2.3.1; measured on 2.3.2 in a sandbox: both
+# files land in the system message of each request). On a box that is the owner's private
+# file leaving in every prompt, so the documented switch skips every CLAUDE.md (read at
+# server start, packages/cli/src/server-process.ts of 2.3.2; docs/instructions). "0" is not
+# truthy there, so setting it to 0 brings them back.
+export OPENCODE_DISABLE_CLAUDE_CODE_PROMPT="\${OPENCODE_DISABLE_CLAUDE_CODE_PROMPT:-1}"
+# the copy install.sh put in ~/.opencode/bin first: a 1.x from npm or Homebrew earlier on the PATH
+# cannot read this config (review of v1.56.0, finding 5); the PATH only when that copy is absent
+OPENCODE_BIN="\$HOME/.opencode/bin/opencode"
+[ -x "\$OPENCODE_BIN" ] || OPENCODE_BIN="\$(command -v opencode || true)"
+[ -n "\$OPENCODE_BIN" ] || OPENCODE_BIN="\$HOME/.opencode/bin/opencode"
+if [ ! -x "\$OPENCODE_BIN" ]; then
+  echo "oc: opencode is not installed. Re-run ./install.sh in $REPO_DIR: it installs the opencode this repo tests ($OPENCODE2_VERSION)." >&2
+  exit 127
+fi
+if [ "\$( { "\$OPENCODE_BIN" --version 2>/dev/null || true; } | tail -1 | { grep -Eo '[0-9]+\\.[0-9]+\\.[0-9]+' || true; } | tail -1 | cut -d. -f1 )" != "2" ]; then
+  echo "oc: \$OPENCODE_BIN is not OpenCode 2, but this box chose ./install.sh --opencode 2. Re-run ./install.sh, or remove the other opencode from your PATH." >&2
+fi
+# --auto goes LAST: opencode's parser rejects global flags before a
+# subcommand (opencode --auto run ... prints the help instead of running)
+exec "\$OPENCODE_BIN" "\$@" --auto
+OCWRAP2
+  chmod +x "$OC_BIN"
 else
   mkdir -p "$HOME/.local/bin"
   cat > "$OC_BIN" <<OCWRAP
@@ -3045,7 +4367,10 @@ fi
 # and defaults to a bf16 KV cache that costs about half the pool (measured on the
 # reference box, same 1m unit: 771,139 tokens with the flag, 382,706 without). So
 # the FP8 pair asks for it explicitly, which is what the reference box has served
-# since 2026-08-31 and what every FP8 pool number in this repo was measured on.
+# since 2026-08-31 and what every FP8 pool number in this repo was measured on. Arete's
+# and DaisyRose's NVFP4 declare none, and get the lane's declaration in their config
+# (apply_context_configs), not this flag, which would put the draft's cache in fp8 too
+# (patch-kv.py).
 case "$MODEL_CHOICE" in
   fp8|uncensored-fp8) KV_CACHE_ARGS="--kv-cache-dtype fp8_e4m3 " ;;
   *)                  KV_CACHE_ARGS="" ;;
@@ -3108,7 +4433,7 @@ render_tpl() {  # $1 template file; substituted result on stdout
 # a mktemp and its rm left the rendered file in /tmp (2026-10-03). Subshells reset the trap.
 RENDERED=()
 forget_rendered(){ local f; for f in "${RENDERED[@]}"; do if [ -f "$f" ]; then rm -f -- "$f"; fi; done; return 0; }
-trap 'forget_rendered; forget_run_mark' EXIT
+trap 'forget_rendered; forget_run_mark; forget_sudo_keeper' EXIT
 if [ "$LANE" = "flash" ]; then
   mkdir -p "$PLE_DIR"
   # The docker-run command lives in a plain launch script, not in ExecStart:
@@ -3122,8 +4447,29 @@ if [ "$LANE" = "flash" ]; then
   # said as it is: an update that changed nothing here read "wrote" all the same
   if cmp -s "$TMP_LAUNCH" "$CONFIG_DIR/launch-flash.sh"; then
     echo "launch script unchanged: $CONFIG_DIR/launch-flash.sh"
+    rm -f "$CONFIG_DIR/pending/launch-flash.sh" "$CONFIG_DIR/pending/qwen38-flash.service" \
+          "$CONFIG_DIR/pending/qwen38-flash.service.needs" "$CONFIG_DIR/pending/qwen38-flash.service.base"
+  elif [ "${PENDING_PUT:-0}" = 1 ] && [ -f "$CONFIG_DIR/launch-flash.sh" ] && unit_put_waits "$TMP_LAUNCH" "$CONFIG_DIR/launch-flash.sh"; then
+    # the flash lane's serving command is its launcher (lanes.sh's unit_put says why a new one waits): kept as it is,
+    # the new one waits for the lane's Load beside the unit in place, which is noted as waiting with what it lacks.
+    # The wait is lanes.sh's unit_put_waits, the same decision as unit_put's, not a second copy of it (fourth
+    # review of v1.52.0, 2026-11-19, GLM 5.3: this branch's own test read an "unknown" line of a docker that did
+    # not answer as "the launcher in place lacks its image", and the new launcher went in place)
+    mkdir -p "$CONFIG_DIR/pending"
+    install -m 755 "$TMP_LAUNCH" "$CONFIG_DIR/pending/launch-flash.sh"
+    unit_needs "$TMP_LAUNCH" > "$CONFIG_DIR/pending/qwen38-flash.service.needs"
+    sha256sum "$CONFIG_DIR/launch-flash.sh" | cut -d' ' -f1 > "$CONFIG_DIR/pending/qwen38-flash.service.base"
+    cp "/etc/systemd/system/qwen38-flash.service" "$CONFIG_DIR/pending/qwen38-flash.service" 2>/dev/null \
+      || cp "$TMP_LAUNCH" "$CONFIG_DIR/pending/qwen38-flash.service"
+    echo "its new launch script waits for its Load, the one in place kept: it lacks $(unit_pending_says qwen38-flash.service) (decision 1408)"
   else
-    install -m 755 "$TMP_LAUNCH" "$CONFIG_DIR/launch-flash.sh"
+    put_whole "$TMP_LAUNCH" "$CONFIG_DIR/launch-flash.sh"
+    # the new launcher is in place and reads what the box has: a wait of an earlier run (rendered against
+    # another launcher) is cleared here, as the unchanged branch above and unit_put's unit_pending_clear do
+    # (fifth review of v1.52.0, 2026-11-19, GLM 5.3: it stayed, and the Load then prepared for a launcher
+    # never posed, then dropped the wait as stale)
+    rm -f "$CONFIG_DIR/pending/launch-flash.sh" "$CONFIG_DIR/pending/qwen38-flash.service" \
+          "$CONFIG_DIR/pending/qwen38-flash.service.needs" "$CONFIG_DIR/pending/qwen38-flash.service.base"
     echo "wrote $CONFIG_DIR/launch-flash.sh"
   fi
   rm -f "$TMP_LAUNCH"
@@ -3135,6 +4481,7 @@ apply_context_configs              # the configs, then at once the unit that rea
 # only in the lines naming the other lanes keeps its date (lanes.sh unit_put)
 UNIT_PUT="$(unit_put "$TMP_UNIT" "/etc/systemd/system/$UNIT_NAME")"
 [ "$UNIT_PUT" != deps ] || echo "unit updated: only the lines naming the other lanes changed, which the engine does not read"
+[ "$UNIT_PUT" != pending ] || echo "its new unit waits for its Load, the one in place kept: it lacks $(unit_pending_says "/etc/systemd/system/$UNIT_NAME") (decision 1408)"
 rm -f "$TMP_UNIT"
 # Cross-engine switch: exactly one serving unit may start at boot. The other
 # engine's unit (if present) is disabled now and stopped at step 9, right
@@ -3187,6 +4534,34 @@ if [ -z "$SECONDARY" ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && systemctl is-enabled 
   echo "disabling the Ornith 1.5 122B lane at boot (unit kept, switch back anytime from the cockpit)"
   sudo systemctl disable qwen38-ornith-122b.service
 fi
+if [ -z "$SECONDARY" ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-flash-unsloth.service 2>/dev/null; then
+  echo "disabling the Qwen3.8 Flash-Next Unsloth GGUF lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-flash-unsloth.service
+fi
+if [ -z "$SECONDARY" ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-image-h3.service 2>/dev/null; then
+  echo "disabling the MiniMax-H3-Image lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-image-h3.service
+fi
+if [ -z "$SECONDARY" ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-transcribe.service 2>/dev/null; then
+  echo "disabling the NVIDIA Nemotron Transcribe lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-transcribe.service
+fi
+if [ -z "$SECONDARY" ] && [ "$LFM25_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-lfm25.service 2>/dev/null; then
+  echo "disabling the Liquid AI LFM2.5 24B-A2B lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-lfm25.service
+fi
+if [ -z "$SECONDARY" ] && [ "$LFM3_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-lfm3.service 2>/dev/null; then
+  echo "disabling the Liquid AI LFM3 lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-lfm3.service
+fi
+if [ -z "$SECONDARY" ] && [ "$INKLING_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-inkling.service 2>/dev/null; then
+  echo "disabling the Inkling 2 Mini lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-inkling.service
+fi
+if [ -z "$SECONDARY" ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && systemctl is-enabled --quiet qwen38-qwen4-35b.service 2>/dev/null; then
+  echo "disabling the Qwen4 35B-A3B lane at boot (unit kept, switch back anytime from the cockpit)"
+  sudo systemctl disable qwen38-qwen4-35b.service
+fi
 KEEPALIVE_UNIT="qwen38-keepalive.service"
 KA_CHANGED=0      # whether this run changed what the proxy runs (see its restart below)
 # The proxy, its code and its unit are the serving run's (see the secondary run above).
@@ -3227,7 +4602,7 @@ FLASH_PROMPT_CEILING="${FLASH_PROMPT_CEILING_TOKENS:-250000}"
 # at native context) and agent CLIs abort a silent stream (~140-180 s for
 # opencode). It also aborts zombie generations when the client disconnects.
 cmp -s "$REPO_DIR/keepalive-proxy.py" "$CONFIG_DIR/keepalive-proxy.py" \
-  || { install -m 755 "$REPO_DIR/keepalive-proxy.py" "$CONFIG_DIR/keepalive-proxy.py"; KA_CHANGED=1; }
+  || { put_whole "$REPO_DIR/keepalive-proxy.py" "$CONFIG_DIR/keepalive-proxy.py"; KA_CHANGED=1; }
 TMP_KA="$(mktemp)"; RENDERED+=("$TMP_KA")
 sed -e "s|__HOME__|$HOME|g" \
     -e "s|__USER__|$(id -un)|g" \
@@ -3272,7 +4647,7 @@ if [ -n "$SECONDARY" ]; then
   fi
   exit 0
 fi
-if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ]; then
+if [ -z "$ATS_CANNOT" ] && [ "$IMAGE_BOOT" -eq 0 ] && [ "$VIDEO_BOOT" -eq 0 ] && [ "$KOLIBRI_BOOT" -eq 0 ] && [ "$NEMOTRON_BOOT" -eq 0 ] && [ "$NEMOTRON_SUPER_BOOT" -eq 0 ] && [ "$FLASH_LOCAL_BOOT" -eq 0 ] && [ "$ORNITH_122B_BOOT" -eq 0 ] && [ "$FLASH_UNSLOTH_BOOT" -eq 0 ] && [ "$IMAGE_H3_BOOT" -eq 0 ] && [ "$TRANSCRIBE_BOOT" -eq 0 ] && [ "$LFM25_BOOT" -eq 0 ] && [ "$LFM3_BOOT" -eq 0 ] && [ "$INKLING_BOOT" -eq 0 ] && [ "$QWEN4_35B_BOOT" -eq 0 ] && [ -z "$STARTS_NONE" ]; then
   sudo systemctl enable "$UNIT_NAME"
   text_lane_note "$UNIT_NAME"
 else
@@ -3280,7 +4655,8 @@ else
   # the cockpit and the side-lane steps below only run once a text engine has proved
   # itself, so this path finishes here, on its own, instead of waiting for a boot it
   # must not do. A flash lane on a GPU outside its ATS mode takes it too: its start would
-  # end at once (issue #54), and its boot stays as it was.
+  # end at once (issue #54), and its boot stays as it was. So does a run that starts no lane
+  # (STARTS_NONE): nothing is enabled, started or stopped.
   # The proxy's code and unit were just rewritten above; on the text path it is restarted
   # once the engine behind it answers, which this path never waits for. Without this it
   # kept the old keepalive-proxy.py in memory until someone restarted it by hand.
@@ -3295,7 +4671,7 @@ else
       # the PATH. Step 10 is the text path's only, so a box booting this lane kept the opencode
       # it started with until its next boot (the reference box on the FP4-Local lane, 2026-10-22).
       if [ "$OPENCODE" -eq 1 ] && command -v opencode >/dev/null 2>&1; then
-        "$REPO_DIR/dashboard/install-agent.sh" \
+        OPENCODE_MAJOR="${OC_SERVE_MAJOR:-1}" OPENCODE_BIN="${OC_FOUND:-}" "$REPO_DIR/dashboard/install-agent.sh" \
           || echo "NOTE: the Agent view did not install; the rest of the cockpit is up (retry: ./dashboard/install-agent.sh)"
       fi
     else
@@ -3306,33 +4682,77 @@ else
   # Since v1.20 a side lane missing here is installed too, unless it was left out
   # (lane_wanted): installed and updated, proved by its first load from the cockpit.
   if [ "$WANT_IMAGE" -eq 1 ]; then
-    "$REPO_DIR/install-image.sh" "$(side_mode image "$WITH_IMAGE")" \
+    side_install image "$(side_mode image "$WITH_IMAGE")" "$WITH_IMAGE" \
       || echo "NOTE: the image lane did not install or update; retry with ./install-image.sh --no-smoke"
   fi
   if [ "$WANT_VIDEO" -eq 1 ]; then
-    "$REPO_DIR/install-video.sh" "$(side_mode video "$WITH_VIDEO")" \
+    side_install video "$(side_mode video "$WITH_VIDEO")" "$WITH_VIDEO" \
       || echo "NOTE: the video lane did not install or update; retry with ./install-video.sh --no-smoke"
   fi
   if [ "$WANT_KOLIBRI" -eq 1 ]; then
-    "$REPO_DIR/install-kolibri.sh" "$(side_mode kolibri "$WITH_KOLIBRI")" \
+    side_install kolibri "$(side_mode kolibri "$WITH_KOLIBRI")" "$WITH_KOLIBRI" \
       || echo "NOTE: the Kolibri-1 lane did not install or update; retry with ./install-kolibri.sh --no-smoke"
   fi
   if [ "$WANT_NEMOTRON" -eq 1 ]; then
-    "$REPO_DIR/install-nemotron.sh" "$(side_mode nemotron "$WITH_NEMOTRON")" \
+    side_install nemotron "$(side_mode nemotron "$WITH_NEMOTRON")" "$WITH_NEMOTRON" \
       || echo "NOTE: the Nemotron 3.5 Bolt lane did not install or update; retry with ./install-nemotron.sh --no-smoke"
   fi
   if [ "$WANT_NEMOTRON_SUPER" -eq 1 ]; then
-    "$REPO_DIR/install-nemotron-super.sh" "$(side_mode nemotron-super "$WITH_NEMOTRON_SUPER")" \
+    side_install nemotron-super "$(side_mode nemotron-super "$WITH_NEMOTRON_SUPER")" "$WITH_NEMOTRON_SUPER" \
       || echo "NOTE: the Nemotron 3.5 Super VL lane did not install or update; retry with ./install-nemotron-super.sh --no-smoke"
   fi
   if [ "$WANT_FLASH_LOCAL" -eq 1 ]; then
-    "$REPO_DIR/install-flash-local.sh" "$(side_mode flash-local "$WITH_FLASH_LOCAL")" \
+    side_install flash-local "$(side_mode flash-local "$WITH_FLASH_LOCAL")" "$WITH_FLASH_LOCAL" \
       || echo "NOTE: the Qwen3.8 Flash-Next FP4-Local lane did not install or update; retry with ./install-flash-local.sh --no-smoke"
   fi
   if [ "$WANT_ORNITH_122B" -eq 1 ]; then
-    "$REPO_DIR/install-ornith-122b.sh" "$(side_mode ornith-122b "$WITH_ORNITH_122B")" \
+    side_install ornith-122b "$(side_mode ornith-122b "$WITH_ORNITH_122B")" "$WITH_ORNITH_122B" \
       || echo "NOTE: the Ornith 1.5 122B lane did not install or update; retry with ./install-ornith-122b.sh --no-smoke"
   fi
+  if [ "$WANT_FLASH_UNSLOTH" -eq 1 ]; then
+    if side_install flash-unsloth "$(side_mode flash-unsloth "$WITH_FLASH_UNSLOTH")" "$WITH_FLASH_UNSLOTH"; then
+      unsloth_clients_follow
+    else
+      echo "NOTE: the Qwen3.8 Flash-Next Unsloth GGUF lane did not install or update; retry with ./install-flash-unsloth.sh --no-smoke"
+    fi
+  fi
+  if [ "$WANT_IMAGE_H3" -eq 1 ]; then
+    side_install image-h3 "$(side_mode image-h3 "$WITH_IMAGE_H3")" "$WITH_IMAGE_H3" \
+      || echo "NOTE: the MiniMax-H3-Image lane did not install or update; retry with ./install-image-h3.sh --no-smoke"
+  fi
+  if [ "$WANT_TRANSCRIBE" -eq 1 ]; then
+    side_install transcribe "$(side_mode transcribe "$WITH_TRANSCRIBE")" "$WITH_TRANSCRIBE" \
+      || echo "NOTE: the NVIDIA Nemotron Transcribe lane did not install or update; retry with ./install-transcribe.sh --no-smoke"
+  fi
+  if [ "$WANT_LFM25" -eq 1 ]; then
+    side_install lfm25 "$(side_mode lfm25 "$WITH_LFM25")" "$WITH_LFM25" \
+      || echo "NOTE: the Liquid AI LFM2.5 24B-A2B lane did not install or update; retry with ./install-lfm25.sh --no-smoke"
+  fi
+  if [ "$WANT_LFM3" -eq 1 ]; then
+    side_install lfm3 "$(side_mode lfm3 "$WITH_LFM3")" "$WITH_LFM3" \
+      || echo "NOTE: the Liquid AI LFM3 lane did not install or update; retry with ./install-lfm3.sh --no-smoke"
+  fi
+  if [ "$WANT_INKLING" -eq 1 ]; then
+    side_install inkling "$(side_mode inkling "$WITH_INKLING")" "$WITH_INKLING" \
+      || echo "NOTE: the Inkling 2 Mini lane did not install or update; retry with ./install-inkling.sh --no-smoke"
+  fi
+  if [ "$WANT_QWEN4_35B" -eq 1 ]; then
+    side_install qwen4-35b "$(side_mode qwen4-35b "$WITH_QWEN4_35B")" "$WITH_QWEN4_35B" \
+      || echo "NOTE: the Qwen4 35B-A3B lane did not install or update; retry with ./install-qwen4-35b.sh --no-smoke"
+  fi
+  if [ "$WANT_EMBEDDINGS" -eq 1 ]; then
+    side_install embeddings "$(side_mode embeddings "$WITH_EMBEDDINGS")" "$WITH_EMBEDDINGS" \
+      || echo "NOTE: the pplx-embed v1 0.6B lane did not install or update; retry with ./install-embeddings.sh --no-smoke"
+  fi
+  if [ "$WANT_CLIPSTRAL" -eq 1 ]; then
+    side_install clipstral "$(side_mode clipstral "$WITH_CLIPSTRAL")" "$WITH_CLIPSTRAL" \
+      || echo "NOTE: the Mistral Multimodal Embed 1B lane did not install or update; retry with ./install-clipstral.sh --no-smoke"
+  fi
+  if [ "$WANT_OCR" -eq 1 ]; then
+    side_install ocr "$(side_mode ocr "$WITH_OCR")" "$WITH_OCR" \
+      || echo "NOTE: the OvisOCR3 lane did not install or update; retry with ./install-ocr.sh --no-smoke"
+  fi
+  speech_step beside
   SERVING_LANE=""
   [ "$IMAGE_BOOT" -eq 1 ] && SERVING_LANE="image"
   [ "$VIDEO_BOOT" -eq 1 ] && SERVING_LANE="video"
@@ -3341,21 +4761,39 @@ else
   [ "$NEMOTRON_SUPER_BOOT" -eq 1 ] && SERVING_LANE="Nemotron 3.5 Super VL"
   [ "$FLASH_LOCAL_BOOT" -eq 1 ] && SERVING_LANE="Qwen3.8 Flash-Next FP4-Local"
   [ "$ORNITH_122B_BOOT" -eq 1 ] && SERVING_LANE="Ornith 1.5 122B"
+  [ "$FLASH_UNSLOTH_BOOT" -eq 1 ] && SERVING_LANE="Qwen3.8 Flash-Next Unsloth GGUF"
+  [ "$IMAGE_H3_BOOT" -eq 1 ] && SERVING_LANE="MiniMax-H3-Image"
+  [ "$TRANSCRIBE_BOOT" -eq 1 ] && SERVING_LANE="NVIDIA Nemotron Transcribe"
+  [ "$LFM25_BOOT" -eq 1 ] && SERVING_LANE="Liquid AI LFM2.5 24B-A2B"
+  [ "$LFM3_BOOT" -eq 1 ] && SERVING_LANE="Liquid AI LFM3"
+  [ "$INKLING_BOOT" -eq 1 ] && SERVING_LANE="Inkling 2 Mini"
+  [ "$QWEN4_35B_BOOT" -eq 1 ] && SERVING_LANE="Qwen4 35B-A3B"
+  # what a run that starts no lane leaves as it was (STARTS_NONE)
+  STAYS=""
+  case "$STARTS_NONE" in
+    boot)   STAYS="no lane starts at boot on this box, and this run started none"
+            [ -z "$SERVES" ] || STAYS="no lane starts at boot on this box, and the $SERVES_NAME lane goes on serving" ;;
+    beside) STAYS="the $SERVES_NAME lane goes on serving" ;;
+    stopped) STAYS="the $STOPPED_NAME lane was stopped before this run, and stays stopped" ;;
+  esac
+  ENDS="$STAYS"; [ -n "$ENDS" ] || ENDS="the $SERVING_LANE lane stays this box's serving lane"
+  [ "${WAITS_LOAD:-0}" -eq 0 ] || ENDS="all but what its next Load downloads and puts in place ($WAITS_WHAT); $ENDS"
   if [ -n "$ATS_CANNOT" ]; then
     step "Done: this box is up to date, and its flash lane, which this GPU cannot start, was not started"
     echo "  why       : $ATS_CANNOT"
     [ -z "$SERVING_LANE" ] || echo "  the $SERVING_LANE lane stays this box's serving lane"
+    [ -z "$STAYS" ] || echo "  $STAYS"
     # The 27B lane beside it, in the summary's words (lane_line, which this path never reaches):
     # one with its units only, whose switch refuses, one that did not install, and a box without
     # it or without a cockpit were all told to Load it or to switch to it (found in review, 2026-10-19).
     case "$SECOND_STATE" in
       installed) if [ "$COCKPIT" -eq 1 ]; then echo "  the 27B lane can serve on this GPU: Load it from the cockpit's Lanes view (or ./switch-model.sh stock)"
                  else echo "  the 27B lane can serve on this GPU: ./switch-model.sh stock switches to it"; fi ;;
-      units)     if [ "$COCKPIT" -eq 1 ]; then echo "  the 27B lane can serve on this GPU: its first Load from the cockpit's Lanes view builds it and fetches its weights (58 GB)"
-                 else echo "  the 27B lane can serve on this GPU: ./prepare-lane.sh 27b builds it (58 GB in all), then ./switch-model.sh stock switches to it"; fi ;;
+      units)     if [ "$COCKPIT" -eq 1 ]; then echo "  the 27B lane can serve on this GPU: its first Load from the cockpit's Lanes view builds it and fetches its weights (63 GB)"
+                 else echo "  the 27B lane can serve on this GPU: ./prepare-lane.sh 27b builds it (63 GB in all), then ./switch-model.sh stock switches to it"; fi ;;
       failed)    echo "  the 27B lane can serve on this GPU, but it did not install (see its NOTE above): ./install.sh --with-27b installs it whole" ;;
       off)       if [ -f "$SGL_UNIT_PATH" ]; then echo "  the 27B lane can serve on this GPU: left out by --no-27b on this run, so not updated; a run without it updates it"
-                 else echo "  the 27B lane can serve on this GPU: left out by --no-27b on this run; a run without it adds it, ready to load (58 GB)"; fi ;;
+                 else echo "  the 27B lane can serve on this GPU: left out by --no-27b on this run; a run without it adds it, ready to load (63 GB)"; fi ;;
     esac
   elif [ "$LEFT_OUT" -eq 1 ]; then
     # Its way back is a Load, which fetches what it lacks and checks the room first. It said
@@ -3368,7 +4806,10 @@ else
     else
       step "Done: the ${LANE/27b/27B} lane is $LEFT_WHY, so it got its units only, none of its downloads"
     fi
-    echo "  the $SERVING_LANE lane stays this box's serving lane"
+    [ -z "$SERVING_LANE" ] || echo "  the $SERVING_LANE lane stays this box's serving lane"
+    [ -z "${STAYS:-}" ] || echo "  $STAYS"
+    # its way back is said below: a start by hand would pull its image with no check of the room, or die without its weights
+    [ "$STARTS_NONE" != stopped ] || HOW_TO_LOAD=""
     if [ "$MODEL_CHOICE" = custom ]; then
       # a kept custom model has no switch target, and no Load prepares it: the installer is the way back
       echo "  back to it: ./install.sh --with-$LANE, which installs it whole with the custom model it keeps"
@@ -3392,8 +4833,12 @@ else
                  fi ;;
     esac
   else
-    step "Done: the text lane is up to date; the $SERVING_LANE lane stays this box's serving lane"
-    echo "  text lane : installed as $UNIT_NAME, not enabled at boot"
+    step "Done: the text lane is up to date; $ENDS"
+    if [ -n "$STARTS_NONE" ] && systemctl is-enabled --quiet "$UNIT_NAME" 2>/dev/null; then
+      echo "  text lane : installed as $UNIT_NAME, enabled at boot as before, not started"
+    else
+      echo "  text lane : installed as $UNIT_NAME, not enabled at boot"
+    fi
     # The first target the hint names is the standard one: the project advises the standard
     # checkpoints. The abliterated one a lane was installed with comes after it; this line
     # named only that one.
@@ -3408,6 +4853,11 @@ else
         echo "  back to it: Load on that lane in the cockpit's Lanes view, or ./switch-model.sh $MODEL_CHOICE" ;;
     esac
   fi
+  [ -z "$HOW_TO_LOAD" ] || echo "$HOW_TO_LOAD"
+  [ -z "$SERVES" ] || echo "  the $SERVES_NAME lane serves what it started with: what this run changed in it comes at its next start"
+  speech_line
+  # no text lane to bring back: the mark of a run cut before means nothing now (the run for the other text lane is another's)
+  [ -n "$SECONDARY" ] || rm -f "$CONFIG_DIR/install-starts"
   record_install side-boot
   star_line
   exit 0
@@ -3426,6 +4876,14 @@ if [ "$NO_START" -eq 1 ]; then
   exit 0
 fi
 
+# The engine loads: its unit runs since less than 30 min, and the engine does not answer yet.
+engine_loads(){
+  local at now
+  [ "$(systemctl show -p ActiveState --value "$UNIT_NAME" 2>/dev/null)" = active ] || return 1
+  at="$(systemctl show -p ActiveEnterTimestampMonotonic --value "$UNIT_NAME" 2>/dev/null | tr -dc 0-9)"
+  now="$(awk '{printf "%.0f", $1 * 1000000}' /proc/uptime)"
+  [ -n "$at" ] && [ "$at" -gt 0 ] && [ $((now - at)) -lt 1800000000 ]
+}
 # Kept only when the running engine started after every file it reads was last written,
 # this run changed none of them by content (engine-inputs.py), and it answers.
 ENGINE_KEEP=0; ENGINE_WHY=""
@@ -3435,10 +4893,14 @@ elif [ "$ENGINE_RUNNING_IT" != "yes" ]; then
   ENGINE_WHY="${ENGINE_RUNNING_IT#no: }"
 elif [ -z "$ENGINE_FP_BEFORE" ] || [ "$(python3 "$REPO_DIR/engine-inputs.py" fingerprint "$ENGINE_UNIT_PATH" "$CONFIG_DIR" "$HF_CACHE" "${ENGINE_CKPTS[@]}" 2>/dev/null || true)" != "$ENGINE_FP_BEFORE" ]; then
   ENGINE_WHY="this run changed what it reads"
-elif ! curl -sf -m 5 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
-  ENGINE_WHY="it does not answer /health"
-else
+elif curl -sf -m 5 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
   ENGINE_KEEP=1
+elif engine_loads; then
+  # started over, it would begin again: 3.5 to 15 min (2026-11-30)
+  ENGINE_KEEP=1
+  echo "$UNIT_NAME is still loading, with what this run has: waited for, not started over"
+else
+  ENGINE_WHY="it does not answer /health"
 fi
 if [ "$ENGINE_KEEP" -eq 1 ]; then
   step "9/10 Keeping the running engine: nothing it reads changed since it started (RESTART_ENGINE=1 restarts it)"
@@ -3454,7 +4916,13 @@ if [ -n "$OTHER_UNIT" ] && systemctl is-active --quiet "$OTHER_UNIT" 2>/dev/null
 fi
 SMOKE_MODEL="qwen3.8-27b"
 [ "$LANE" = "flash" ] && SMOKE_MODEL="qwen3.8-flash-next"
-[ "$ENGINE_KEEP" -eq 1 ] || sudo systemctl restart "$UNIT_NAME"
+# Stopped, then started: systemd refuses a restart while a unit it conflicts with, ordered after it both ways, is active
+# ("Transaction order is cyclic": job_compare counts a restart as a stop, issue 76). A run that takes the text lane back
+# from a side lane that serves (MODEL_CHOICE=, --recommended) died on it, the text lane enabled at boot by then; a start
+# stops that lane first (Conflicts=, After=), as a Load does (2026-11-30).
+# The mark of a run that stopped the lane and has not seen it answer since: one cut before that had stopped it itself (STARTS_NONE).
+[ "$ENGINE_KEEP" -eq 1 ] || : > "$CONFIG_DIR/install-starts"
+[ "$ENGINE_KEEP" -eq 1 ] || { sudo systemctl stop "$UNIT_NAME"; sudo systemctl start "$UNIT_NAME"; }
 # A unit that dies at load never reads "failed" here: Restart=always relaunches it after
 # RestartSec=15, which never reaches systemd's default limit of 5 starts in 10 s, so
 # is-active says "activating" between attempts and the loop below waited its full 20
@@ -3474,7 +4942,7 @@ prove_text_lane(){
   r0="$(systemctl show -p NRestarts --value "$unit" 2>/dev/null | tr -dc '0-9')"
   sudo systemctl start "$unit" || { echo "NOTE: $unit did not start (journalctl -u $unit -n 50)"; return 1; }
   for n in $(seq 1 150); do
-    if curl -s -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+    if curl -sf -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
       raw="$(curl -s -m 300 "http://127.0.0.1:$PORT/v1/chat/completions" \
         -H @<(printf 'Authorization: Bearer %s\n' "$KEY") -H 'Content-Type: application/json' \
         -d '{"model":"'"$model"'","messages":[{"role":"user","content":"Reply with exactly: READY"}],"max_tokens":600}')" \
@@ -3513,7 +4981,7 @@ except Exception as e:
 LOAD_WHY="first boot compiles kernels, be patient"
 [ "$LANE" = "flash" ] && LOAD_WHY="every boot writes the 47.7 GiB PLE table, be patient"
 for i in $(seq 1 150); do
-  if curl -s -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+  if curl -sf -m 2 "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
     echo "health OK, running a real generation smoke test..."
     # curl on its own, so its failure is named: in the pipe it came out through the ERR trap
     # as "Install failed at line N", and the pointer to the journal below never showed. A
@@ -3540,6 +5008,7 @@ except Exception as e:
     print(f"FAIL:{e}")')"
     [ "$SMOKE" != "CORRUPT" ] || die "Server is up but the smoke generation came back as a run of '!' (token 0), the decode corruption this hardware is known for, not an answer. Restart the engine (sudo systemctl restart $UNIT_NAME), and if it comes back the same, check: journalctl -u $UNIT_NAME -n 50"
     [ "$SMOKE" = "OK" ] || die "Server is up but the smoke generation failed ($SMOKE). Check: journalctl -u $UNIT_NAME -n 50"
+    rm -f "$CONFIG_DIR/install-starts"      # it serves again: stopped from now on, it is a person's doing
     # A restarted engine can come back with another pool than the one the proxy has cached
     # (it keeps a reading 10 minutes), so the proxy goes with it; with the engine kept, only
     # new code or a new unit is a reason to cut the requests in flight through it.
@@ -3616,7 +5085,7 @@ except Exception as e:
         TS_IP4="$(tailscale ip -4 2>/dev/null | head -1 || true)"
         if [ -n "$TS_IP4" ]; then
           DASH_ENV=(DASH_BIND="$TS_IP4")
-          echo "first cockpit install: binding the tailnet address $TS_IP4 (the API key is the only gate)"
+          echo "first cockpit install: binding the tailnet address $TS_IP4, and this box's own 127.0.0.1 (the API key is the only gate)"
         else
           echo "first cockpit install: no tailnet address on this box, binding 127.0.0.1."
           echo "  to reach it from another machine: DASH_BIND=0.0.0.0 ./dashboard/install-dashboard.sh"
@@ -3626,7 +5095,7 @@ except Exception as e:
         # The Agent tab needs opencode on PATH. Not having it costs one tab, and
         # one missing tab is not a reason to fail an install that is otherwise up.
         if [ "$OPENCODE" -eq 1 ] && command -v opencode >/dev/null 2>&1; then
-          "$REPO_DIR/dashboard/install-agent.sh" \
+          OPENCODE_MAJOR="${OC_SERVE_MAJOR:-1}" OPENCODE_BIN="${OC_FOUND:-}" "$REPO_DIR/dashboard/install-agent.sh" \
             || echo "NOTE: the Agent view did not install; the rest of the cockpit is up (retry: ./dashboard/install-agent.sh)"
         elif [ "$OPENCODE" -eq 1 ]; then
           echo "NOTE: opencode is not on your PATH (step 7 did not install it: see its NOTE, or OPENCODE_PIN=0),"
@@ -3674,7 +5143,7 @@ except Exception as e:
     # New here, and proved when this run builds it whole: a lane with no unit yet, or one whose
     # runtime is not on the box (installed on demand, its units only: --all-weights on such a
     # box built every lane and proved none, found in review, 2026-10-15).
-    IMAGE_FRESH=0; VIDEO_FRESH=0; KOLIBRI_FRESH=0; NEMOTRON_FRESH=0; NEMOTRON_SUPER_FRESH=0; FLASH_LOCAL_FRESH=0; ORNITH_122B_FRESH=0
+    IMAGE_FRESH=0; VIDEO_FRESH=0; KOLIBRI_FRESH=0; NEMOTRON_FRESH=0; NEMOTRON_SUPER_FRESH=0; FLASH_LOCAL_FRESH=0; ORNITH_122B_FRESH=0; FLASH_UNSLOTH_FRESH=0; IMAGE_H3_FRESH=0; TRANSCRIBE_FRESH=0; LFM25_FRESH=0; LFM3_FRESH=0; INKLING_FRESH=0; QWEN4_35B_FRESH=0; EMBEDDINGS_FRESH=0; CLIPSTRAL_FRESH=0; OCR_FRESH=0
     { [ -f /etc/systemd/system/qwen38-image.service ] && side_begun image; } || IMAGE_FRESH=1
     { [ -f /etc/systemd/system/qwen38-video.service ] && side_begun video; } || VIDEO_FRESH=1
     { [ -f "$KOLIBRI_UNIT_PATH" ] && side_begun kolibri; } || KOLIBRI_FRESH=1
@@ -3682,11 +5151,21 @@ except Exception as e:
     { [ -f "$NEMOTRON_SUPER_UNIT_PATH" ] && side_begun nemotron-super; } || NEMOTRON_SUPER_FRESH=1
     { [ -f "$FLASH_LOCAL_UNIT_PATH" ] && side_begun flash-local; } || FLASH_LOCAL_FRESH=1
     { [ -f "$ORNITH_122B_UNIT_PATH" ] && side_begun ornith-122b; } || ORNITH_122B_FRESH=1
-    IMAGE_STATE=off; VIDEO_STATE=off; KOLIBRI_STATE=off; NEMOTRON_STATE=off; NEMOTRON_SUPER_STATE=off; FLASH_LOCAL_STATE=off; ORNITH_122B_STATE=off
+    { [ -f "$FLASH_UNSLOTH_UNIT_PATH" ] && side_begun flash-unsloth; } || FLASH_UNSLOTH_FRESH=1
+    { [ -f /etc/systemd/system/qwen38-image-h3.service ] && side_begun image-h3; } || IMAGE_H3_FRESH=1
+    { [ -f "$TRANSCRIBE_UNIT_PATH" ] && side_begun transcribe; } || TRANSCRIBE_FRESH=1
+    { [ -f "$LFM25_UNIT_PATH" ] && side_begun lfm25; } || LFM25_FRESH=1
+    { [ -f "$LFM3_UNIT_PATH" ] && side_begun lfm3; } || LFM3_FRESH=1
+    { [ -f "$INKLING_UNIT_PATH" ] && side_begun inkling; } || INKLING_FRESH=1
+    { [ -f "$QWEN4_35B_UNIT_PATH" ] && side_begun qwen4-35b; } || QWEN4_35B_FRESH=1
+    { [ -f "$EMBEDDINGS_UNIT_PATH" ] && side_begun embeddings; } || EMBEDDINGS_FRESH=1
+    { [ -f "$CLIPSTRAL_UNIT_PATH" ] && side_begun clipstral; } || CLIPSTRAL_FRESH=1
+    { [ -f "$OCR_UNIT_PATH" ] && side_begun ocr; } || OCR_FRESH=1
+    IMAGE_STATE=off; VIDEO_STATE=off; KOLIBRI_STATE=off; NEMOTRON_STATE=off; NEMOTRON_SUPER_STATE=off; FLASH_LOCAL_STATE=off; ORNITH_122B_STATE=off; FLASH_UNSLOTH_STATE=off; IMAGE_H3_STATE=off; TRANSCRIBE_STATE=off; LFM25_STATE=off; LFM3_STATE=off; INKLING_STATE=off; QWEN4_35B_STATE=off; EMBEDDINGS_STATE=off; CLIPSTRAL_STATE=off; OCR_STATE=off
     if [ "$WANT_IMAGE" -eq 1 ]; then
       step "Qwen-Image 2.1 lane (text-to-image, editing, native RGBA)"
       IMAGE_MODE="$(side_mode image "$WITH_IMAGE")"
-      if "$REPO_DIR/install-image.sh" "$IMAGE_MODE"; then IMAGE_STATE=installed; [ "$IMAGE_MODE" = --units-only ] && IMAGE_STATE=units; else
+      if side_install image "$IMAGE_MODE" "$WITH_IMAGE"; then IMAGE_STATE=installed; { [ "$IMAGE_MODE" = --units-only ] || side_waited image; } && IMAGE_STATE=units; else
         IMAGE_STATE=failed
         echo "NOTE: the image lane did not install (the lines above say why); the rest goes on."
       fi
@@ -3694,7 +5173,7 @@ except Exception as e:
     if [ "$WANT_VIDEO" -eq 1 ]; then
       step "MiniMax-H3 lane (text-to-video with joint video-and-audio)"
       VIDEO_MODE="$(side_mode video "$WITH_VIDEO")"
-      if "$REPO_DIR/install-video.sh" "$VIDEO_MODE"; then VIDEO_STATE=installed; [ "$VIDEO_MODE" = --units-only ] && VIDEO_STATE=units; else
+      if side_install video "$VIDEO_MODE" "$WITH_VIDEO"; then VIDEO_STATE=installed; { [ "$VIDEO_MODE" = --units-only ] || side_waited video; } && VIDEO_STATE=units; else
         VIDEO_STATE=failed
         echo "NOTE: the video lane did not install (the lines above say why); the rest goes on."
       fi
@@ -3702,7 +5181,7 @@ except Exception as e:
     if [ "$WANT_KOLIBRI" -eq 1 ]; then
       step "Kolibri-1 lane (Aleph Alpha's German and English reasoning model, on vLLM)"
       KOLIBRI_MODE="$(side_mode kolibri "$WITH_KOLIBRI")"
-      if "$REPO_DIR/install-kolibri.sh" "$KOLIBRI_MODE"; then KOLIBRI_STATE=installed; [ "$KOLIBRI_MODE" = --units-only ] && KOLIBRI_STATE=units; else
+      if side_install kolibri "$KOLIBRI_MODE" "$WITH_KOLIBRI"; then KOLIBRI_STATE=installed; { [ "$KOLIBRI_MODE" = --units-only ] || side_waited kolibri; } && KOLIBRI_STATE=units; else
         KOLIBRI_STATE=failed
         echo "NOTE: the Kolibri-1 lane did not install (the lines above say why); the rest goes on."
       fi
@@ -3710,7 +5189,7 @@ except Exception as e:
     if [ "$WANT_NEMOTRON" -eq 1 ]; then
       step "Nemotron 3.5 Bolt lane (NVIDIA's 2-bit 74B reasoning model with vision, on vLLM)"
       NEMOTRON_MODE="$(side_mode nemotron "$WITH_NEMOTRON")"
-      if "$REPO_DIR/install-nemotron.sh" "$NEMOTRON_MODE"; then NEMOTRON_STATE=installed; [ "$NEMOTRON_MODE" = --units-only ] && NEMOTRON_STATE=units; else
+      if side_install nemotron "$NEMOTRON_MODE" "$WITH_NEMOTRON"; then NEMOTRON_STATE=installed; { [ "$NEMOTRON_MODE" = --units-only ] || side_waited nemotron; } && NEMOTRON_STATE=units; else
         NEMOTRON_STATE=failed
         echo "NOTE: the Nemotron 3.5 Bolt lane did not install (the lines above say why); the rest goes on."
       fi
@@ -3718,7 +5197,7 @@ except Exception as e:
     if [ "$WANT_NEMOTRON_SUPER" -eq 1 ]; then
       step "Nemotron 3.5 Super VL lane (NVIDIA's 120B reasoning model with vision and a 1M window, on vLLM)"
       NEMOTRON_SUPER_MODE="$(side_mode nemotron-super "$WITH_NEMOTRON_SUPER")"
-      if "$REPO_DIR/install-nemotron-super.sh" "$NEMOTRON_SUPER_MODE"; then NEMOTRON_SUPER_STATE=installed; [ "$NEMOTRON_SUPER_MODE" = --units-only ] && NEMOTRON_SUPER_STATE=units; else
+      if side_install nemotron-super "$NEMOTRON_SUPER_MODE" "$WITH_NEMOTRON_SUPER"; then NEMOTRON_SUPER_STATE=installed; { [ "$NEMOTRON_SUPER_MODE" = --units-only ] || side_waited nemotron-super; } && NEMOTRON_SUPER_STATE=units; else
         NEMOTRON_SUPER_STATE=failed
         echo "NOTE: the Nemotron 3.5 Super VL lane did not install (the lines above say why); the rest goes on."
       fi
@@ -3726,7 +5205,7 @@ except Exception as e:
     if [ "$WANT_FLASH_LOCAL" -eq 1 ]; then
       step "Qwen3.8 Flash-Next FP4-Local lane (NVIDIA's FP4 build of the flash model, on vLLM with b12x)"
       FLASH_LOCAL_MODE="$(side_mode flash-local "$WITH_FLASH_LOCAL")"
-      if "$REPO_DIR/install-flash-local.sh" "$FLASH_LOCAL_MODE"; then FLASH_LOCAL_STATE=installed; [ "$FLASH_LOCAL_MODE" = --units-only ] && FLASH_LOCAL_STATE=units; else
+      if side_install flash-local "$FLASH_LOCAL_MODE" "$WITH_FLASH_LOCAL"; then FLASH_LOCAL_STATE=installed; { [ "$FLASH_LOCAL_MODE" = --units-only ] || side_waited flash-local; } && FLASH_LOCAL_STATE=units; else
         FLASH_LOCAL_STATE=failed
         echo "NOTE: the Qwen3.8 Flash-Next FP4-Local lane did not install (the lines above say why); the rest goes on."
       fi
@@ -3734,17 +5213,98 @@ except Exception as e:
     if [ "$WANT_ORNITH_122B" -eq 1 ]; then
       step "Ornith 1.5 122B lane (Ornith AI's 122B mixture of experts with vision, on vLLM with b12x)"
       ORNITH_122B_MODE="$(side_mode ornith-122b "$WITH_ORNITH_122B")"
-      if "$REPO_DIR/install-ornith-122b.sh" "$ORNITH_122B_MODE"; then ORNITH_122B_STATE=installed; [ "$ORNITH_122B_MODE" = --units-only ] && ORNITH_122B_STATE=units; else
+      if side_install ornith-122b "$ORNITH_122B_MODE" "$WITH_ORNITH_122B"; then ORNITH_122B_STATE=installed; { [ "$ORNITH_122B_MODE" = --units-only ] || side_waited ornith-122b; } && ORNITH_122B_STATE=units; else
         ORNITH_122B_STATE=failed
         echo "NOTE: the Ornith 1.5 122B lane did not install (the lines above say why); the rest goes on."
       fi
     fi
+    if [ "$WANT_FLASH_UNSLOTH" -eq 1 ]; then
+      step "Qwen3.8 Flash-Next Unsloth GGUF lane (Unsloth's GGUF of the flash model, on llama.cpp)"
+      FLASH_UNSLOTH_MODE="$(side_mode flash-unsloth "$WITH_FLASH_UNSLOTH")"
+      if side_install flash-unsloth "$FLASH_UNSLOTH_MODE" "$WITH_FLASH_UNSLOTH"; then FLASH_UNSLOTH_STATE=installed; { [ "$FLASH_UNSLOTH_MODE" = --units-only ] || side_waited flash-unsloth; } && FLASH_UNSLOTH_STATE=units; unsloth_clients_follow; else
+        FLASH_UNSLOTH_STATE=failed
+        echo "NOTE: the Qwen3.8 Flash-Next Unsloth GGUF lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_IMAGE_H3" -eq 1 ]; then
+      step "MiniMax-H3-Image lane (text-to-image and editing up to 16.9 megapixels, on SGLang's main)"
+      IMAGE_H3_MODE="$(side_mode image-h3 "$WITH_IMAGE_H3")"
+      if side_install image-h3 "$IMAGE_H3_MODE" "$WITH_IMAGE_H3"; then IMAGE_H3_STATE=installed; { [ "$IMAGE_H3_MODE" = --units-only ] || side_waited image-h3; } && IMAGE_H3_STATE=units; else
+        IMAGE_H3_STATE=failed
+        echo "NOTE: the MiniMax-H3-Image lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_TRANSCRIBE" -eq 1 ]; then
+      step "NVIDIA Nemotron Transcribe lane (speech to text on its own port, on llama.cpp)"
+      TRANSCRIBE_MODE="$(side_mode transcribe "$WITH_TRANSCRIBE")"
+      if side_install transcribe "$TRANSCRIBE_MODE" "$WITH_TRANSCRIBE"; then TRANSCRIBE_STATE=installed; { [ "$TRANSCRIBE_MODE" = --units-only ] || side_waited transcribe; } && TRANSCRIBE_STATE=units; else
+        TRANSCRIBE_STATE=failed
+        echo "NOTE: the NVIDIA Nemotron Transcribe lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_LFM25" -eq 1 ]; then
+      step "Liquid AI LFM2.5 24B-A2B lane (Liquid AI's mixture of experts, on SGLang in the 27B lane's image)"
+      LFM25_MODE="$(side_mode lfm25 "$WITH_LFM25")"
+      if side_install lfm25 "$LFM25_MODE" "$WITH_LFM25"; then LFM25_STATE=installed; { [ "$LFM25_MODE" = --units-only ] || side_waited lfm25; } && LFM25_STATE=units; else
+        LFM25_STATE=failed
+        echo "NOTE: the Liquid AI LFM2.5 24B-A2B lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_LFM3" -eq 1 ]; then
+      step "Liquid AI LFM3 lane (Liquid AI's LFM3 1.7B, on vLLM's own nightly image)"
+      LFM3_MODE="$(side_mode lfm3 "$WITH_LFM3")"
+      if side_install lfm3 "$LFM3_MODE" "$WITH_LFM3"; then LFM3_STATE=installed; { [ "$LFM3_MODE" = --units-only ] || side_waited lfm3; } && LFM3_STATE=units; else
+        LFM3_STATE=failed
+        echo "NOTE: the Liquid AI LFM3 lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_INKLING" -eq 1 ]; then
+      step "Inkling 2 Mini lane (Thinking Machines' looped mixture of experts, on SGLang's own image for it)"
+      INKLING_MODE="$(side_mode inkling "$WITH_INKLING")"
+      if side_install inkling "$INKLING_MODE" "$WITH_INKLING"; then INKLING_STATE=installed; { [ "$INKLING_MODE" = --units-only ] || side_waited inkling; } && INKLING_STATE=units; else
+        INKLING_STATE=failed
+        echo "NOTE: the Inkling 2 Mini lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_QWEN4_35B" -eq 1 ]; then
+      step "Qwen4 35B-A3B lane (Qwen's mixture of experts, on SGLang's own image for Qwen4)"
+      QWEN4_35B_MODE="$(side_mode qwen4-35b "$WITH_QWEN4_35B")"
+      if side_install qwen4-35b "$QWEN4_35B_MODE" "$WITH_QWEN4_35B"; then QWEN4_35B_STATE=installed; { [ "$QWEN4_35B_MODE" = --units-only ] || side_waited qwen4-35b; } && QWEN4_35B_STATE=units; else
+        QWEN4_35B_STATE=failed
+        echo "NOTE: the Qwen4 35B-A3B lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_EMBEDDINGS" -eq 1 ]; then
+      step "pplx-embed v1 0.6B lane (embeddings of texts, on the CPU, beside every lane)"
+      EMBEDDINGS_MODE="$(side_mode embeddings "$WITH_EMBEDDINGS")"
+      if side_install embeddings "$EMBEDDINGS_MODE" "$WITH_EMBEDDINGS"; then EMBEDDINGS_STATE=installed; { [ "$EMBEDDINGS_MODE" = --units-only ] || side_waited embeddings; } && EMBEDDINGS_STATE=units; else
+        EMBEDDINGS_STATE=failed
+        echo "NOTE: the pplx-embed v1 0.6B lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_CLIPSTRAL" -eq 1 ]; then
+      step "Mistral Multimodal Embed 1B lane (embeddings of texts and images, on the CPU, beside every lane)"
+      CLIPSTRAL_MODE="$(side_mode clipstral "$WITH_CLIPSTRAL")"
+      if side_install clipstral "$CLIPSTRAL_MODE" "$WITH_CLIPSTRAL"; then CLIPSTRAL_STATE=installed; { [ "$CLIPSTRAL_MODE" = --units-only ] || side_waited clipstral; } && CLIPSTRAL_STATE=units; else
+        CLIPSTRAL_STATE=failed
+        echo "NOTE: the Mistral Multimodal Embed 1B lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    if [ "$WANT_OCR" -eq 1 ]; then
+      step "OvisOCR3 lane (documents read on the GPU, beside every lane, with a share of the memory of its own)"
+      OCR_MODE="$(side_mode ocr "$WITH_OCR")"
+      if side_install ocr "$OCR_MODE" "$WITH_OCR"; then OCR_STATE=installed; { [ "$OCR_MODE" = --units-only ] || side_waited ocr; } && OCR_STATE=units; else
+        OCR_STATE=failed
+        echo "NOTE: the OvisOCR3 lane did not install (the lines above say why); the rest goes on."
+      fi
+    fi
+    speech_step
     # What to prove: what this run installed for the first time, or what was asked for
     # by name (--with-<lane>, which also proves a lane already there).
     SECOND_WITH=0
     { [ "$SECOND_LANE" = flash ] && [ "$WITH_FLASH" -eq 1 ]; } && SECOND_WITH=1
     { [ "$SECOND_LANE" = 27b ] && [ "$WITH_27B" -eq 1 ]; } && SECOND_WITH=1
-    PROVE_SECOND=0; PROVE_IMAGE=0; PROVE_VIDEO=0; PROVE_KOLIBRI=0; PROVE_NEMOTRON=0; PROVE_NEMOTRON_SUPER=0; PROVE_FLASH_LOCAL=0; PROVE_ORNITH_122B=0
+    PROVE_SECOND=0; PROVE_IMAGE=0; PROVE_VIDEO=0; PROVE_KOLIBRI=0; PROVE_NEMOTRON=0; PROVE_NEMOTRON_SUPER=0; PROVE_FLASH_LOCAL=0; PROVE_ORNITH_122B=0; PROVE_FLASH_UNSLOTH=0; PROVE_IMAGE_H3=0; PROVE_TRANSCRIBE=0; PROVE_LFM25=0; PROVE_LFM3=0; PROVE_INKLING=0; PROVE_QWEN4_35B=0; PROVE_EMBEDDINGS=0; PROVE_CLIPSTRAL=0; PROVE_OCR=0
     { [ "$SECOND_STATE" = installed ] && { [ "$SECOND_NEW" -eq 1 ] || [ "$SECOND_WITH" -eq 1 ]; }; } && PROVE_SECOND=1
     { [ "$IMAGE_STATE" = installed ] && { [ "$IMAGE_FRESH" -eq 1 ] || [ "$WITH_IMAGE" -eq 1 ]; }; } && PROVE_IMAGE=1
     { [ "$VIDEO_STATE" = installed ] && { [ "$VIDEO_FRESH" -eq 1 ] || [ "$WITH_VIDEO" -eq 1 ]; }; } && PROVE_VIDEO=1
@@ -3753,8 +5313,31 @@ except Exception as e:
     { [ "$NEMOTRON_SUPER_STATE" = installed ] && { [ "$NEMOTRON_SUPER_FRESH" -eq 1 ] || [ "$WITH_NEMOTRON_SUPER" -eq 1 ]; }; } && PROVE_NEMOTRON_SUPER=1
     { [ "$FLASH_LOCAL_STATE" = installed ] && { [ "$FLASH_LOCAL_FRESH" -eq 1 ] || [ "$WITH_FLASH_LOCAL" -eq 1 ]; }; } && PROVE_FLASH_LOCAL=1
     { [ "$ORNITH_122B_STATE" = installed ] && { [ "$ORNITH_122B_FRESH" -eq 1 ] || [ "$WITH_ORNITH_122B" -eq 1 ]; }; } && PROVE_ORNITH_122B=1
-    if [ $((PROVE_SECOND + PROVE_IMAGE + PROVE_VIDEO + PROVE_KOLIBRI + PROVE_NEMOTRON + PROVE_NEMOTRON_SUPER + PROVE_FLASH_LOCAL + PROVE_ORNITH_122B)) -gt 0 ]; then
+    { [ "$FLASH_UNSLOTH_STATE" = installed ] && { [ "$FLASH_UNSLOTH_FRESH" -eq 1 ] || [ "$WITH_FLASH_UNSLOTH" -eq 1 ]; }; } && PROVE_FLASH_UNSLOTH=1
+    { [ "$IMAGE_H3_STATE" = installed ] && { [ "$IMAGE_H3_FRESH" -eq 1 ] || [ "$WITH_IMAGE_H3" -eq 1 ]; }; } && PROVE_IMAGE_H3=1
+    { [ "$TRANSCRIBE_STATE" = installed ] && { [ "$TRANSCRIBE_FRESH" -eq 1 ] || [ "$WITH_TRANSCRIBE" -eq 1 ]; }; } && PROVE_TRANSCRIBE=1
+    { [ "$LFM25_STATE" = installed ] && { [ "$LFM25_FRESH" -eq 1 ] || [ "$WITH_LFM25" -eq 1 ]; }; } && PROVE_LFM25=1
+    { [ "$LFM3_STATE" = installed ] && { [ "$LFM3_FRESH" -eq 1 ] || [ "$WITH_LFM3" -eq 1 ]; }; } && PROVE_LFM3=1
+    { [ "$INKLING_STATE" = installed ] && { [ "$INKLING_FRESH" -eq 1 ] || [ "$WITH_INKLING" -eq 1 ]; }; } && PROVE_INKLING=1
+    { [ "$QWEN4_35B_STATE" = installed ] && { [ "$QWEN4_35B_FRESH" -eq 1 ] || [ "$WITH_QWEN4_35B" -eq 1 ]; }; } && PROVE_QWEN4_35B=1
+    { [ "$EMBEDDINGS_STATE" = installed ] && { [ "$EMBEDDINGS_FRESH" -eq 1 ] || [ "$WITH_EMBEDDINGS" -eq 1 ]; }; } && PROVE_EMBEDDINGS=1
+    { [ "$CLIPSTRAL_STATE" = installed ] && { [ "$CLIPSTRAL_FRESH" -eq 1 ] || [ "$WITH_CLIPSTRAL" -eq 1 ]; }; } && PROVE_CLIPSTRAL=1
+    { [ "$OCR_STATE" = installed ] && { [ "$OCR_FRESH" -eq 1 ] || [ "$WITH_OCR" -eq 1 ]; }; } && PROVE_OCR=1
+    # The embed lanes run beside the lane that serves, on the CPU: their proofs stop nothing and
+    # wait for none, so they run on their own, before the proofs that take the GPU in turn.
+    if [ "$PROVE_EMBEDDINGS" -eq 1 ]; then
+      if "$REPO_DIR/install-embeddings.sh"; then EMBEDDINGS_STATE=proved; else EMBEDDINGS_STATE=unproved; fi
+    fi
+    if [ "$PROVE_CLIPSTRAL" -eq 1 ]; then
+      if "$REPO_DIR/install-clipstral.sh"; then CLIPSTRAL_STATE=proved; else CLIPSTRAL_STATE=unproved; fi
+    fi
+    # the OCR lane runs beside the lane that serves too, on the GPU with its share: its proof stops nothing either
+    if [ "$PROVE_OCR" -eq 1 ]; then
+      if "$REPO_DIR/install-ocr.sh"; then OCR_STATE=proved; else OCR_STATE=unproved; fi
+    fi
+    if [ $((PROVE_SECOND + PROVE_IMAGE + PROVE_VIDEO + PROVE_KOLIBRI + PROVE_NEMOTRON + PROVE_NEMOTRON_SUPER + PROVE_FLASH_LOCAL + PROVE_ORNITH_122B + PROVE_FLASH_UNSLOTH + PROVE_IMAGE_H3 + PROVE_TRANSCRIBE + PROVE_LFM25 + PROVE_LFM3 + PROVE_INKLING + PROVE_QWEN4_35B)) -gt 0 ]; then
       step "Proving the new lanes serve: the ${LANE/27b/27B} lane stops meanwhile, then comes back"
+      : > "$CONFIG_DIR/install-starts"
       sudo systemctl stop "$UNIT_NAME"
       if [ "$PROVE_SECOND" -eq 1 ]; then
         SECOND_MODEL=qwen3.8-27b; [ "$SECOND_LANE" = flash ] && SECOND_MODEL=qwen3.8-flash-next
@@ -3783,9 +5366,31 @@ except Exception as e:
       if [ "$PROVE_ORNITH_122B" -eq 1 ]; then
         if "$REPO_DIR/install-ornith-122b.sh"; then ORNITH_122B_STATE=proved; else ORNITH_122B_STATE=unproved; fi
       fi
+      if [ "$PROVE_FLASH_UNSLOTH" -eq 1 ]; then
+        if "$REPO_DIR/install-flash-unsloth.sh"; then FLASH_UNSLOTH_STATE=proved; else FLASH_UNSLOTH_STATE=unproved; fi
+      fi
+      if [ "$PROVE_IMAGE_H3" -eq 1 ]; then
+        if "$REPO_DIR/install-image-h3.sh"; then IMAGE_H3_STATE=proved; else IMAGE_H3_STATE=unproved; fi
+      fi
+      if [ "$PROVE_TRANSCRIBE" -eq 1 ]; then
+        if "$REPO_DIR/install-transcribe.sh"; then TRANSCRIBE_STATE=proved; else TRANSCRIBE_STATE=unproved; fi
+      fi
+      if [ "$PROVE_LFM25" -eq 1 ]; then
+        if "$REPO_DIR/install-lfm25.sh"; then LFM25_STATE=proved; else LFM25_STATE=unproved; fi
+      fi
+      if [ "$PROVE_LFM3" -eq 1 ]; then
+        if "$REPO_DIR/install-lfm3.sh"; then LFM3_STATE=proved; else LFM3_STATE=unproved; fi
+      fi
+      if [ "$PROVE_INKLING" -eq 1 ]; then
+        if "$REPO_DIR/install-inkling.sh"; then INKLING_STATE=proved; else INKLING_STATE=unproved; fi
+      fi
+      if [ "$PROVE_QWEN4_35B" -eq 1 ]; then
+        if "$REPO_DIR/install-qwen4-35b.sh"; then QWEN4_35B_STATE=proved; else QWEN4_35B_STATE=unproved; fi
+      fi
       step "The ${LANE/27b/27B} lane again"
       prove_text_lane "$UNIT_NAME" "$SMOKE_MODEL" \
         || die "the ${LANE/27b/27B} lane did not come back after the other lanes' proofs (the lines above say why). Start it with: sudo systemctl start $UNIT_NAME"
+      rm -f "$CONFIG_DIR/install-starts"
       # A new boot is a new pool: the proxy reads it again, and opencode's 1m limits
       # follow it, as after the first boot above.
       ENGINE_KEEP=0
@@ -3808,6 +5413,10 @@ except Exception as e:
     printf '\n\033[1;32m✅ Installed, verified, and enabled at boot.\033[0m\n'
     if [ -n "$COCKPIT_URL" ]; then
       printf '\n\033[1;36m  ▶ OPEN THE COCKPIT:  %s\033[0m\n' "$COCKPIT_URL"
+      case "$COCKPIT_URL" in
+        http://127.0.0.1:*) echo "    (this box's own screen; elsewhere, through SSH: ssh -N -L ${CK_PORT:-30090}:127.0.0.1:${CK_PORT:-30090} $(id -un)@<this box>)" ;;
+        *) echo "    on this box's own screen: http://localhost:${CK_PORT:-30090}" ;;
+      esac
       echo "    log in with the API key in $CONFIG_DIR/api-key"
       echo
       echo "    Start, stop and switch the served model, watch every live request,"
@@ -3832,12 +5441,16 @@ except Exception as e:
       echo "  Docker     : $(id -un) is in the docker group; a terminal opened before this install gets it at its next login (the cockpit and these scripts need nothing)"
     fi
     if [ "$OPENCODE" -eq 1 ]; then
-      OC_NOW="$( { opencode --version 2>/dev/null || true; } | tail -1 | tr -d 'v[:space:]')"
+      OC_NOW="$( { opencode --version 2>/dev/null || true; } | tail -1 | { grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true; } | tail -1)"
       # What starts it from the user's own shell: this script's PATH is not theirs, the
       # launcher is skipped when another oc exists, and ~/.local/bin may be new.
       OC_START="oc"
       if ! grep -qs 'dgx-spark-qwen38' "$HOME/.local/bin/oc"; then
-        OC_START="${OC_OUT_CAP:+OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=$OC_OUT_CAP }opencode --yolo"
+        if [ "${OC_SERVE_MAJOR:-1}" = 2 ]; then
+          OC_START="OPENCODE_CONFIG=$CONFIG_DIR/opencode.json opencode --auto"
+        else
+          OC_START="${OC_OUT_CAP:+OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=$OC_OUT_CAP }opencode --yolo"
+        fi
       elif [ "$(command -v oc || true)" != "$HOME/.local/bin/oc" ]; then
         OC_START="$HOME/.local/bin/oc"
       fi
@@ -3845,10 +5458,15 @@ except Exception as e:
       if [ -z "$OC_NOW" ]; then
         echo "  opencode   : NOT installed (see step 7). Its config is ready at $OC_READS;"
         echo "               re-run ./install.sh to install it, or get it from https://opencode.ai"
-      elif [ "$OC_NOW" = "$OPENCODE_VERSION" ]; then
+      elif [ "$OC_NOW" = "${OC_TARGET_VER:-$OPENCODE_VERSION}" ]; then
         echo "  opencode   : $OC_NOW, the version this repo tests; start it with: $OC_START   (config: $OC_READS)"
       else
-        echo "  opencode   : $OC_NOW (this repo tests $OPENCODE_VERSION); start it with: $OC_START   (config: $OC_READS)"
+        echo "  opencode   : $OC_NOW (this repo tests ${OC_TARGET_VER:-$OPENCODE_VERSION}); start it with: $OC_START   (config: $OC_READS)"
+      fi
+      # A box that served 1.x before this run and serves OpenCode 2 now was moved by the
+      # default (decision 1546): say it plainly, with the way back. The marker now says 2.
+      if [ "${OC_START_MAJOR:-}" = "1" ] && [ "${OC_SERVE_MAJOR:-1}" = "2" ] && [ -n "$OC_NOW" ]; then
+        echo "  opencode   : moved to $OC_NOW; to go back: ./install.sh --opencode 1"
       fi
     else
       # remembered, unlike a lane: an agent that runs commands, which an update must not turn back on;
@@ -3857,14 +5475,19 @@ except Exception as e:
     fi
     [ "$COCKPIT" -eq 0 ] && echo "  cockpit    : off, as asked ($(head -1 "$CK_OFF_MARK" 2>/dev/null || echo 'by --no-cockpit')), kept by every update; ./install.sh --with-cockpit turns it on"
     # One line per lane this run did not serve, with what happened to it and what to do.
-    lane_line(){  # $1 label, $2 state, $3 its flag, $4 its switch target, $5 its size, $6 its unit file
+    lane_line(){  # $1 label, $2 state, $3 its flag, $4 its switch target ("-" when the switch does not drive it), $5 its size, $6 its unit file
+      local sw=" (or ./switch-model.sh $4)"
+      # a lane no switch drives (an embeddings lane, beside every lane): its Load enables and starts its unit
+      [ "$4" = "-" ] && sw=" (or sudo systemctl enable --now ${6##*/})"
       case "$2" in
-        proved)    echo "  $1: installed and proved it serves; Load it from the cockpit's Lanes view (or ./switch-model.sh $4)" ;;
-        installed) echo "  $1: installed and up to date; Load it from the cockpit's Lanes view (or ./switch-model.sh $4)" ;;
+        proved)    echo "  $1: installed and proved it serves; Load it from the cockpit's Lanes view$sw" ;;
+        installed) echo "  $1: installed and up to date; Load it from the cockpit's Lanes view$sw" ;;
         # a GPU outside its ATS mode (issue #54): its units only, whose launcher says why at a start
         cannot)    echo "  $1: installed, and it cannot start on this box: $SECOND_CANNOT" ;;
         units)     if [ "$COCKPIT" -eq 1 ]; then
                      echo "  $1: installed, ready to load: its first Load from the cockpit's Lanes view builds it and fetches its weights ($5)"
+                   elif [ "$4" = "-" ]; then
+                     echo "  $1: installed, ready to load ($5 in all): ./prepare-lane.sh $3 fetches it, then sudo systemctl enable --now ${6##*/} starts it"
                    else
                      echo "  $1: installed, ready to load ($5 in all): ./prepare-lane.sh $3 builds it, then ./switch-model.sh $4 switches to it"
                    fi ;;
@@ -3892,7 +5515,7 @@ except Exception as e:
     if [ "$SECOND_LANE" = flash ]; then
       lane_line "Flash-Next " "$SECOND_STATE" flash flash "223 GB" "$FLASH_UNIT_PATH"
     elif [ "$SECOND_LANE" = 27b ]; then
-      lane_line "Qwen3.8 27B" "$SECOND_STATE" 27b stock "58 GB" "$SGL_UNIT_PATH"
+      lane_line "Qwen3.8 27B" "$SECOND_STATE" 27b stock "63 GB" "$SGL_UNIT_PATH"
     fi
     lane_line "Images     " "$IMAGE_STATE" image image "46 GB" /etc/systemd/system/qwen38-image.service
     lane_line "Videos     " "$VIDEO_STATE" video video "174 GB" /etc/systemd/system/qwen38-video.service
@@ -3901,6 +5524,17 @@ except Exception as e:
     lane_line "Super VL   " "$NEMOTRON_SUPER_STATE" nemotron-super nemotron-super "102 GB" "$NEMOTRON_SUPER_UNIT_PATH"
     lane_line "FP4-Local  " "$FLASH_LOCAL_STATE" flash-local flash-local "121 GB" "$FLASH_LOCAL_UNIT_PATH"
     lane_line "Ornith 122B" "$ORNITH_122B_STATE" ornith-122b ornith-122b "96 GB" "$ORNITH_122B_UNIT_PATH"
+    lane_line "Unsloth    " "$FLASH_UNSLOTH_STATE" flash-unsloth flash-unsloth "90 GB" "$FLASH_UNSLOTH_UNIT_PATH"
+    lane_line "H3-Image   " "$IMAGE_H3_STATE" image-h3 image-h3 "151 GB" /etc/systemd/system/qwen38-image-h3.service
+    lane_line "Transcribe " "$TRANSCRIBE_STATE" transcribe transcribe "45 GB" "$TRANSCRIBE_UNIT_PATH"
+    lane_line "LFM2.5     " "$LFM25_STATE" lfm25 lfm25 "80 GB" "$LFM25_UNIT_PATH"
+    lane_line "LFM3       " "$LFM3_STATE" lfm3 lfm3 "41 GB" "$LFM3_UNIT_PATH"
+    lane_line "Inkling    " "$INKLING_STATE" inkling inkling "75 GB" "$INKLING_UNIT_PATH"
+    lane_line "Qwen4 35B  " "$QWEN4_35B_STATE" qwen4-35b qwen4-35b "101 GB" "$QWEN4_35B_UNIT_PATH"
+    lane_line "Embeddings " "$EMBEDDINGS_STATE" embeddings - "57 GB" "$EMBEDDINGS_UNIT_PATH"
+    lane_line "Clipstral  " "$CLIPSTRAL_STATE" clipstral - "57 GB" "$CLIPSTRAL_UNIT_PATH"
+    lane_line "OCR        " "$OCR_STATE" ocr - "56 GB" "$OCR_UNIT_PATH"
+    speech_line
     [ "$LANE" = "27b" ] && echo "  Benchmark  : ./bench.sh"
     # A 64 GB DGX Spark serves Nemotron 3.5 Bolt (Hasan, 2026-10-24): there the 27B gets two requests
     # and a pool of 59,625 tokens (measured on a 64 GB budget, 2026-10-24, its Mamba cache taking much

@@ -7,9 +7,12 @@ handler on a free port with a fake voice that returns known samples and a fake l
 that answers the way the real one does, the model's "language French<asr_text>" prefix
 included, and records what it was sent. No model, no numpy, no network.
 """
+import http.client
 import importlib.util
 import io
 import json
+import socket
+import re
 import math
 import pathlib
 import subprocess
@@ -220,6 +223,12 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.call("/v1/audio/speech", b"{not json")[0], 400)
         self.assertEqual(self.tts.calls, [])
 
+    def test_a_refused_voice_counts_the_voices_the_route_lists(self):
+        # 54 were said, the model's own, where the route lists the 41 this lane speaks with (found 2026-11-30)
+        code, _, body = self.speak(input="x", voice="nobody")
+        listed = len(json.loads(self.call("/v1/voices")[2])["voices"])
+        self.assertIn(f"GET /v1/voices lists the {listed} there are", json.loads(body)["error"]["message"])
+
     def test_a_body_over_its_cap_is_refused(self):
         code, _, _ = self.call("/v1/audio/speech", json.dumps({"input": "x" * (ss.MAX_BODY + 10)}).encode())
         self.assertEqual(code, 413)
@@ -232,6 +241,67 @@ class Routes(unittest.TestCase):
                 s.sendall(f"POST /v1/audio/speech HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
                           f"Content-Length: {length}\r\n\r\n".encode())
                 self.assertIn(b" 413 ", s.recv(4096).split(b"\r\n")[0] + b" ")
+
+    def raw(self, *requests):
+        """What the server sends back to these bytes, on one connection, to its end."""
+        with socket.create_connection(("127.0.0.1", self.front.server_address[1]), timeout=5) as s:
+            for r in requests:
+                try:
+                    s.sendall(r)
+                except OSError:
+                    break
+            got = b""
+            try:
+                while True:
+                    c = s.recv(65536)
+                    if not c:
+                        return got
+                    got += c
+            except OSError as e:
+                return got + f" [{type(e).__name__}]".encode()
+
+    def test_a_body_left_unread_is_no_next_request(self):
+        """A route it refuses kept its body on the connection, and the request after it read it: "Bad request
+        syntax", to the second call of an SDK whose first was wrong (2026-11-30)."""
+        body = json.dumps({"x": "y" * 500}).encode()
+        ask = b"POST /v1/audio/translations HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+        good = b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        got = self.raw(ask + good)
+        self.assertTrue(got.startswith(b"HTTP/1.1 404 "), got[:80])
+        self.assertIn(b"Connection: close", got)
+        self.assertEqual(len(re.findall(rb"HTTP/1\.1 \d{3} ", got)), 1, got)
+        self.assertNotIn(b"Bad request", got)
+
+    def test_a_connection_whose_bodies_are_read_serves_them_all(self):
+        body = json.dumps({"input": "hi"}).encode()
+        ask = b"POST /v1/audio/speech HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+        got = self.raw(ask, ask, b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        self.assertEqual(re.findall(rb"HTTP/1\.1 (\d{3}) ", got), [b"200"] * 3)
+
+    def test_a_client_past_the_cap_reads_its_413(self):
+        """One that sends its body before it reads, as they do, met a broken pipe on the way (2026-11-30)."""
+        for _ in range(5):
+            c = http.client.HTTPConnection("127.0.0.1", self.front.server_address[1], timeout=5)
+            try:
+                c.request("POST", "/v1/audio/speech", b"a" * 8_000_000)
+                r = c.getresponse()
+                self.assertEqual(r.status, 413)
+                self.assertIn(b"over 65536 bytes", r.read())
+            finally:
+                c.close()
+
+    def test_a_body_sent_in_chunks_is_read(self):
+        head = b"POST /v1/audio/speech HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+        body = json.dumps({"input": "hi", "voice": "af_heart"}).encode()
+        sent = b"".join(b"%x\r\n" % len(p) + p + b"\r\n" for p in (body[:5], body[5:])) + b"0\r\n\r\n"
+        got = self.raw(head + sent, b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        self.assertEqual(re.findall(rb"HTTP/1\.1 (\d{3}) ", got), [b"200", b"200"], got[:200])
+        self.assertEqual(len(self.tts.calls), 1)
+        for bad in (head + b"zz\r\n", head + b"5\r\n" + body + b"0\r\n\r\n", head + b"ffffffff\r\n",
+                    head.replace(b"chunked", b"gzip") + sent, head.replace(b"\r\n\r\n", b"\r\nContent-Length: 3\r\n\r\n") + sent):
+            got = self.raw(bad, b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
+            self.assertEqual(re.findall(rb"HTTP/1\.1 (\d{3}) ", got), [b"413"], bad[:90])
+        self.assertEqual(len(self.tts.calls), 1)
 
     # ── transcriptions ────────────────────────────────────────────────────────
     def test_the_models_prefix_is_taken_off(self):

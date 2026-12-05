@@ -6,12 +6,12 @@ Wants=network-online.target
 # components) does not fit beside any serving lane, while
 # any other lane holds its own pool for the life of its process. Starting this stops
 # the other lanes; starting another lane stops this.
-Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
+Conflicts=qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 # Conflicts= alone orders nothing: the old lane's stop and the new lane's start ran
 # side by side on the reference box (measured on its systemd 255: 3.0 s of overlap
 # without After=, 0.02 s after the stop with, 2026-09-24). With the same units named
 # in After=, systemd finishes the stop before the start, in both directions.
-After=network-online.target qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
+After=network-online.target qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 
 [Service]
 Type=simple
@@ -73,6 +73,10 @@ IPAddressDeny=__VIDEO_IP_DENY__
 # --input-save-path "": uploads are never used (keyframes travel as staged files in
 # the request, never as uploads), so nothing needs the copy.
 # Old MP4s stay until deleted: watch the directory grow.
+# The revision it serves, for what reads this unit (lanes.sh's unit_needs, the switch): the engine takes the
+# repository by its name, offline, so refs/main is what it serves, and neither an update nor a Load could see a pin
+# that had moved (2026-11-30). systemd ignores a key of the X- prefix.
+X-Checkpoint=__VIDEO_MODEL__@__VIDEO_REV__
 ExecStart=__VIDEO_VENV__/bin/sglang serve \
   --model-path __VIDEO_MODEL__ \
   --model-variant __VIDEO_VARIANT__ \

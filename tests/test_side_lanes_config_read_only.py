@@ -17,11 +17,16 @@ Read off the templates, and off engine-preflight.sh, which runs inside the same 
 names of the secret files are read off the script and the page that write them.
 """
 import re
+import sys
 import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-UNITS = ("qwen38-image.service.template", "qwen38-video.service.template")
+sys.path.insert(0, str(REPO))
+import lane_registry  # noqa: E402
+
+# every lane on the diffusion runtime: MiniMax-H3-Image's masks were held by no test (found in an audit, 2026-11-30)
+UNITS = tuple(lane_registry.LANES[lane]["unit"] + ".template" for lane in lane_registry.lanes(engine="diffusion"))
 CONFIG = "__HOME__/.config/qwen38"
 PREFLIGHT = CONFIG + "/engine-preflight.sh"
 
@@ -87,6 +92,28 @@ class SideLanesConfigReadOnly(unittest.TestCase):
             with self.subTest(unit=name):
                 # "-": a box without the wall has no /etc/qwen38, and the lane must start there
                 self.assertIn("-/etc/qwen38", values(lines, "InaccessiblePaths"))
+
+    def test_what_the_cockpit_hands_a_lane_is_in_its_sight(self):
+        """The other way round (issue #76): a path the cockpit names to a lane, or that its unit does, is hidden by none of
+        the unit's masks. The cockpit hands the video lane a keyframe in its own folder and the Turbo adapter in its cache;
+        the image lanes get their images in the request."""
+        cockpit = (REPO / "dashboard" / "cockpit.py").read_text()
+        self.assertIn('return Path(lane) / "frames" if lane else None', cockpit)
+        self.assertEqual(set(re.findall(r'"(?:uri|lora_path)": (f"file://\{keyframe_paths|path)', cockpit)), {'f"file://{keyframe_paths', "path"})
+        for name in UNITS:
+            lane = re.sub(r"^qwen38-|\.service\.template$", "", name)
+            home = "/home/u"
+            mark = "__" + lane.upper().replace("-", "_") + "_LANE_DIR__"
+            text = (REPO / name).read_text()
+            folder, cache = f"{home}/.local/share/qwen38-{lane}", f"{home}/.cache/huggingface"
+            lines = service_section(text.replace("__HOME__", home).replace(mark, folder).replace("__HF_CACHE__", cache))
+            for path in (folder + "/venv/bin/python", folder + "/frames/qwen38-1-frame-first.png", folder + "/outputs/v.mp4",
+                         cache + "/hub/models--x--y/snapshots/r/adapter.safetensors", home + "/.cache/sgl_diffusion/decode_dtype_store"):
+                with self.subTest(unit=name, path=path):
+                    self.assertFalse(hidden(lines, path), path)
+            for key in ("ProtectHome", "PrivateTmp", "RootDirectory", "RootImage", "ReadOnlyPaths", "NoExecPaths"):
+                with self.subTest(unit=name, key=key):
+                    self.assertEqual(values(lines, key), [], "it hides or closes what is above, and is not read here")
 
     def test_the_preflight_still_runs_under_them(self):
         """It is read and run from the read-only view, and needs nothing else there: a unit whose

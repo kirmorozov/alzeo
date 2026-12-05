@@ -26,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 DASH = HERE.parents[1]
 REPO = HERE.parents[2]
+sys.path.insert(0, str(DASH))
 
 API_KEY = "test-key-not-a-real-one"
 SECRET = "s3cr3t-from-the-proxy"
@@ -41,7 +42,8 @@ def load_cockpit(config_dir: Path, tag: str, magic: bool, agent_port: str = "0",
     env = dict(COCKPIT_DRY_RUN="1", COCKPIT_CONFIG_DIR=str(config_dir),
                COCKPIT_REPO_DIR=str(REPO), COCKPIT_PORT="0", COCKPIT_AGENT_PORT=agent_port,
                COCKPIT_AUTOHEAL="0", COCKPIT_ENGINE=CLOSED, COCKPIT_PROXY=CLOSED,
-               COCKPIT_IMAGE=CLOSED, HOME=str(config_dir),
+               COCKPIT_IMAGE=CLOSED, COCKPIT_IMAGE_H3=CLOSED, COCKPIT_VIDEO=CLOSED,
+               COCKPIT_TRANSCRIBE=CLOSED, HOME=str(config_dir),
                COCKPIT_PROXY_OPEN="1" if proxy_open else "0")
     if magic:
         env.update(COCKPIT_MAGIC_SECRET=SECRET,
@@ -195,8 +197,8 @@ class MagicOn(CockpitBase):
 
     def test_state_carries_the_public_url_for_the_agent_tab(self):
         # the page frames F.agent.relay.public_url (static/js/agent.js): the value the
-        # unit passes as COCKPIT_AGENT_PUBLIC_URL has to reach the AGENT dict
-        self.assertEqual(self.cp.AGENT["public_url"], "https://agent.example.com")
+        # unit passes as COCKPIT_AGENT_PUBLIC_URL has to reach the relay state the state carries
+        self.assertEqual(self.cp.relay_state()["public_url"], "https://agent.example.com")
         st, _, data = self.req("GET", "/api/state", headers={HEADER: SECRET})
         self.assertEqual(json.loads(data)["config"]["data"]["agent_port"], 30091)
 
@@ -368,7 +370,7 @@ class HeaderHygiene(unittest.TestCase):
         import agent_relay as ar
         base = ar.frame_policy("agent.example.com", 30090)
         self.assertEqual(base, "frame-ancestors 'self' http://agent.example.com:30090")
-        wide = ar.frame_policy("agent.example.com", 30090, "https://dash.example.com")
+        wide = ar.frame_policy("agent.example.com", 30090, cockpit_public="https://dash.example.com")
         self.assertEqual(wide, base + " https://dash.example.com")
 
     def test_invalid_header_name_falls_back(self):

@@ -1,6 +1,6 @@
 [Unit]
 Description=Keepalive proxy in front of the serving engine :__PORT__ (agent clients connect to :__PROXY_PORT__)
-After=network-online.target qwen38-sglang.service qwen38-flash.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service
+After=network-online.target qwen38-sglang.service qwen38-flash.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service
 Wants=network-online.target
 
 [Service]
@@ -18,7 +18,7 @@ Environment=MAX_SILENCE_S=3600
 # #26), and a new start of one drops what the proxy read from the engine before it: its
 # pool, window and names (v6.35). Quoted: unquoted, systemd would read the space as two
 # assignments.
-Environment="PROXY_HOLD_UNITS=qwen38-sglang.service qwen38-flash.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service"
+Environment="PROXY_HOLD_UNITS=qwen38-sglang.service qwen38-flash.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service"
 Environment=PROXY_HOLD_MAX_S=1200
 Environment=PROXY_BIND=__PROXY_BIND__
 # A ceiling on the proxy's own memory, so a proxy that grows past any real use is stopped
@@ -36,6 +36,11 @@ Environment=PROXY_BIND=__PROXY_BIND__
 # machine it runs on and holds the two together.
 MemoryMax=2G
 MemorySwapMax=0
+# systemd's own limit is 1,024 descriptors, and a request in flight takes two (its client's, the
+# engine's): 163 agents' requests queued on the flash lane's pool, as on 2026-10-03, took a third of
+# it. Past it no connection is accepted, the cockpit's included. A descriptor costs the proxy nothing
+# until it is open, and its connections' threads are bounded by MemoryMax.
+LimitNOFILE=65536
 # The proxy is what a client's bytes reach first, on every address the box has (PROXY_BIND),
 # so it gets no more of the machine than it uses: it reads its code, its key, and what the
 # operator names (QWEN38_CLIENT_KEYS_FILE, the TLS pair, the lanes' launch scripts), runs

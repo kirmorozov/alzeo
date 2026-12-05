@@ -41,14 +41,17 @@ on('engine_fast', d => {
     drawSpark($('tr-' + id + '-spark'), series, cssVar('--brand'), yMax, {empty: sp ? 'quiet so far' : 'no reading', lines});
   });
 });
+// a readout that holds words ("none", "no draft model") is no figure: it wears the words' size, in the same box
+afterApply(() => document.querySelectorAll('.readout .v').forEach(v => v.classList.toggle('word', /[a-z]{4}/.test(v.textContent))));
 // said after the whole payload: which lane serves is the lifecycle's, read after this one
 afterApply(() => {
   const none = F.noEngine || !textReady(), n = loadWords(F.load || {});
-  cap('tr-cap', none ? (imageServing() ? 'no text engine: the image lane serves' : videoServing() ? 'no text engine: the video lane serves' : 'no text engine')
+  cap('tr-cap', none ? (imageServing() ? 'no text engine: the image lane serves' : videoServing() ? 'no text engine: the video lane serves' : transcribeServing() ? 'no text engine: the NVIDIA Nemotron Transcribe lane serves' : 'no text engine')
       : (n && F.prompt ? n + ', computing a prompt' : n) || 'idle', none ? '' : n ? 'ok' : '', n && !none ? 'live' : true);
 });
 on('decode', d => {
   const t = d.decode, u = d.usage || {};
+  F.mamba = u.mamba;          // the flash lane's, on the Machine view's pool guard
   if (!d.lane && (servingEngine() || [])[0] === KOLIBRI_UNIT){
     // The scheduler lines these read are SGLang's, and the server reads none off the Kolibri lane
     // (lane null): Kolibri runs no draft model, and its cache's use is vLLM's own count
@@ -58,13 +61,23 @@ on('decode', d => {
     setText('tr-kv', l.num_tokens ? (100 * (l.num_used_tokens || 0) / l.num_tokens).toFixed(1) + ' %' : 'idle');
     return;
   }
-  if (!d.lane && isB12x((servingEngine() || [])[0])){
+  if (!d.lane && isVllmTable((servingEngine() || [])[0])){
     // the same vLLM counters as Kolibri's, and a drafter (the Qwen3.8 Flash-Next FP4-Local lane's MTP head
     // counts as one): its mean acceptance over the last seconds, as vLLM counts it
-    // (nemotron_load), idle when no draft came in them
+    // (nemotron_load), idle when no draft came in them; the Liquid AI LFM3 lane runs none
+    const l = F.load || {};
+    setText('tr-acc', (servingEngine() || [])[0] === LFM3_UNIT ? 'no draft model'
+      : l.accept_len != null ? l.accept_len.toFixed(2) : 'idle');
+    setText('tr-kv', l.num_tokens ? (100 * (l.num_used_tokens || 0) / l.num_tokens).toFixed(1) + ' %' : 'idle');
+    return;
+  }
+  if (!d.lane && isLlamacpp((servingEngine() || [])[0])){
+    // llama.cpp's own counters (llamacpp_load): the acceptance of its drafts (its n-gram lookup's and its DFlash2
+    // draft's) over the last seconds, read with vLLM's formula, idle when no draft came in them; it publishes no gauge
+    // of its KV cache
     const l = F.load || {};
     setText('tr-acc', l.accept_len != null ? l.accept_len.toFixed(2) : 'idle');
-    setText('tr-kv', l.num_tokens ? (100 * (l.num_used_tokens || 0) / l.num_tokens).toFixed(1) + ' %' : 'idle');
+    setText('tr-kv', 'not published by llama.cpp');
     return;
   }
   if (!d.lane){ setText('tr-acc', 'none'); setText('tr-kv', 'none'); return; }
@@ -84,22 +97,26 @@ on('decode', d => {
 // test holds to the lanes whose installer stands on vllm-lane.sh, by its name; their names are the
 // cockpit's: a copy of them said "Nemotron" where every other view says "Nemotron Bolt" (found in
 // review, 2026-10-20).
-const VLLM_UNITS = [KOLIBRI_UNIT, NEMOTRON_UNIT, NEMOTRON_SUPER_UNIT, FLASH_LOCAL_UNIT, ORNITH_UNIT];
+const VLLM_UNITS = [KOLIBRI_UNIT, NEMOTRON_UNIT, NEMOTRON_SUPER_UNIT, FLASH_LOCAL_UNIT, ORNITH_UNIT, LFM3_UNIT];
 const VLLM_LANE_NAME = Object.fromEntries(VLLM_UNITS.map(u => [u, LANE_NAME[u]]));
 on('metrics', d => {
   if (!d.lane){
     // The Kolibri lane serves on vLLM: "no text engine is serving" was said while it served
     // (found in review, 2026-10-14)
     const sv = (servingEngine() || [])[0];
-    const vname = VLLM_LANE_NAME[sv] || '', up = !!vname && textReady();
+    // and the llama.cpp lanes (v1.48), which serve their counters with the key the cockpit sends
+    const vname = VLLM_LANE_NAME[sv] || (isLlamacpp(sv) ? LANE_NAME[sv] : ''), up = !!vname && textReady();
+    const eng = isLlamacpp(sv) ? 'llama.cpp' : 'vLLM';
     // while it loads it serves nothing yet, next to a Requests line that says so (review, 2026-10-14)
-    cap('wm-cap', up ? `${vname}: vLLM` : vname ? `${vname}: loading` : 'no text engine', ''); setText('wm-note', '');
-    setText('wm-verdict', up ? `The ${vname} lane serves on vLLM: its counters come with the next read.`
+    cap('wm-cap', up ? `${vname}: ${eng}` : vname ? `${vname}: loading` : 'no text engine', ''); setText('wm-note', '');
+    setText('wm-verdict', up ? `The ${vname} lane serves on ${eng}: its counters come with the next read.`
                          : vname ? `The ${vname} lane is loading: it serves nothing yet.`
                          : 'No text engine is serving: there is nothing to count.');
     facts($('wm-facts'), []); return;
   }
-  if (d.requests == null){
+  // llama.cpp counts no request (engine_metrics.py): its window has none, and is read all the same
+  const llama = d.engine === 'llamacpp';
+  if (d.requests == null && !llama){
     // nothing read yet for this engine: a read that failed is said apart from one on its way
     cap('wm-cap', d.read === false ? 'no counters' : 'first read', ''); setText('wm-note', '');
     setText('wm-verdict', d.read === false
@@ -121,11 +138,12 @@ on('metrics', d => {
   setText('wm-verdict', (d.read === false ? 'The last read of the engine’s counters failed: these numbers come from the one before. ' : '')
       + (d.approximate ? 'A canary ran beside a client request, so it is counted as one while it lies inside the window. ' : '')
       + (vllm ? 'From vLLM’s own counters: its tokens and latencies as it makes them, a request, its wait and its prefill once it finishes.'
+         : llama ? 'From llama.cpp’s own counters: a prompt’s tokens and an answer’s, and the time it spent on each, counted when each is done.'
          : 'From the engine’s own counters: each request counted once, when it finishes, and the cockpit’s canary taken out.'));
   facts($('wm-facts'), [
-    ['Requests finished', fmtN(d.requests)],
-    // vLLM counts a prompt's tokens as it reads them, SGLang when its request finishes
-    ['Prompt tokens from the cache', d.reuse == null ? (vllm ? 'no prompt read' : 'no request finished')
+    ['Requests finished', d.requests == null ? 'not counted by llama.cpp' : fmtN(d.requests)],
+    // vLLM counts a prompt's tokens as it reads them, SGLang when its request finishes, llama.cpp when the prompt is done
+    ['Prompt tokens from the cache', d.reuse == null ? (vllm ? 'no prompt read' : llama ? 'no prompt done' : 'no request finished')
                                                      : `${(100 * d.reuse).toFixed(1)} % of ${fmtN(d.prompt_tokens)}`],
     // the queue is what the client waits before the engine starts on it; prefill counts the
     // tokens the engine computed over its own prefill stopwatch, cache reads not in it
@@ -141,21 +159,41 @@ on('metrics', d => {
     ['Busiest moment', peaks.length ? peaks.join(', ') : null],
     ['Idle in the window', d.idle_share == null ? null : `${Math.round(100 * d.idle_share)} % of the time`],
     // vLLM counts no client that left (engine_metrics.py): not counted, which is not none
-    ['Abandons the engine accepted', d.aborted == null ? 'not counted by vLLM' : d.aborted > 0 ? fmtN(d.aborted) : 'none']]);
+    ['Abandons the engine accepted', d.aborted == null ? (llama ? 'not counted by llama.cpp' : 'not counted by vLLM') : d.aborted > 0 ? fmtN(d.aborted) : 'none']]);
 });
 const feedTime = ts => {
   if (!ts || ts.length < 19) return ts || '';
   const n = new Date(), today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
   return ts.slice(0, 10) === today ? ts.slice(11, 19) : `${ts.slice(8, 10)}/${ts.slice(5, 7)} ${ts.slice(11, 16)}`;
 };
+// The engine is read every 1 s and the proxy's journal every 5 s, so a request relayed by the
+// proxy is counted by the engine up to 5 s before its line reaches the table: meanwhile the gap
+// between the two counts is NOT "direct" (review 2026-11-19, D1). The gap is remembered across
+// engine reads, and "direct" is said only once a journal read landed with the gap already there
+// and did not absorb it, over several engine reads, with the journal source fresh.
+let gapReads = 0, gapOutlivedFeed = false;
+// the engine's count of the requests in flight, minus the cockpit's own canary when one is in
+// flight (the server says so, canary_inflight): a probe of the box is not a client of it
+// (review 2026-11-19, D2)
+const engineCount = () => !F.noEngine && F.load && F.load.num_reqs != null
+  ? Math.max(0, runningReqs(F.load) + waitingReqs(F.load) - (F.canary ? 1 : 0)) : null;
+on('engine_fast', () => {
+  const eng = engineCount();
+  const inflight = (F.feedRows || []).filter(r => r.outcome === 'in flight').length;
+  if (eng != null && eng > inflight) gapReads += 1;
+  else { gapReads = 0; gapOutlivedFeed = false; }
+});
 on('feed', d => {
+  if (gapReads > 0) gapOutlivedFeed = true;   // the journal refreshed with the gap already there
   const tb = $('feed').tBodies[0]; clear(tb);
   const rows = (d.rows || []).slice().reverse();
+  F.feedRows = rows;
   rows.forEach(r => {
     const tr = tb.insertRow();
     tr.insertCell().textContent = feedTime(r.ts);
-    // every client so far is this box talking to itself through the proxy: the port tells them apart
-    const c1 = tr.insertCell(); c1.className = 'num'; c1.textContent = r.peer.startsWith('127.0.0.1:') ? ':' + r.peer.split(':').pop() : r.peer; c1.title = r.peer;
+    // the address of a client, and "this box" for one on it: its port, the kernel's own pick for that one connection, read
+    // ":33676", which says nothing (audit of 2026-11-30); the whole of it is under the mouse
+    const c1 = tr.insertCell(); c1.className = 'num'; c1.textContent = r.peer.startsWith('127.0.0.1:') ? 'this box' : r.peer.replace(/:\d+$/, ''); c1.title = r.peer;
     const cp = tr.insertCell(); cp.textContent = r.path; cp.title = r.path;
     const c2 = tr.insertCell(); c2.className = 'r num'; c2.textContent = r.bytes >= 1024 ? (r.bytes / 1024).toFixed(0) + ' KB' : r.bytes + ' B';
     // a request in flight shows how long it has been so: its cell stayed empty through a prompt of 19 min
@@ -170,10 +208,53 @@ on('feed', d => {
     if (r.outcome === 'in flight' && F.prompt && rows.filter(x => x.outcome === 'in flight').length === 1)
       c4.append(el('div', 'help', promptWords(F.prompt)));
   });
-  const inflight = rows.filter(r => r.outcome === 'in flight').length;
-  badge('traffic', inflight ? String(inflight) : '', inflight ? 'live' : '');
-  if (!rows.length){ const tr = tb.insertRow(); tr.className = 'empty'; const c = tr.insertCell(); c.colSpan = 6; c.textContent = 'No request has gone through the proxy yet. Agent clients use :30001.'; }
+  renderTraffic();
 });
+afterApply(() => renderTraffic());   // an engine read between two feed reads moves the count
+on('transcribe', d => { F.transcribe = d; renderTraffic(); });
+// What is in flight, and where the count was read: the table is the proxy's journal alone, so a
+// client that talks to the engine on :30000 directly (a bench, a script) is counted by the engine
+// and never appears in the table, and the Transcribe lane's requests are read on its own port
+// (collect_transcribe: counts and port only, the key stays server-side). The badge follows the
+// engine's count and its title says where each part was read; an engine that has not answered
+// counts nothing (review, 2026-11-19).
+function renderTraffic(){
+  const rows = F.feedRows || [];
+  const inflight = rows.filter(r => r.outcome === 'in flight').length;
+  const eng = engineCount();
+  const tr = F.transcribe || {};
+  const trN = tr.serving && tr.read === true ? (tr.running || 0) + (tr.waiting || 0) : 0;
+  const shown = (eng == null ? inflight : Math.max(eng, inflight)) + trN;
+  badge('traffic', shown ? String(shown) : '', shown ? 'live' : '');
+  const b = $('bdg-traffic');
+  if (b) b.title = !shown ? '' : [eng != null ? `${eng} in flight, counted by the engine on ${enginePort()}` : null,
+                                  inflight ? `${inflight} relayed by the proxy on ${proxyPort()}` : null,
+                                  trN ? `${trN} on the NVIDIA Nemotron Transcribe lane, on :${tr.port}` : null]
+                                 .filter(Boolean).join('; ');
+  // "direct" only when the gap outlived a journal read (gapOutlivedFeed), over several engine
+  // reads, with the journal source fresh (its tier is 5 s): never while it may just not have
+  // been read yet
+  const feedAge = lastAges.feed;
+  const direct = eng == null ? 0
+    : (gapOutlivedFeed && gapReads >= 2 && feedAge != null && feedAge <= 6 ? Math.max(0, eng - inflight) : 0);
+  let c = $('feed-empty');
+  if (!rows.length && !c){
+    const er = $('feed').tBodies[0].insertRow(); er.className = 'empty';
+    c = er.insertCell(); c.colSpan = 6; c.setAttribute('id', 'feed-empty');
+  }
+  if (c) c.textContent = direct > 0
+    ? `${eng} request${eng > 1 ? 's are' : ' is'} running on the engine, sent to ${enginePort()} directly, not through the proxy: their details are not in this table.`
+    : `No request has gone through the proxy yet. Agent clients use ${proxyPort()}.`;
+  const note = $('feed-note'), parts = [];
+  if (rows.length && direct > 0)
+    parts.push(`${direct} of the ${eng} in flight on the engine were sent to ${enginePort()} directly, not through the proxy: their details are not in this table`);
+  if (trN > 0)
+    parts.push(`${[tr.running ? `${tr.running} running` : '', tr.waiting ? `${tr.waiting} waiting` : ''].filter(Boolean).join(', ')} on the NVIDIA Nemotron Transcribe lane, which answers on its own port :${tr.port}, not through the proxy`);
+  else if (tr.serving && tr.read === false)
+    parts.push(`the NVIDIA Nemotron Transcribe lane serves on :${tr.port}, but its counters did not answer${tr.why ? ` (${tr.why})` : ''}`);
+  setText(note, parts.join('. ') + (parts.length ? '.' : ''));
+  show(note, parts.length > 0);
+}
 on('reqguard', d => {
   const g = d.guard || {}, z = d.zombies || {};
   F.toolTargets = d.tool_targets || null;     // the banner of renderBanners (proxy v6.48)
@@ -184,7 +265,8 @@ on('reqguard', d => {
   // an SGLang setting, which the guard reads on the SGLang lanes only
   setText('zg-override', d.override === true ? 'yes' : d.override === false ? 'no' : d.lane ? 'unknown (docker did not answer)'
     : (servingEngine() || [])[0] === KOLIBRI_UNIT ? 'not on the Kolibri-1 lane (an SGLang setting)'
-    : isB12x((servingEngine() || [])[0]) ? `not on ${b12xName((servingEngine() || [])[0])} (an SGLang setting)` : 'no engine');
+    : isVllmTable((servingEngine() || [])[0]) ? `not on ${b12xName((servingEngine() || [])[0])} (an SGLang setting)`
+    : isLlamacpp((servingEngine() || [])[0]) ? `not on ${llamacppName((servingEngine() || [])[0])} (an SGLang setting)` : 'no engine');
   const acted = [];
   if (g.aborted) acted.push(`${g.aborted} aborted`);
   if (g.drained) acted.push(`${g.drained} drained${g.drain_max_s != null ? `, longest ${g.drain_max_s.toFixed(0)} s` : ''}`);
@@ -228,26 +310,36 @@ on('machine', d => {
   const dk = d.disks || {};
   setText('dk-home', dk.home ? fmtGiB(dk.home.free) + ' free of ' + fmtGiB(dk.home.total) : 'n/a');
   setText('dk-docker', dk.docker ? fmtGiB(dk.docker.free) + ' free of ' + fmtGiB(dk.docker.total) : 'n/a');
+  // the models' own disk, where they have one: the tile of Now warned of it, and nothing here said which (review of v1.60.0)
+  ['dk-models-lab', 'dk-models'].forEach(id => show(id, !!dk.models));
+  if (dk.models) setText('dk-models', fmtGiB(dk.models.free) + ' free of ' + fmtGiB(dk.models.total));
 });
 // On the Kolibri lane the pool guard cannot act: vLLM has no route that flushes its cache, and it
 // read "armed" there (review, 2026-10-14).
 const kolibriHolds = () => (servingEngine() || [])[0] === KOLIBRI_UNIT;
-// the Nemotron lanes, the Qwen3.8 Flash-Next FP4-Local lane and Ornith run on vLLM too
-const nemotronHolds = () => isB12x((servingEngine() || [])[0]);
+// the Nemotron lanes, the Qwen3.8 Flash-Next FP4-Local lane, Ornith and the Liquid AI LFM3 lane run on vLLM too
+const nemotronHolds = () => isVllmTable((servingEngine() || [])[0]);
+// and the llama.cpp lanes, which stop a request whose connection closes, as vLLM does (proxy v6.55)
+const llamacppHolds = () => isLlamacpp((servingEngine() || [])[0]);
 // The floor stops generations through the proxy since v1.40.3, on every lane: vLLM has no route that
 // aborts a generation, and the proxy closes its connection, which vLLM stops (it said "cannot act" there).
 on('engine_fast', d => {
   if (!d.mem_floor) return;
-  const f = d.mem_floor, how = kolibriHolds() || nemotronHolds() ? ' (on vLLM, by closing their connections)' : '';
+  const f = d.mem_floor, how = kolibriHolds() || nemotronHolds() ? ' (on vLLM, by closing their connections)'
+    : llamacppHolds() ? ' (on llama.cpp, by closing their connections)' : '';
   setText('mm-floor', `stops generations under ${f.gib} GiB through the proxy${how}`
     + (f.aborts ? `, fired ${f.aborts} time${f.aborts > 1 ? 's' : ''}` : ', never fired'));
 });
+// it fires on the flash lane's Mamba state slots too, at their own share, which the page never said (found 2026-11-30)
+const guardAt = g => `${Math.round(g.threshold * 100)} % held` + (g.mamba_threshold && (servingEngine() || [])[0] === UFLASH ? `, or ${Math.round(g.mamba_threshold * 100)} % of the Mamba state slots` + (F.mamba != null ? ` (${Math.round(100 * F.mamba)} % now)` : '') : '');
 on('lifecycle', d => {
   const g = d.pool_guard; if (!g) return;
   if (kolibriHolds()){ setText('mm-guard', 'not on the Kolibri-1 lane: vLLM has no cache flush route, and evicts its prefix cache by itself'); return; }
   if (nemotronHolds()){ setText('mm-guard', `not on ${b12xName((servingEngine() || [])[0])}: vLLM has no cache flush route, and evicts its prefix cache by itself`); return; }
+  // llama.cpp's neither: the guard, which flushes SGLang's cache, said "armed" on its lane (found by its test, 2026-11-12)
+  if (llamacppHolds()){ setText('mm-guard', `not on ${llamacppName((servingEngine() || [])[0])}: llama.cpp has no cache flush route, and evicts its prompt cache by itself`); return; }
   setText('mm-guard', !g.enabled ? 'off (COCKPIT_POOL_GUARD=0)' : g.fails ? `cannot flush since ${clockTime(g.last_fail)}: ${g.last_err}`
-    : g.flushes ? `${g.flushes} flush${g.flushes > 1 ? 'es' : ''}, last ${clockTime(g.last)}, above ${Math.round(g.threshold * 100)} % held` : `armed at ${Math.round(g.threshold * 100)} % held, never fired`);
+    : g.flushes ? `${g.flushes} flush${g.flushes > 1 ? 'es' : ''}, last ${clockTime(g.last)}, above ${guardAt(g)}` : `armed at ${guardAt(g)}, never fired`);
 });
 // nvidia-smi silent: no reading, said as such. It read a green "…", a power line falling to
 // 0 W and "No process on the GPU" (found by the monkey check, 2026-10-02)
@@ -256,6 +348,12 @@ on('gpu', d => {
   setText('gpu-pow', d.power_w != null ? d.power_w.toFixed(1) + ' W' : 'n/a');
   setText('gpu-temp', t != null ? t.toFixed(0) + ' °C' : 'n/a');
   cap('gpu-cap', t != null ? t.toFixed(0) + ' °C' : 'n/a', t == null ? '' : t > 85 ? 'err' : t > 75 ? 'warn' : 'ok');
+  // the driver, what it says limits the clock (nothing at rest: lifecycle.py, clock_limits), and the clock held low
+  setText('gpu-drv', d.driver ? `NVIDIA ${d.driver}, Linux ${d.kernel}` : d.smi ? `nvidia-smi does not answer: ${d.smi}` : 'n/a');
+  const gl = d.limits;
+  setText('gpu-lim', d.held ? `held at ${fmtN(d.held.mhz)} MHz${d.held.max_mhz ? ` of ${fmtN(d.held.max_mhz)}` : ''}: ${(d.held.limits || []).join(', ') || 'the driver gives no reason'}`
+    : gl == null ? 'n/a' : gl.length ? gl.join(', ') : 'nothing');
+  $('gpu-lim').className = 'wrap' + (d.held ? ' err-t' : '');
   if (d.power_w != null) push('pow', d.power_w);
   drawSpark($('gpu-spark'), 'pow', cssVar('--warn'), undefined, {empty: d.power_w == null ? 'no reading' : 'collecting…'});
   const tb = $('gpu-procs').tBodies[0]; clear(tb);
@@ -263,9 +361,135 @@ on('gpu', d => {
     const a = tr.insertCell(); a.className = 'r num'; a.textContent = p.pid; const b = tr.insertCell(); b.className = 'r num'; b.textContent = p.mem; });
   if (!tb.rows.length){ const tr = tb.insertRow(); tr.className = 'empty'; const c = tr.insertCell(); c.colSpan = 3;
     c.textContent = Array.isArray(d.procs) ? 'No process on the GPU.' : 'No reading: nvidia-smi did not answer.'; }
+  labelCells($('gpu-procs'));
 });
 on('kernel', d => { const n = d.nvrm_oom_1h;
   setText('dk-nvrm', n == null ? 'n/a (the kernel log did not answer)' : n ? `${n}, the last at ${(d.nvrm_last || '').slice(11, 19)}` : 'none'); });
+
+// ── the GPU clock cap (decision of 2026-11-11) ─────────────────────────────────
+// What each cap cost and gave on the reference box, 2026-11-11: the Qwen3.8 Flash-Next FP4-Local lane at 4 streams,
+// the same work at each cap (48 answers of 1,200 tokens), no cap measured again at the end. docs/cockpit.md carries
+// the same numbers, which a test holds to these.
+const GPU_CAPS = [
+  {cap: 'none', mhz: 2502, tps4: 105.74, w: 46.6, hot: 92.6, tps1: 56.20, prefill: 2078},
+  {cap: '2400', mhz: 2387, tps4: 105.87, w: 35.9, hot: 90.2, tps1: 56.22, prefill: 2073},
+  {cap: '2200', mhz: 2190, tps4: 103.77, w: 28.1, hot: 86.6, tps1: 55.50, prefill: 2027},
+  {cap: '2000', mhz: 1989, tps4: 103.15, w: 22.8, hot: 84.4, tps1: 54.62, prefill: 2004}];
+const GPU_CAP_AGAIN = {cap: 'none', mhz: 2494, tps4: 105.02, w: 47.7, hot: 93.2, tps1: 56.38, prefill: 2080};
+const GPU_CAP_LIMITS = 'One lane measured, a text one, and one run per cap (None twice, first and last): the image, video and 27B lanes '
+  + 'are not measured yet. The watts are the GPU’s alone, as nvidia-smi reads them, not the whole box’s.';
+// the hottest zone is the box's, the hottest of all its thermal zones, not the GPU's (review of v1.47.0)
+const gpuCapFigures = m => `${m.tps4.toFixed(2)} tok/s at 4 streams, the GPU at ${m.w.toFixed(1)} W, the box’s hottest zone at ${m.hot.toFixed(1)} °C`;
+// a sentence ends once: nvidia-smi's own words often end with their period
+const gpuCapEnd = s => /[.!?]$/.test(s) ? s : s + '.';
+// a try that failed, in the server's own words: a cap set and not kept (keep) says it was set, and a call that did
+// not answer (timeout) is not said to have failed, since it may still apply
+const gpuCapFailed = (error, tried, said) => gpuCapEnd(error === 'keep' ? said
+  : `${tried === 'none' ? 'Lifting the GPU clock cap' : `Capping the GPU clock at ${gpuCapName(tried)}`}${error === 'timeout' ? '' : ' failed'}: ${said}`);
+// the sheet's words for a cap (EXPLAIN.gpu_clock in base.js): what it does now and at a reboot, what it cost and
+// gave, the limits of that measurement
+function gpuCapExplain(cap){
+  const m = GPU_CAPS.find(x => x.cap === cap), none = GPU_CAPS[0];
+  if (!m) return '';
+  // no nvidia-smi here: None runs nothing, and forgets the cap the cockpit keeps (job_gpu_clock)
+  if (cap === 'none' && GC.has === false) return `This machine has no /usr/bin/nvidia-smi, so nothing is run: the cockpit forgets the cap it `
+    + `keeps for its next start${GC.kept && GC.kept !== 'none' ? ` (${gpuCapName(GC.kept)})` : ''}, which it cannot set here.`;
+  if (cap === 'none') return 'nvidia-smi lifts the cap now: the GPU runs at its own clocks again, the factory setting, and the cockpit '
+    + `forgets the cap it kept for its next start. On the reference box, with no cap: ${gpuCapFigures(none)}. ${GPU_CAP_LIMITS}`;
+  return `nvidia-smi caps the GPU’s clock at ${gpuCapName(cap)} now, a generation in flight included, until the next reboot; the `
+    + 'cockpit keeps the cap and sets it again at its start, which is at boot. '
+    + `On the reference box: ${gpuCapFigures(m)}, against ${none.tps4.toFixed(2)} tok/s, ${none.w.toFixed(1)} W and `
+    + `${none.hot.toFixed(1)} °C with no cap. ${GPU_CAP_LIMITS}`;
+}
+// what the last state said: the reason the caps are off (blocked), whether None stays on for a kept cap (freeNone),
+// whether this machine has nvidia-smi (has) and the cap kept (kept), which the sheet reads
+const GC = {blocked: null, freeNone: false, has: null, kept: null};
+function wireGpuCap(){
+  const opts = [...$('gc-pick').querySelectorAll('button')];
+  opts.forEach(b => {
+    const m = GPU_CAPS.find(x => x.cap === b.dataset.cap);
+    b.dataset.act = 'gpu_clock';
+    b.dataset.title = `${b.dataset.cap === 'none' ? 'No cap' : gpuCapName(b.dataset.cap)}: ${gpuCapFigures(m)} on the reference box`;
+    b.addEventListener('click', () => askAction('gpu_clock', {cap: b.dataset.cap}, []));
+  });
+  // the arrow keys move the focus over the caps, and Enter or Space asks for the one it is on: a cap is a
+  // privileged change that asks first, so the arrows never ask by themselves
+  $('gc-pick').addEventListener('keydown', ev => {
+    const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[ev.key];
+    if (!step || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    ev.preventDefault();
+    const live = opts.filter(b => !b.disabled); if (!live.length) return;
+    const i = live.indexOf(document.activeElement);
+    live[(Math.max(0, i) + step + live.length) % live.length].focus();
+  });
+  const tb = $('gc-table').tBodies[0]; clear(tb);
+  GPU_CAPS.concat([GPU_CAP_AGAIN]).forEach((m, i) => {
+    const tr = tb.insertRow();
+    tr.insertCell().textContent = m.cap === 'none' ? (i ? 'None, again at the end' : 'None') : gpuCapName(m.cap);
+    [`${fmtN(m.mhz)} MHz`, `${m.tps4.toFixed(2)} tok/s`, `${m.w.toFixed(1)} W`, `${m.hot.toFixed(1)} °C`].forEach(v => {
+      const c = tr.insertCell(); c.className = 'r num sz'; c.textContent = v; });
+  });
+  labelCells($('gc-table'));
+  const none = GPU_CAPS[0], low = GPU_CAPS[GPU_CAPS.length - 1];
+  setText('gc-note', 'The reference box, 2026-11-11: the Qwen3.8 Flash-Next FP4-Local lane at 4 streams, the same work at each cap '
+    + `(48 answers of 1,200 tokens). One stream and the prefill moved little, ${none.tps1.toFixed(2)} to ${low.tps1.toFixed(2)} tok/s `
+    + `and ${fmtN(none.prefill)} to ${fmtN(low.prefill)} tok/s from no cap to ${gpuCapName(low.cap)}. ${GPU_CAP_LIMITS}`);
+}
+// What the server says of the cap (cockpit.py, gpu_clock_state): the clock nvidia-smi reads, whether this machine has the
+// nvidia-smi the sudoers lines name, the cap kept for the cockpit's next start, and what the cockpit last did with
+// it. The cap lit is the one in effect as far as the cockpit knows: the one it set last, else the one it keeps while
+// its start sets it again, and None once that try failed (the GPU at its own clocks: the kept cap stayed lit, the final
+// review of v1.47.0) or on a machine without nvidia-smi, where no cap can be set. A call that did not answer (timeout)
+// may still set or lift the cap, nvidia-smi running as root: the lit cap stays the one before it, and the state says
+// not known.
+on('gpu', d => {
+  const c = d.clock; if (!c) return;
+  const has = !!c.nvidia_smi, pending = c.set == null && c.kept !== 'none', unknown = c.error === 'timeout';
+  const failed = pending && !!c.error && !unknown;
+  const lit = !has || failed ? 'none' : c.set != null ? c.set : c.kept;
+  GC.has = has; GC.kept = c.kept;
+  setText('gc-mhz', c.mhz != null ? `${fmtN(c.mhz)} MHz` : 'n/a (nvidia-smi did not answer)');
+  cap('gc-cap', !has ? 'not on this machine'
+      : pending ? `${gpuCapName(c.kept)}, ${unknown ? 'not known' : c.error ? 'not set' : 'being set'}` : unknown ? 'not known' : gpuCapName(lit),
+      !has ? '' : unknown ? 'warn' : pending ? (c.error ? 'err' : 'warn') : c.error ? 'warn' : lit === 'none' ? '' : 'ok', pending && !c.error ? 'live' : true);
+  const when = c.at ? ` at ${clockTime(c.at)}` : '';
+  // none from the cockpit is all it knows: a cap set by hand outside it is not read back (nvidia-smi gives no cap)
+  setText('gc-state', !has ? 'none: no nvidia-smi here'
+    : pending ? `${gpuCapName(c.kept)}, kept for the cockpit’s start: ${unknown ? 'not known, its last try did not answer'
+      : c.error ? 'not set, its last try failed' : 'being set again'}`
+    : unknown ? `not known: ${c.tried === 'none' ? 'the try to lift it' : `the try to cap it at ${gpuCapName(c.tried)}`} did not answer, and may still apply`
+    : lit === 'none' ? (c.set === 'none' ? `none, lifted${when}: the GPU runs at its own clocks` : 'none set from the cockpit')
+    : `${gpuCapName(lit)}, set${c.origin === 'boot' ? ' again at the cockpit’s start' : ''}${when}`
+      // a -lgc taken and without effect was seen on a GB10 (NVIDIA forum 376039, driver 580.159): the reading says it
+      + (c.at && c.mhz > Number(lit) * 1.03 && Date.now() / 1000 - c.at > 120 ? `, but the clock read, ${fmtN(c.mhz)} MHz, stays above it` : ''));
+  const m = GPU_CAPS.find(x => x.cap === lit);
+  setText('gc-line', m ? `${lit === 'none' ? 'No cap, the factory setting' : gpuCapName(lit)}: ${gpuCapFigures(m)} on the reference box.` : '');
+  // what failed last, and what to do: the server's own sentence (a refused sudo names the installer to run again)
+  const why = !has ? 'This machine has no /usr/bin/nvidia-smi, the one the cockpit’s sudoers lines name: the GPU clock cannot be capped from here.'
+      + (c.kept !== 'none' ? ` The cockpit keeps ${gpuCapName(c.kept)} for its start, which it cannot set here: None forgets it.` : '')
+    : c.error ? gpuCapFailed(c.error, c.tried, c.said)
+    : c.kept_bad ? `The file the cockpit keeps its cap in (cockpit-gpu-clock.json) was not used: ${c.kept_bad}.` : '';
+  show('gc-why', !!why); setText('gc-why', why);
+  [...$('gc-pick').querySelectorAll('button')].forEach(b => { b.setAttribute('aria-checked', String(b.dataset.cap === lit)); b.tabIndex = b.dataset.cap === lit ? 0 : -1; });
+  // no nvidia-smi: every cap is off, with why, but None while a cap is kept, which it forgets (the server runs nothing
+  // then); applyBusy owns the disabled state of every action control
+  const blocked = has ? '' : why, freeNone = !has && c.kept !== 'none';
+  if (GC.blocked !== blocked || GC.freeNone !== freeNone){
+    GC.blocked = blocked; GC.freeNone = freeNone;
+    $('gc-pick').querySelectorAll('button').forEach(b => {
+      const own = freeNone && b.dataset.cap === 'none' ? '' : blocked;
+      if (own) b.dataset.blocked = own; else delete b.dataset.blocked; });
+    applyBusy();
+  }
+});
+// what a cap's job did, once it ends: the server's own sentence, and the panel above already reads the outcome
+on('job_finished', j => {
+  if (j.action !== 'gpu_clock') return;
+  const r = j.result || {}, tried = (j.params || {}).cap;
+  if (r.dry_run) return toast(`${cap1(actionPhrase(j.action, j.params))}: dry run, nothing was run.`, 'ok');
+  if (j.status === 'done') return toast(gpuCapEnd(r.said || cap1(actionPhrase(j.action, j.params)) + ': done'), 'ok');
+  toast(gpuCapFailed(r.error, tried, r.said || 'open its log in Logs'), 'err', 9000);
+});
 
 // ── Library (on demand: each scan says what happened) ─────────────────────────
 function tag(t, kind){ return el('span', 'tag' + (kind ? ' ' + kind : ''), t); }
@@ -320,11 +544,91 @@ async function loadRecipes(){
     setText('rcp-dir', d.custom_dir ? `Custom recipes live in ${d.custom_dir}.` : '');
     const inst = (d.builtin || []).concat(d.custom || []).filter(x => x.installed).map(x => x.recipe.id);
     const drift = (d.builtin || []).filter(x => x.installed && x.drift && x.drift.length).length;
-    setText('rcp-line', (inst.length ? 'Installed: ' + inst.join(', ') + '.' : 'No lane matches a recipe.') + (drift ? ` ${drift} installed lane differs from its recipe (open the difference).` : ''));
+    setText('rcp-line', (inst.length ? 'Installed: ' + inst.join(', ') + '.' : 'No installed lane has a recipe: the built-in ones cover the 27B and flash lanes.') + (drift ? ` ${drift} installed lane differs from its recipe (open the difference).` : ''));
     setText('rcp-age', 'read ' + new Date().toLocaleTimeString([], {hour12: false}));
     badge('library', drift ? `${drift} drift` : '', 'warn'); setText(b, 'Reload');
   }catch(e){ setText('rcp-line', 'Could not load the recipes: ' + e.message); setText(b, 'Retry'); }
   finally{ b.disabled = false; }
+}
+// Library's Delete of one repository: the server's plan first (what it frees on which disk, what it keeps and why,
+// who reads it now, the Hub's verdict per revision), then the sheet. Read now by anything: said, and no sheet. Not
+// served by the Hub as it is here: said in the sheet, whose button then reads "Delete it anyway" (lose=yes).
+// what another project of the box keeps (~/.config/qwen38/library-keep): said, with no Delete
+const keptTag = who => { const k = el('span', 'muted', `kept for ${who}`); k.title = 'listed in ~/.config/qwen38/library-keep'; return k; };
+function deleteRepoButton(repo, cache, revisions = 1){
+  const b = el('button', 'btn sm ghost', 'Delete'); b.type = 'button';
+  b.setAttribute('aria-label', `Delete ${repo} from the cache`);
+  if (revisions > 1) b.title = `The whole repository: its ${revisions} revisions`;
+  b.addEventListener('click', () => askDeleteRepo(repo, cache, b));
+  return b;
+}
+async function askDeleteRepo(repo, cache, b){
+  const was = b.textContent; b.disabled = true; setText(b, 'Checking…');
+  try{
+    const r = await fetch('/api/registry/plan?repo=' + encodeURIComponent(repo) + '&cache=' + encodeURIComponent(cache)); if (r.status === 401) return login();
+    const d = await r.json();
+    if (d.refused) return toast(`${repo} stays: ${d.refused}.`, 'warn');
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    if ((d.readers || []).length) return toast(`${repo} is read now by ${d.readers.join('; ')}: stop that first.`, 'warn');
+    REG_DELETE.plan = d;
+    const what = {differs: 'served otherwise', absent: 'not served', unverified: 'too large to check by its content'};
+    const warns = (d.revisions || []).filter(rv => !rv.identical).map(rv => `Revision ${rv.rev.slice(0, 10)}: `
+      + (rv.error || Object.keys(what).flatMap(k => (rv[k] || []).map(f => `${f} ${what[k]}`)).join(', '))
+      + '. The Hub may not give it back as it is here: deleting it can lose it for good.');
+    if (!(d.revisions || []).length) warns.push('No revision of it to compare with the Hub: deleting it can lose it for good.');
+    if ((d.reloads || []).length) warns.push(`The next Load of ${d.reloads.map(t => TARGET_NAME[t] || t).join(', ')} downloads it again.`);
+    askAction('delete_repo', {repo, cache, lose: d.identical ? 'no' : 'yes'}, warns, {danger: true});
+  }catch(e){ toast('Could not plan the delete: ' + e.message, 'err'); }
+  finally{ b.disabled = false; setText(b, was); }
+}
+// Library's Delete of an engine image: the server's plan first (its names, the bytes only it holds, the containers
+// and the serving lanes that keep it, whether its registry still serves it or its lane builds it), then the sheet
+function deleteImageButton(id){
+  const b = el('button', 'btn sm ghost', 'Delete'); b.type = 'button';
+  b.setAttribute('aria-label', `Delete the engine image ${id}`);
+  b.addEventListener('click', () => askDeleteImage(id, b));
+  return b;
+}
+async function askDeleteImage(id, b){
+  const was = b.textContent; b.disabled = true; setText(b, 'Checking…');
+  try{
+    const r = await fetch('/api/registry/image-plan?id=' + encodeURIComponent(id)); if (r.status === 401) return login();
+    const d = await r.json();
+    if (d.refused) return toast(`The image ${id} stays: ${d.refused}.`, 'warn');
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    const users = (d.units || []).concat((d.containers || []).map(c => 'the container ' + c));
+    if (users.length) return toast(`The image ${id} is used by ${users.join('; ')}: stop that first.`, 'warn');
+    REG_DELETE.image = d;
+    const warns = [];
+    if (!d.obtainable) warns.push('No registry serves it now and no lane builds it: deleting it can lose it for good.');
+    if ((d.reloads || []).length) warns.push(`The next Load of ${d.reloads.map(u => LANE_NAME[u] || laneLabel(u)).join(', ')} pulls or builds it again.`);
+    askAction('delete_image', {image: id, lose: d.obtainable ? 'no' : 'yes'}, warns, {danger: true});
+  }catch(e){ toast('Could not plan the delete: ' + e.message, 'err'); }
+  finally{ b.disabled = false; setText(b, was); }
+}
+// Library's Delete of a runtime or of the caches: the server's plan first (what it frees on which disk, what uses it
+// now, what brings it back), then the sheet, as for a repository and an image. Its sheet opened at once, and what used
+// it was said by the job that refused (2026-11-30).
+function deleteRuntimeButton(item){
+  const b = el('button', 'btn sm ghost', 'Delete'); b.type = 'button';
+  b.setAttribute('aria-label', `Delete the ${runtimeName(item)}`);
+  b.addEventListener('click', () => askDeleteRuntime(item, b));
+  return b;
+}
+async function askDeleteRuntime(item, b){
+  const was = b.textContent, name = cap1(runtimeName(item)); b.disabled = true; setText(b, 'Checking…');
+  try{
+    const r = await fetch('/api/registry/runtime-plan?item=' + encodeURIComponent(item)); if (r.status === 401) return login();
+    const d = await r.json();
+    const users = (d.users || []).concat(d.mounted || []);
+    if (users.length) return toast(`${name}: used now by ${users.join('; ')}. Stop that first.`, 'warn');
+    if (d.refused) return toast(`${name}, kept: ${d.refused}.`, 'warn');
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    REG_DELETE.runtime = d;
+    const warns = (d.boot || []).map(u => `${LANE_NAME[u] || laneLabel(u)} starts with this box: it will not start again until its Load.`);
+    askAction('delete_runtime', {item}, warns, {danger: true});
+  }catch(e){ toast('Could not plan the delete: ' + e.message, 'err'); }
+  finally{ b.disabled = false; setText(b, was); }
 }
 // fresh: Scan reads the cache again; opening the view shows the server's own read, which the
 // recipes' load has just refreshed
@@ -333,22 +637,32 @@ async function scanRegistry(fresh = true){
   try{
     const r = await fetch(fresh ? '/api/registry?refresh=1' : '/api/registry'); if (r.status === 401) return login(); if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json(); LOADED.registry = true;
+    // each disk: what is free, and what the models, Docker's images and the runtimes hold there
+    const dk = $('reg-disks'); clear(dk);
+    (d.disks || []).forEach(x => { const parts = [['models', 'models'], ['docker', "Docker's images (every project's)"], ['runtimes', 'runtimes and caches']].filter(([k]) => x[k]).map(([k, w]) => `${w} ${fmtGiB(x[k])}`);
+      dk.append(el('span', null, `${x.mount}: ${fmtGiB(x.free, 0)} free of ${fmtGiB(x.total, 0)}` + (parts.length ? ` (${parts.join(', ')})` : '')), el('br')); });
     const tb = $('reg-models').tBodies[0]; clear(tb);
     const offered = [];
     (d.models || []).forEach(m => (m.revisions || []).forEach((rv, i) => {
-      const tr = tb.insertRow(); tr.insertCell().textContent = i ? '' : m.repo_id.split('/').pop();
+      // the whole repository's Delete (deleteRepoButton) sits with its name, on its first row: in the status column, beside
+      // a revision's "stray, frees 0.0 GiB", it read as that revision's and took the pinned one too (2026-11-30)
+      const tr = tb.insertRow(), n = tr.insertCell(); n.textContent = i ? '' : m.repo_id.split('/').pop();
+      if (!i) n.append(' ', m.keep ? keptTag(m.keep) : deleteRepoButton(m.repo_id, m.cache, m.revisions.length));
       const a = tr.insertCell(); a.className = 'num'; a.textContent = rv.rev.slice(0, 10);
-      const b2 = tr.insertCell(); b2.className = 'r num sz'; b2.textContent = fmtGiB(rv.bytes);
-      const c = tr.insertCell(); c.className = 'r num sz'; c.textContent = i ? '' : fmtGiB(m.disk_bytes);
+      const b2 = tr.insertCell(); b2.className = 'r num sz'; b2.textContent = fmtRoom(rv.bytes);
+      const c = tr.insertCell(); c.className = 'r num sz'; c.textContent = i ? '' : fmtRoom(m.disk_bytes);
       const s = tr.insertCell(); s.append(tag(rv.status, rv.status === 'pinned' ? 'cool' : rv.status === 'stray' ? 'warn' : '')); if (rv.pin) s.append(' ', tag(rv.pin));
       // a stray revision: what deleting it frees, or why it stays (the header's button deletes them)
       const del = rv.delete;
-      if (del && del.bytes != null){ offered.push({repo: m.repo_id, rev: rv.rev, bytes: del.bytes}); s.append(' ', el('span', 'muted', `frees ${fmtGiB(del.bytes)}`)); }
-      else if (del && del.refused) s.append(' ', el('span', 'muted', `kept: ${del.refused}`));
+      if (del && del.bytes != null){
+        offered.push({repo: m.repo_id, rev: rv.rev, bytes: del.bytes});
+        s.append(' ', el('span', 'muted', `frees ${fmtRoom(del.bytes)}${del.bytes < rv.bytes / 2 ? ', the rest is another revision’s too' : ''}`));
+      } else if (del && del.refused) s.append(' ', el('span', 'muted', `kept: ${del.refused}`));
     }));
     REG_STRAYS.list = offered; REG_STRAYS.bytes = offered.reduce((a, x) => a + x.bytes, 0);
-    const rd = $('reg-del'); rd.hidden = !offered.length;
-    setText(rd, `Delete ${offered.length} stray revision${offered.length === 1 ? '' : 's'}, frees ${fmtGiB(REG_STRAYS.bytes)}`);
+    // a red button, first of the panel, for what frees room; a plain one for a few files
+    const rd = $('reg-del'); rd.hidden = !offered.length; rd.classList.toggle('danger', REG_STRAYS.bytes >= GIB / 10);
+    setText(rd, `Delete ${offered.length} stray revision${offered.length === 1 ? '' : 's'}, frees ${fmtRoom(REG_STRAYS.bytes)}`);
     if (!tb.rows.length) emptyRow(tb, 5, 'No managed model in the Hugging Face cache.');
     labelCells($('reg-models'));
     // each target a Load can switch to: its checkpoint here, begun or not, and Download where its lane is installed
@@ -357,6 +671,8 @@ async function scanRegistry(fresh = true){
       const tr = tt.insertRow(); tr.insertCell().textContent = TARGET_NAME[t.target] || t.target;
       tr.insertCell().textContent = String(t.repo || '').split('/').pop();
       const st = tr.insertCell();
+      // unknown: its pin was not read this time (a checkout rewriting its installer): nothing offered until the next scan
+      if (t.state === 'unknown'){ st.append(tag('not read', 'warn'), ' ', el('span', 'muted', 'what it needs was not read in its installer; nothing is offered until a scan reads it')); return; }
       st.append(tag(t.state === 'complete' ? 'on disk' : t.state === 'incomplete' ? 'begun' : 'not downloaded', t.state === 'complete' ? 'cool' : 'warn'));
       // a lane installed on demand and not prepared yet: the download runs in the image or the
       // venv its first Load builds, so that Load is what downloads it
@@ -373,16 +689,31 @@ async function scanRegistry(fresh = true){
     const ti = $('reg-images').tBodies[0]; clear(ti);
     // an image named by its digest is one word of 70 characters: allowed to break anywhere, it no
     // longer widens its column past the panel and pushes Size and ID out of view on a desk screen
-    (d.images || []).forEach(im => { const tr = ti.insertRow(); const n = tr.insertCell(); n.className = 'brk'; n.textContent = im.ref; const a = tr.insertCell(); a.className = 'r num sz'; a.textContent = im.size; const c = tr.insertCell(); c.className = 'r num'; c.textContent = im.id; });
-    if (!ti.rows.length) emptyRow(ti, 3, 'No engine image.');
+    // one Delete per image, on the first of its names: docker rmi of one name only takes that name away
+    const imgSeen = new Set();
+    (d.images || []).forEach(im => { const tr = ti.insertRow(); const n = tr.insertCell(); n.className = 'brk'; n.textContent = im.ref; const a = tr.insertCell(); a.className = 'r num sz'; a.textContent = im.size; const c = tr.insertCell(); c.className = 'r num'; c.textContent = im.id; const x = tr.insertCell(); if (!imgSeen.has(im.id)){ imgSeen.add(im.id); x.append(im.keep ? keptTag(im.keep) : deleteImageButton(im.id)); } });
+    if (!ti.rows.length) emptyRow(ti, 4, 'No engine image.');
     labelCells($('reg-images'));
+    // the lanes' runtimes and the diffusion runtime's caches: what each holds, on which disk, and its Delete
+    const tr2 = $('reg-runtimes').tBodies[0]; clear(tr2);
+    // what it does not delete says why; root's files come with the command that deletes them in a terminal
+    (d.runtimes || []).forEach(rt => {
+      const tr = tr2.insertRow(), n = tr.insertCell(); n.textContent = runtimeName(rt.item); n.append(' ', el('span', 'muted', `on ${rt.mount}`));
+      const s = tr.insertCell(); s.className = 'r num sz'; s.textContent = fmtRoom(rt.bytes);
+      const x = tr.insertCell();
+      if (!rt.kept) return x.append(deleteRuntimeButton(rt.item));
+      n.append(el('br'), el('span', 'muted', cap1(rt.kept) + (rt.command ? ': this command deletes it in a terminal, with the lane stopped' : '')));
+      if (rt.command) x.append(copyIconButton(rt.command, `Copy the command that deletes the ${runtimeName(rt.item)}`));
+    });
+    if (!tr2.rows.length) emptyRow(tr2, 3, 'None on this box.');
+    labelCells($('reg-runtimes'));
     const to = $('reg-other').tBodies[0]; clear(to);
     const others = (d.other_models || []).slice().sort((x, y) => y.disk_bytes - x.disk_bytes);
-    others.forEach(m => { const tr = to.insertRow(); tr.insertCell().textContent = m.repo_id; const c = tr.insertCell(); c.className = 'r num sz'; c.textContent = fmtGiB(m.disk_bytes); });
+    others.forEach(m => { const tr = to.insertRow(); const n = tr.insertCell(); n.textContent = m.repo_id; n.append(' ', m.keep ? keptTag(m.keep) : deleteRepoButton(m.repo_id, m.cache)); const c = tr.insertCell(); c.className = 'r num sz'; c.textContent = fmtRoom(m.disk_bytes); });
     if (!others.length) emptyRow(to, 2, 'None.');
     setText('reg-other-tag', others.length ? fmtGiB(others.reduce((a, m) => a + m.disk_bytes, 0)) + ' in ' + others.length : '');
     const strays = (d.models || []).flatMap(m => m.revisions).filter(rv => rv.status === 'stray');
-    setText(b, strays.length ? `Rescan (${strays.length} stray)` : 'Rescan'); setText('reg-age', 'scanned ' + new Date().toLocaleTimeString([], {hour12: false}));
+    setText(b, strays.length ? `Rescan (${strays.length} stray)` : 'Rescan'); setText('reg-age', (d.partial || []).length ? 'scan incomplete, nothing deleted and nothing offered for what it missed: ' + d.partial.join(', ') : 'scanned ' + new Date().toLocaleTimeString([], {hour12: false}));
   }catch(e){ setText(b, 'Retry'); setText('reg-age', 'scan failed: ' + e.message); }
   finally{ b.disabled = false; }
 }
@@ -410,7 +741,8 @@ async function scanInventory(){
   try{
     const r = await fetch('/api/inventory'); if (r.status === 401) return login(); if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json(), tb = $('inv-table').tBodies[0]; clear(tb);
-    (d.items || []).forEach(i => { const tr = tb.insertRow(); tr.insertCell().append(tag(i.kind)); tr.insertCell().textContent = i.what; });
+    // an image's row gives each of its names, its digest one word of 88 characters: allowed to break anywhere
+    (d.items || []).forEach(i => { const tr = tb.insertRow(); tr.insertCell().append(tag(i.kind)); const w = tr.insertCell(); w.className = 'brk'; w.textContent = i.what; });
     if (!(d.items || []).length) emptyRow(tb, 2, 'Nothing found. Is the repo installed on this box?');
     setText(b, 'Rescan'); setText('inv-line', `${(d.items || []).length} items, scanned ${new Date().toLocaleTimeString([], {hour12: false})}.`);
   }catch(e){ setText(b, 'Retry'); setText('inv-line', 'The scan failed: ' + e.message); }
@@ -421,7 +753,7 @@ async function scanInventory(){
 // made elsewhere left Library saying what was there before (found in review, 2026-10-15).
 on('job_finished', j => {
   if (['switch', 'unit', 'prepare'].includes(j.action)) LOADED.recipes = false;
-  if (['switch', 'prepare', 'fetch', 'delete_strays'].includes(j.action)) LOADED.registry = false;
+  if (['switch', 'prepare', 'fetch', 'delete_strays', 'delete_repo', 'delete_image', 'delete_runtime'].includes(j.action)) LOADED.registry = false;
   if (activeView === 'library'){ if (!LOADED.recipes) loadRecipes(); if (!LOADED.registry) scanRegistry(); }
 });
 // the registry with them: the checkpoints, what each lane can load (its Download), the images
@@ -457,36 +789,78 @@ async function tailLog(){
   const src = $('log-src').value;
   try{
     const r = await fetch('/api/logs/' + src); if (r.status === 401) return login(); if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json(); logLines = d.lines || []; drawLog();
+    const d = await r.json(); logLines = d.lines || [];
+    // a stopped lane's container is gone with it (docker run --rm): docker's own error stood there in red, a source with
+    // nothing to say drawn as a failure (visual audit, 2026-11-30)
+    const gone = logLines.length === 1 && /^Error response from daemon: No such container: \S+$/.test(logLines[0]);
+    if (gone) logLines = [];
+    drawLog();
+    if (gone) setText('log-view', `${LANE_NAME[src + '.service'] || src} is not running, and its container went with it. Its last lines are in its journal, in the second part of the list.`);
     // the engines write their times in UTC; the server rewrote them in the box's own time
     const n = d.local_stamps || 0;
     show('log-note', n > 0);
     setText('log-note', n ? `Times shown in this box's local time${d.tz ? ' (' + d.tz + ')' : ''}: the engine writes them in UTC.` : '');
   }catch(e){ logLines = []; show('log-note', false); setText('log-view', `Could not read ${src}: ${e.message}`); }
 }
+// The Logs sources this box does not have are refused in the list itself, not offered to fail on
+// read (review of v1.53.0, 2026-11-19): each option's unit is its own name with .service, and an
+// absent lane's container and journal both go disabled, with the reason as the title. The agent's
+// journal follows the agent collector, as before.
+function refreshLogSources(){
+  const sel = $('log-src'); if (!sel) return;
+  [...sel.options].forEach(o => {
+    if (o.id === 'log-opt-agent' || o.id === 'log-opt-cockpit') return;      // this cockpit's own journal, whatever runs
+    // the speech lane is no lane of the units collector: its own collector says whether it is here (v1.58)
+    if (o.id === 'log-opt-speech'){
+      const has = !!(F.speech && F.speech.installed);
+      o.disabled = !has; if (has) o.removeAttribute('title'); else o.title = 'The speech lane is not installed on this box';
+      return;
+    }
+    const unit = o.value.endsWith('.service') ? o.value : o.value + '.service';
+    if (installed(unit)){ o.disabled = false; o.removeAttribute('title'); }
+    else { o.disabled = true; o.title = `${LANE_NAME[unit] || unit} is not installed on this box`; }
+  });
+}
+on('units', refreshLogSources);
+on('speech', refreshLogSources);
 function wireLogs(){
+  refreshLogSources();
   $('log-btn').addEventListener('click', () => { setText('log-view', 'Reading…'); tailLog(); });
   $('log-src').addEventListener('change', () => { logTouched = true; tailLog(); });
   $('log-filter').addEventListener('input', drawLog);
-  $('log-copy').addEventListener('click', () => copyText(logLines.join('\n')));
+  wireCopyButton($('log-copy'), () => logLines.join('\n'), 'Copy the log');
   $('log-follow').addEventListener('change', () => {
     if (followTimer){ clearInterval(followTimer); followTimer = null; }
     if ($('log-follow').checked){ tailLog(); followTimer = setInterval(() => { if (activeView === 'logs' && !document.hidden) tailLog(); }, 3000); }
   });
 }
-// The source the page sends you to: the lane's journal when it has no container or failed.
+// the lane whose state changed last, as the events say it: with nothing serving, the one whose words are wanted
+function lastLane(){
+  const ev = ((F.life || {}).events || []).slice().reverse()
+    .find(x => x.kind === 'state' && LANE_UNITS.includes(((/^qwen38-[a-z0-9-]+/.exec(x.msg || '') || [])[0] || '') + '.service'));
+  return ev ? /^qwen38-[a-z0-9-]+/.exec(ev.msg)[0] + '.service' : null;
+}
+// The source the page sends you to: the lane's journal when it has no container, is down or failed.
 function defaultLogSource(){
-  const s = servingEngine(); const u = LOGS_WANT.src || (s ? s[0] : enabledUnit());
+  const s = servingEngine(); const u = LOGS_WANT.src || (s ? s[0] : lastLane() || enabledUnit());
   const e = engines()[u] || {};
-  if (u === IMAGE_UNIT || u === VIDEO_UNIT || u === PROXY_UNIT || e.state === 'failed' || e.restarting) return u;
+  // the speech lane has a journal and no container (v1.58: its card's Journal button opened the 27B's container log)
+  if (isImageLane(u) || u === VIDEO_UNIT || u === PROXY_UNIT || u === SPEECH_UNIT || !e.state || e.state === 'stopped' || e.state === 'failed' || e.restarting) return u;
   return u === UFLASH ? 'qwen38-flash' : u === KOLIBRI_UNIT ? 'qwen38-kolibri' : u === NEMOTRON_UNIT ? 'qwen38-nemotron'
     : u === NEMOTRON_SUPER_UNIT ? 'qwen38-nemotron-super' : u === FLASH_LOCAL_UNIT ? 'qwen38-flash-local'
-    : u === ORNITH_UNIT ? 'qwen38-ornith-122b' : 'qwen38-sglang';
+    : u === ORNITH_UNIT ? 'qwen38-ornith-122b' : u === FLASH_UNSLOTH_UNIT ? 'qwen38-flash-unsloth'
+    : u === TRANSCRIBE_UNIT ? 'qwen38-transcribe'
+    : u === LFM25_UNIT ? 'qwen38-lfm25' : u === LFM3_UNIT ? 'qwen38-lfm3' : u === INKLING_UNIT ? 'qwen38-inkling'
+    : u === QWEN4_35B_UNIT ? 'qwen38-qwen4-35b'
+    : BESIDE_UNITS.has(u) ? u.replace(/\.service$/, '') : 'qwen38-sglang';
 }
+let logPicked = false;     // the source was picked with the lanes' states in hand
 onShow('logs', () => {
   if (LOGS_WANT.src || !logTouched){ $('log-src').value = defaultLogSource(); LOGS_WANT.src = null; }
-  tailLog();
+  logPicked = !!F.life; tailLog();
 });
+// opened by its own address, the view came before the first state: the source is picked again once, with it
+on('lifecycle', () => { if (!logPicked && activeView === 'logs' && !logTouched){ logPicked = true; $('log-src').value = defaultLogSource(); tailLog(); } });
 // jobs history: one row per job, kept by id and updated in place
 const JOB_ROWS = new Map();
 on('job', d => {
@@ -523,8 +897,20 @@ on('agent', d => { const o = $('log-opt-agent'); if (o) o.hidden = !d.enabled; }
 on('opencode', d => {
   const bad = d.real.error ? 'unknown: the config does not parse' : null;
   const lim = l => bad || (l && l.context ? `${fmtN(l.context)} context, ${fmtN(l.output || 0)} out` : 'not declared');
-  setText('oc-lim27', lim(d.real.limits['qwen38/qwen3.8-27b'])); setText('oc-limflash', lim(d.real.limits['flashnext/qwen3.8-flash-next']));
+  setText('oc-lim27', lim((d.real.limits || {})['qwen38/qwen3.8-27b'])); setText('oc-limflash', lim((d.real.limits || {})['flashnext/qwen3.8-flash-next']));
+  // the default model's own limits as a first row, when they are not one of the two above: after a
+  // Load of Kolibri, LFM3 or another lane, the two rows named lanes that do not serve (review of
+  // v1.53.0, 2026-11-19)
+  const defKey = d.real.default || '';
+  const defLim = defKey ? (d.real.limits || {})[defKey] : null;
+  const showDef = !!defLim && defKey !== 'qwen38/qwen3.8-27b' && defKey !== 'flashnext/qwen3.8-flash-next';
+  show('oc-limdef-k', showDef); show('oc-limdef', showDef);
+  if (showDef){
+    setText('oc-limdef-k', `Limits, ${defKey.includes('/') ? defKey.split('/').slice(1).join('/') : defKey}`);
+    setText('oc-limdef', lim(defLim));
+  }
   if (!d.enabled){
+    show('oc-limdef-k', false); show('oc-limdef', false);
     cap('oc-cap', 'off', ''); setText('oc-state', 'off (installed with --no-opencode)' + (d.off_note ? `, ${d.off_note}` : ''));
     setText('oc-default', d.real.present ? (bad || d.real.default || 'none') + ' (your own config, never touched)' : 'no opencode config on this box');
     setText('oc-launcher', d.launcher.present ? (d.launcher.ours ? 'this repo’s oc is still there (stale)' : 'a foreign oc') : 'none');
@@ -535,17 +921,35 @@ on('opencode', d => {
   cap('oc-cap', ok === true ? 'follows the lane' : ok === false ? 'differs' : 'on', ok === true ? 'ok' : ok === false ? 'warn' : '');
   setText('oc-state', 'on, config ' + (d.real.error ? `present but unreadable (${d.real.error})` : d.real.present ? 'present' : 'missing (copy ~/.config/qwen38/opencode.json to ~/.config/opencode/)'));
   setText('oc-default', (bad || d.real.default || 'none') + ': ' + d.why);
-  setText('oc-launcher', d.launcher.present ? (d.launcher.ours ? `oc, output cap ${d.launcher.cap ? fmtN(d.launcher.cap) : '?'}` : 'a foreign oc, launcher not installed') : 'missing (re-run ./install.sh)');
+  setText('oc-launcher', d.launcher.present ? (!d.launcher.ours ? 'a foreign oc, launcher not installed' : d.launcher.major === 2 ? 'oc, OpenCode 2: an answer goes up to the model’s own output limit' : d.launcher.cap ? `oc, output cap ${fmtN(d.launcher.cap)}` : 'oc') : 'missing (re-run ./install.sh)');
   const f = d.fit;
   setText('oc-fit', !f ? 'unknown until an engine serves' : f.ok ? `fits: prompt up to ${fmtN(f.context)} of ${fmtN(f.prompt_cap)}, with the answer ${fmtN(f.worst)} of ${fmtN(f.usable)}`
     : `too large, ${f.why}: ${fmtN(f.asked)} asked, ${fmtN(f.limit)} servable`);
   $('oc-fit').className = 'wrap' + (f && !f.ok ? ' warn-t' : '');
   show('oc-cmd', true);
-  setText('oc-note', 'One command: the launcher lifts the output cap and auto-approves permissions. The default model follows every switch; running sessions keep the model they started with.');
+  setText('oc-note', (d.launcher.major === 2 ? 'One command: the launcher starts OpenCode 2 and approves every tool call no rule denies.' : 'One command: the launcher lifts the output cap and auto-approves permissions.') + ' The default model follows every switch; running sessions keep the model they started with.');
   badge('settings', ok === false ? '!' : '', 'warn');
+});
+// The fit button refuses before the click, with its reason under it, as the actions menu does
+// (base.js openMenu): on a lane whose limits are its own (LFM3, Kolibri, the other vLLM and
+// llama.cpp lanes) it learned the reason only from a toast after clicking (review of v1.53.0, 2026-11-19)
+const OC_FIT = {blocked: null};
+afterApply(() => {
+  const b = $('oc-fitbtn'); if (!b) return;
+  const own = cannotWhy('fit_opencode');
+  if (OC_FIT.blocked === own) return;
+  OC_FIT.blocked = own;
+  if (own) b.dataset.blocked = own; else delete b.dataset.blocked;
+  applyBusy();
 });
 on('repo', d => {
   setText('rp-tag', d.tag || 'n/a'); setText('rp-branch', d.branch || 'n/a');
+  // the update channel this box follows (get.sh, decision 1529), beside the version and the
+  // update it names: the config payload names it, and the switch is the same one command
+  const ch = (F.config || {}).channel;
+  setText('rp-channel', ch === 'edge' ? 'edge (main)' : 'stable (the latest published release)');
+  setTitle('rp-channel', ch === 'edge' ? 'Back to the published releases: curl -fsSL https://get.alzeo.ai | bash -s -- --stable'
+                                      : 'Follow main instead: curl -fsSL https://get.alzeo.ai | bash -s -- --edge');
   setText('rp-head', (d.head || '').split(' ')[0] || 'n/a'); setTitle('rp-head', d.head || '');
   setText('rp-dirty', d.dirty == null ? 'unknown (git did not answer)' : d.dirty ? 'modified, uncommitted changes' : d.untracked ? `clean, ${d.untracked} untracked` : 'clean');
   const pv = F.proxy && F.proxy.version, ps = F.proxy && F.proxy.same_as_repo;
@@ -623,8 +1027,8 @@ on('config', d => {
 });
 afterApply(() => { setText('ck-ceiling', !textReady() ? 'set when a text lane serves' : F.ceiling > 0 ? fmtN(F.ceiling) + ' tokens (proxy)' : 'none: the pool share only'); });
 function wireOps(){
-  $('st-copy').addEventListener('click', () => copyText($('st-update').textContent));
-  $('cf-rec-copy').addEventListener('click', () => copyText($('cf-rec-cmd').textContent));
+  wireCopyButton($('st-copy'), () => $('st-update').textContent, 'Copy the update command');
+  wireCopyButton($('cf-rec-copy'), () => $('cf-rec-cmd').textContent, 'Copy the recommended command');
   $('rcp-btn').addEventListener('click', loadRecipes);
   $('reg-btn').addEventListener('click', () => scanRegistry(true));
   $('reg-del').addEventListener('click', () => askAction('delete_strays', {}, [], {danger: true}));
@@ -632,5 +1036,11 @@ function wireOps(){
   $('inv-btn').addEventListener('click', scanInventory);
   $('oc-fitbtn').dataset.act = 'fit_opencode';
   $('oc-fitbtn').addEventListener('click', () => askAction('fit_opencode', {}, []));
+  wireGpuCap();
+  const theme = $('theme-select');
+  if (theme && typeof themeName === 'function'){
+    theme.value = themeName();
+    theme.addEventListener('change', () => applyTheme(theme.value));
+  }
   wireLogs();
 }

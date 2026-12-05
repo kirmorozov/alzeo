@@ -460,7 +460,7 @@ class TheInstallerDecides(unittest.TestCase):
     def decide(self, running="yes", fp_before="F1", fp_after="F1", health=True, restart=None):
         text = (REPO / "install.sh").read_text()
         start = text.index("# Kept only when the running engine started after every file it reads")
-        end = text.index('[ "$ENGINE_KEEP" -eq 1 ] || sudo systemctl restart "$UNIT_NAME"')
+        end = text.index('[ "$ENGINE_KEEP" -eq 1 ] || { sudo systemctl stop "$UNIT_NAME"; sudo systemctl start "$UNIT_NAME"; }')
         t = pathlib.Path(tempfile.mkdtemp(prefix="engine-decide-"))
         (t / "python3").write_text(f'#!/bin/sh\necho "{fp_after}"\n')
         (t / "curl").write_text(f"#!/bin/sh\nexit {0 if health else 22}\n")
@@ -468,7 +468,7 @@ class TheInstallerDecides(unittest.TestCase):
             (t / n).chmod(0o755)
         script = ("set -euo pipefail\nstep(){ echo \"STEP $*\"; }\n"
                   f'ENGINE_RUNNING_IT="{running}"; ENGINE_FP_BEFORE="{fp_before}"; LANE=27b; PORT=30000\n'
-                  'REPO_DIR=/r; ENGINE_UNIT_PATH=/u; CONFIG_DIR=/c; HF_CACHE=/h; ENGINE_CKPTS=(a@b); OTHER_UNIT=""\n'
+                  f'REPO_DIR=/r; ENGINE_UNIT_PATH=/u; CONFIG_DIR={t}; HF_CACHE=/h; ENGINE_CKPTS=(a@b); OTHER_UNIT=""\n'
                   + (f"RESTART_ENGINE={restart}\n" if restart else "")
                   + text[start:end] + 'echo "KEEP=$ENGINE_KEEP"\n')
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
@@ -509,13 +509,16 @@ class TheInstallerDecides(unittest.TestCase):
         self.assertNotIn('sudo install -m 644 "$TMP_UNIT"', text, "the unit goes in through unit_put alone")
         # the launcher is installed in the branch where the comparison found a difference,
         # and only there (it also says which of the two happened, since 2026-09-30)
+        # (v1.52.0: between the two, an update whose new launcher reads what the box lacks leaves it waiting in
+        # pending/, the launcher the engine reads untouched)
         self.assertRegex(text, r'if cmp -s "\$TMP_LAUNCH" "\$CONFIG_DIR/launch-flash\.sh"; then\n'
-                               r'\s*echo "launch script unchanged[^\n]*\n\s*else\n'
-                               r'\s*install -m 755 "\$TMP_LAUNCH" "\$CONFIG_DIR/launch-flash\.sh"\n')
-        self.assertEqual(text.count('install -m 755 "$TMP_LAUNCH"'), 1, "no other path writes the launcher")
+                               r'\s*echo "launch script unchanged[^\n]*\n(?:[^\n]*\n)*?\s*else\n'
+                               r'\s*put_whole "\$TMP_LAUNCH" "\$CONFIG_DIR/launch-flash\.sh"\n')
+        self.assertEqual(text.count('put_whole "$TMP_LAUNCH" "$CONFIG_DIR/launch-flash.sh"'), 1,
+                         "no other path writes the launcher")
 
     def test_the_restart_itself_is_the_one_the_decision_guards(self):
-        self.assertIn('[ "$ENGINE_KEEP" -eq 1 ] || sudo systemctl restart "$UNIT_NAME"',
+        self.assertIn('[ "$ENGINE_KEEP" -eq 1 ] || { sudo systemctl stop "$UNIT_NAME"; sudo systemctl start "$UNIT_NAME"; }',
                       (REPO / "install.sh").read_text())
 
     def test_a_first_install_just_starts_it(self):

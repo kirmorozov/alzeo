@@ -8,6 +8,7 @@ and the Xet exception for the one file over the CDN's limit lived in the text la
 alone. Each behaviour is held here once; tests/test_one_fetch.py holds that every caller runs
 this script and none keeps a fetch of its own.
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -36,6 +37,18 @@ class _Constants:
 constants = _Constants()
 
 
+class HfApi:
+    """The revision's files as the Hub lists them (FAKE_TREE: [name, blob, size] each), or no answer without it."""
+
+    def model_info(self, repo, revision=None, files_metadata=False, timeout=None):
+        import types
+        tree = os.environ.get("FAKE_TREE")
+        if not tree or not files_metadata:
+            raise ConnectionError("the Hub does not answer")
+        files = [types.SimpleNamespace(rfilename=n, size=s, blob_id=b, lfs=None) for n, b, s in json.loads(tree)]
+        return types.SimpleNamespace(siblings=files)
+
+
 def snapshot_download(repo, revision=None, local_files_only=False, allow_patterns=None, **kw):
     with open(os.environ["FAKE_LOG"], "a") as f:
         f.write(json.dumps({"repo": repo, "rev": revision, "local": local_files_only,
@@ -61,7 +74,18 @@ def snapshot_download(repo, revision=None, local_files_only=False, allow_pattern
     return str(snap)
 '''
 # no 10 s pause between two attempts in a test: the interpreter of the fake loads this first
-SITECUSTOMIZE = "import time\ntime.sleep = lambda s: None\n"
+SITECUSTOMIZE = """import os, time, types
+time.sleep = lambda s: None
+if os.environ.get("FAKE_FREE"):   # what the cache's disk has left
+    os.statvfs = lambda p: types.SimpleNamespace(f_bavail=int(os.environ["FAKE_FREE"]), f_frsize=1)
+"""
+FAKE_FOLDER = "def repo_folder_name(repo_id, repo_type): return 'models--' + repo_id.replace('/', '--')\n"
+FAKE_UTILS = """import fnmatch
+
+
+def filter_repo_objects(items, allow_patterns=None, ignore_patterns=None, key=None):
+    return [i for i in items if not allow_patterns or any(fnmatch.fnmatchcase(key(i), p) for p in allow_patterns)]
+"""
 
 
 class Box:
@@ -70,6 +94,8 @@ class Box:
         self.d = pathlib.Path(tempfile.mkdtemp(prefix="ckpt-fetch-"))
         (self.d / "py" / "huggingface_hub").mkdir(parents=True)
         (self.d / "py" / "huggingface_hub" / "__init__.py").write_text(FAKE_HUB)
+        (self.d / "py" / "huggingface_hub" / "utils.py").write_text(FAKE_UTILS)
+        (self.d / "py" / "huggingface_hub" / "file_download.py").write_text(FAKE_FOLDER)
         (self.d / "py" / "sitecustomize.py").write_text(SITECUSTOMIZE)
         self.cache = self.d / "hub" / "models--org--model"
         self.snap = self.cache / "snapshots" / SHA
@@ -182,6 +208,37 @@ class OfflineFirst(unittest.TestCase):
         self.assertEqual([c["local"] for c in calls], [True, False])
 
 
+class PinnedBySha256(unittest.TestCase):
+    """--sha256 PATH=SHA256 (2026-12-02, decision 1695): the FP4-Local lane serves one file of another repository, the MTP
+    head diffbot retrained, pinned by its content. Verified on the snapshot as it stands, fetched or whole in the cache
+    already: a file that does not hash to its pin is refused, whatever put it there."""
+
+    def setUp(self):
+        self.b = Box(["model.safetensors"])          # the box writes "w" in each file
+        self.good = hashlib.sha256(b"w").hexdigest()
+
+    def test_the_file_that_hashes_to_its_pin_passes(self):
+        rc, out, err, _ = self.b.run("--offline-first", "--sha256", f"model.safetensors={self.good}")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.splitlines()[-1], str(self.b.snap), "the snapshot's path, last")
+
+    def test_a_file_that_does_not_hash_to_its_pin_is_refused(self):
+        rc, out, err, _ = self.b.run("--offline-first", "--sha256", "model.safetensors=" + "0" * 64)
+        self.assertNotEqual(rc, 0)
+        self.assertIn(f"model.safetensors: sha256 {self.good}, the pin says {'0' * 64}: refused", err)
+        self.assertNotIn(str(self.b.snap), out, "a refused file gives no snapshot to serve")
+
+    def test_a_pin_on_a_file_the_revision_does_not_hold_is_refused(self):
+        rc, _, err, _ = self.b.run("--offline-first", "--sha256", f"tensors/other.safetensors={self.good}")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("tensors/other.safetensors is not in the snapshot", err)
+
+    def test_a_pin_that_is_not_a_sha256_is_refused(self):
+        rc, _, err, _ = self.b.run("--offline-first", "--sha256", "model.safetensors=" + self.good.upper())
+        self.assertNotEqual(rc, 0)
+        self.assertIn("SHA256 must be 64 lowercase hexadecimal characters", err)
+
+
 class Online(unittest.TestCase):
     def test_without_offline_first_the_hub_is_asked(self):
         # the installers: the Hub finds and fetches any missing file, the index or not
@@ -237,7 +294,7 @@ class Room(unittest.TestCase):
     def test_no_room_stops_before_the_first_byte(self):
         rc, out, err, calls = Box(cached=False).run("--offline-first", "--need-gb", "34", "--free-gb", "10")
         self.assertNotEqual(rc, 0)
-        self.assertIn("10 GB free in the cache, and org/model needs about 34 GB more: free some space first", err)
+        self.assertIn("10 GiB free in the cache, and org/model needs about 34 GB more: free some space first", err)
         self.assertEqual([c["local"] for c in calls], [True], "nothing asked of the network")
 
     def test_what_the_cache_holds_comes_off_the_need(self):
@@ -256,7 +313,7 @@ class Room(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         rc, out, err, calls = Box(cached=False, blobs_bytes=70 * 10**9).run(
             "--offline-first", "--need-gb", "79", "--free-gb", "8")
-        self.assertIn("8 GB free in the cache, and org/model needs about 9 GB more", err)
+        self.assertIn("8 GiB free in the cache, and org/model needs about 9 GB more", err)
 
     def test_a_free_space_df_could_not_say_checks_nothing(self):
         # dl_free_gb answers "" when df cannot: the copies before took that as no check
@@ -264,8 +321,71 @@ class Room(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual([c["local"] for c in calls], [True, False])
 
+    def test_a_whole_snapshot_needs_no_room_without_offline_first_either(self):
+        """On a cache with no links (exFAT, a share), the blobs say nothing of it (found in review, 2026-11-30)."""
+        rc, out, err, calls = Box(["model.safetensors"]).run("--need-gb", "100", "--free-gb", "2")
+        self.assertEqual(rc, 0, err)
+        rc, out, err, calls = Box(["config.json"]).run("--need-gb", "100", "--free-gb", "2")
+        self.assertNotEqual(rc, 0, "the witness: not whole, it is refused")
+
     def test_a_whole_snapshot_needs_no_room(self):
         rc, out, err, calls = Box(["model.safetensors"]).run("--offline-first", "--need-gb", "34", "--free-gb", "1")
+        self.assertEqual(rc, 0, err)
+
+    # By the Hub's own sizes, when it gives them: what is missing of THIS revision. A pin that moved in the same
+    # repository had its old revision, whole in the cache, taken for what was to come, and the disk filled instead of
+    # being refused before the first byte (found in an audit, 2026-11-30).
+    TREE = json.dumps([["model-00001-of-00002.safetensors", "a" * 64, 20 * 10**9],
+                       ["model-00002-of-00002.safetensors", "b" * 64, 14 * 10**9], ["README.md", "c" * 40, 5000]])
+
+    def tree(self, held=(), **kw):
+        b = Box(cached=False, **kw)
+        b.env["FAKE_TREE"] = self.TREE
+        for blob, size in held:
+            (b.cache / "blobs").mkdir(parents=True, exist_ok=True)
+            with open(b.cache / "blobs" / blob, "wb") as f:
+                f.truncate(size)
+        return b
+
+    def test_another_revision_whole_in_the_cache_does_not_count(self):
+        b = self.tree(held=[("d" * 64, 33 * 10**9)])            # the old revision's, 33 GB of it
+        rc, out, err, calls = b.run("--offline-first", "--need-gb", "34", "--free-gb", "2")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("2 GiB free in the cache, and org/model needs about 35 GB more: free some space first", err)
+        self.assertEqual([c["local"] for c in calls], [True], "nothing asked of the network")
+
+    def test_what_this_revision_shares_with_another_is_not_asked_again(self):
+        # a new revision that changed one shard of two: 14 GB to come, and 16 GiB free hold it
+        b = self.tree(held=[("a" * 64, 20 * 10**9), ("d" * 64, 14 * 10**9)])
+        rc, out, err, calls = b.run("--offline-first", "--need-gb", "34", "--free-gb", "14")
+        self.assertEqual(rc, 0, err)
+        rc, out, err, calls = self.tree(held=[("a" * 64, 20 * 10**9)]).run("--offline-first", "--free-gb", "13")
+        self.assertIn("needs about 15 GB more", err)
+
+    def test_a_readme_to_come_does_not_ask_for_gigabytes(self):
+        b = self.tree(held=[("a" * 64, 20 * 10**9), ("b" * 64, 14 * 10**9)])
+        rc, out, err, calls = b.run("--offline-first", "--need-gb", "34", "--free-gb", "1")
+        self.assertEqual(rc, 0, err)
+
+    def test_the_disk_is_measured_where_the_caller_gave_nothing(self):
+        # install.sh and the vLLM lanes' installers give neither number: measured here, on the cache's disk
+        b = self.tree()
+        b.env["FAKE_FREE"] = str(30 * 10**9)
+        rc, out, err, calls = b.run()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("27 GiB free in the cache, and org/model needs about 35 GB more", err)
+        self.assertEqual([c["local"] for c in calls], [True], "nothing asked of the network")
+        b.env["FAKE_FREE"] = str(36 * 10**9)
+        rc, out, err, calls = b.run()
+        self.assertEqual(rc, 0, err)
+
+    def test_only_what_the_patterns_cover_is_asked(self):
+        rc, out, err, calls = self.tree().run("--offline-first", "--allow", "*-00002-of-*.safetensors", "--free-gb", "15")
+        self.assertEqual(rc, 0, err)
+
+    def test_a_partial_blob_comes_off_what_is_asked(self):
+        b = self.tree(held=[("a" * 64 + ".1a2b3c4d.incomplete", 19 * 10**9), ("b" * 64, 14 * 10**9)])
+        rc, out, err, calls = b.run("--offline-first", "--free-gb", "1")
         self.assertEqual(rc, 0, err)
 
 

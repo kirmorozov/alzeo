@@ -306,7 +306,7 @@ function makeWindow(tree, opts = {}){
     Date: FakeDate, Intl,
     setTimeout: (fn, ms) => addTimer(fn, ms, false), setInterval: (fn, ms) => addTimer(fn, ms, true),
     clearTimeout: id => { clock.timers.delete(id); }, clearInterval: id => { clock.timers.delete(id); },
-    queueMicrotask,
+    queueMicrotask, AbortController,
     location: Object.assign({hash: '', hostname: '127.0.0.1', port: '30090', pathname: '/', protocol: 'http:',
                              origin: 'http://127.0.0.1:30090', href: 'http://127.0.0.1:30090/', search: ''}, opts.location || {}),
     history: {replaceState(s, t, url){ if (typeof url === 'string' && url.startsWith('#')) win.location.hash = url; },

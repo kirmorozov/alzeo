@@ -331,6 +331,18 @@ class RelayBoundaryIsClosed(unittest.TestCase):
             self.assertFalse(ar.origin_allowed(other, host), other)
 
     @PROFILE
+    @given(HOSTS, st.lists(st.one_of(HOSTS, st.text(max_size=40)), max_size=6))
+    def test_the_relay_is_framed_and_read_from_its_own_host_name_only(self, host, seen_at):
+        name = (ar.host_name(host) or "127.0.0.1").lower()
+        origins = ar.cockpit_origins(host, 30090, seen_at)
+        self.assertEqual(origins[0], f"http://{name}:30090")
+        for origin in origins[1:]:
+            scheme, _, at = origin.partition("://")
+            self.assertIn(scheme, ("http", "https"))
+            self.assertEqual(ar.host_name(at), name, origin)
+            self.assertIn(at, seen_at)
+
+    @PROFILE
     @given(st.text(max_size=60))
     def test_host_name_never_returns_a_port(self, host):
         name = ar.host_name(host)

@@ -69,19 +69,40 @@ def among(lanes, keep):
     return [x for x in lanes if x in keep]
 
 
-# The lanes that take the GPU in turn, each unit in Conflicts= with the others: all but the speech lane,
-# which runs on the CPU beside any of them (install-speech.sh, "WHY THE CPU"), and which the cockpit,
-# the sudoers and the switch do not drive.
-TURNS = [x for x in LANES if LANES[x]["kind"] != "speech"]
+# The lanes that take the GPU in turn, each unit in Conflicts= with the others: all but the speech lane
+# and the embed lane, which run on the CPU beside any of them (install-speech.sh, "WHY THE CPU";
+# install-embeddings.sh), and which the switch does not drive. The cockpit starts and stops the speech
+# lane's unit since v1.58.0 (its Speech card), with sudoers lines of its own: SPEECH below.
+# The OCR lane runs beside them too, on the GPU with a share of the memory of its own (install-ocr.sh): no turn either.
+TURNS = [x for x in LANES if LANES[x]["kind"] not in ("speech", "embed", "ocr")]
 # the lanes install.sh's --with-<lane> and --no-<lane> name
 FLAGGED = family(flags=True)
+# and the speech lane, which install.sh installs by a step of its own since v1.58.0 (speech_step): it has the
+# two flags and nothing else of the lanes' machinery (no Load, no prepare-lane.sh, no switch target, no marker)
+SPEECH = family(kind="speech")
+NAMED = FLAGGED + SPEECH
 # among them the side lanes, each installed by its own installer, which install.sh runs (it installs
 # the two SGLang text lanes itself: MODEL_CHOICE's)
 SIDE = [x for x in FLAGGED if LANES[x]["installer"] != "install.sh"]
+# among them the side lanes the switch drives, each by a target of its own: the embed lane has no
+# target and switch-model.sh names none of its variables (a lane beside every lane, not switched to)
+SWITCHED = [x for x in SIDE if LANES[x]["targets"]]
+# the lanes that run beside every lane, on the CPU, and the OCR lane on the GPU with its own share: the cockpit follows and
+# drives them, but they take no GPU turn, no switch drives them and no belt feeds on them
+BESIDE = [x for x in LANES if LANES[x]["kind"] in ("embed", "ocr")]
+# the side lanes that can be the box's boot lane, in place of the text lane: those that take the GPU in turn. The
+# embed lane, enabled at boot by its Load beside whichever lane boots, is never one (install.sh has no
+# EMBEDDINGS_BOOT: counted as one, it named itself the serving lane beside the Kolibri lane, the review of v1.60.0)
+BOOT_SIDE = [x for x in SIDE if x in TURNS]
 INSTALL_SH = family(installer="install.sh")
 TEXT = family(kind="text")
 VLLM = family(engine="vllm")
+# the llama.cpp lanes (v1.48): no SGLang route either, an installer that stands on llamacpp-lane.sh, its own opencode
+# provider script, the key on every route but /health
+LLAMACPP = family(engine="llamacpp")
 SGLANG = family(engine="sglang")
+# SGLang's text lanes: the OCR lane runs SGLang too, and serves no text
+SGLANG_TEXT = [x for x in SGLANG if LANES[x]["kind"] == "text"]
 B12X = family(b12x=True)
 NOT_64 = family(fits_64=False)
 # the flags of install.sh that are no lane's: components and how a run goes
@@ -864,8 +885,8 @@ class TheRegistryIsWellFormed(unittest.TestCase):
         for lane, f in LANES.items():
             with self.subTest(lane):
                 self.assertEqual(set(f), fields)
-                self.assertIn(f["kind"], ("text", "image", "video", "speech"))
-                self.assertIn(f["engine"], ("sglang", "vllm", "diffusion", "own"))
+                self.assertIn(f["kind"], ("text", "image", "video", "speech", "transcribe", "embed", "ocr"))
+                self.assertIn(f["engine"], ("sglang", "vllm", "llamacpp", "diffusion", "own", "tei", "torch"))
                 self.assertTrue(set(f["heavy_64"]) <= set(f["targets"]))
                 self.assertTrue(f["fits_64"] or not f["heavy_64"], "a lane that does not fit has no heavy target")
                 self.assertTrue(f["engine"] == "vllm" or not f["b12x"], "b12x is vLLM's")
@@ -944,7 +965,8 @@ class ThePartialSourcesSayTheSame(unittest.TestCase):
         where = f"{py_line(rel, 'ENGINES')} ENGINES"
         # every engine the cockpit names, the speech lane's (its own server) not among them
         p.same(where, engines.ENGINES, [UNIT[x] for x in LANES if LANES[x]["engine"] != "own"])
-        label = {"sglang": "SGLang", "vllm": "vLLM", "diffusion": "SGLang Diffusion"}
+        label = {"sglang": "SGLang", "vllm": "vLLM", "llamacpp": "llama.cpp", "diffusion": "SGLang Diffusion",
+                 "torch": "PyTorch"}
         for unit, e in engines.ENGINES.items():
             f = LANES.get(LANE_OF_UNIT.get(unit))
             if f and e["engine"] != label.get(f["engine"]):
@@ -967,7 +989,7 @@ class InstallShSaysTheSame(unittest.TestCase):
         arms, line = sh_case_with(sh, '"$arg"', r"WITH_[A-Z0-9_]+=1", rel)
         for word in ("with", "no"):
             got = [x[len(f"--{word}-"):] for x in patterns(arms) if x.startswith(f"--{word}-")]
-            p.same(f"{rel}:{line} the case of its arguments, --{word}-<lane>", [g for g in got if g not in NOT_LANES], FLAGGED)
+            p.same(f"{rel}:{line} the case of its arguments, --{word}-<lane>", [g for g in got if g not in NOT_LANES], NAMED)
         # and each sets its lane's variable, the one the rest of the run reads
         for pats, body, n in arms:
             for flag in pats:
@@ -977,28 +999,28 @@ class InstallShSaysTheSame(unittest.TestCase):
         for word in ("WITH", "NO"):
             got, where = finds(rel, sh, rf"^{word}_([A-Z0-9_]+)=0$")
             p.same(f"{where} its {word}_<LANE>=0", floor([LANE_OF_VAR.get(v, v) for v in got if v.lower() not in NOT_LANES],
-                                                       f"{rel} {word}_<LANE>=0"), FLAGGED)
+                                                       f"{rel} {word}_<LANE>=0"), NAMED)
         # its help, the here-document its -h|--help arm prints, alone, its lines still the file's
         m, _ = one(rel, sh, r"cat <<'HLP'\n(.*?)\nHLP\n", re.S)
         helps = re.sub(r"[^\n]", " ", sh[:m.start(1)]) + m.group(1)
         usage, where = one(rel, helps, r"^Usage: \./install\.sh (.*?)\n\n", re.M | re.S)
         pairs = re.findall(r"\[--no-([a-z0-9-]+) \| --with-([a-z0-9-]+)\]", usage.group(1))
-        p.same(f"{where} its help's Usage", [a for a, b in pairs if a == b and a not in NOT_LANES], FLAGGED)
+        p.same(f"{where} its help's Usage", [a for a, b in pairs if a == b and a not in NOT_LANES], NAMED)
         for word in ("no", "with"):
             got, where = finds(rel, helps, rf"^  --{word}-([a-z0-9-]+) ")
-            p.same(f"{where} its help's --{word}-<lane> lines", [g for g in got if g not in NOT_LANES], FLAGGED)
+            p.same(f"{where} its help's --{word}-<lane> lines", [g for g in got if g not in NOT_LANES], NAMED)
         got, where = finds(rel, sh, r"--no-([a-z0-9-]+) and --with-\1 contradict each other")
-        p.same(f"{where} its checks that --no-<lane> and --with-<lane> contradict each other", [g for g in got if g not in NOT_LANES], FLAGGED)
+        p.same(f"{where} its checks that --no-<lane> and --with-<lane> contradict each other", [g for g in got if g not in NOT_LANES], NAMED)
         # a side lane asked for by name needs the full install: a unit, and a proof that it serves
         got, where = finds(rel, sh, r"--with-([a-z0-9-]+) needs the full install")
-        p.same(f"{where} its refusals of --with-<lane> without the full install", got, SIDE)
+        p.same(f"{where} its refusals of --with-<lane> without the full install", got, SIDE + family(kind="speech"))
         calls, where = finds(rel, sh, r'^\s*lane_wanted ([a-z0-9-]+) "\$NO_([A-Z0-9_]+)" "\$WITH_([A-Z0-9_]+)"; WANT_([A-Z0-9_]+)="\$WANT"$')
-        p.same(f"{where} its lane_wanted calls", [c[0] for c in calls], FLAGGED)
+        p.same(f"{where} its lane_wanted calls", [c[0] for c in calls], NAMED)
         for c in calls:
             if not c[1] == c[2] == c[3] == VAR.get(c[0]):
                 p.append(f"{where} lane_wanted {c[0]}: NO_{c[1]}, WITH_{c[2]}, WANT_{c[3]}, the registry says {VAR.get(c[0])}")
         m, where = one(rel, sh, r"^WANT_[A-Z0-9_]+=0(?:; WANT_[A-Z0-9_]+=0)*$")
-        p.same(f"{where} its WANT_<LANE>=0", [LANE_OF_VAR.get(v, v) for v in re.findall(r"WANT_([A-Z0-9_]+)=0", m.group(0))], FLAGGED)
+        p.same(f"{where} its WANT_<LANE>=0", [LANE_OF_VAR.get(v, v) for v in re.findall(r"WANT_([A-Z0-9_]+)=0", m.group(0))], NAMED)
         p.check(self)
 
     def test_its_tables_of_the_lanes(self):
@@ -1013,9 +1035,16 @@ class InstallShSaysTheSame(unittest.TestCase):
         blocks = floor(list(re.finditer(r'^(\s*)if \[ "\$WANT_([A-Z0-9_]+)" -eq 1 \]; then\n(.*?)^\1fi\b', sh, re.M | re.S)),
                        f"{rel} its if [ \"$WANT_<LANE>\" -eq 1 ] blocks", 2 * len(SIDE))
         copies = {}
+        # since v1.52.0 a block runs its installer through side_install <lane>, whose body runs
+        # "$REPO_DIR/install-$1.sh" (and its update waits for the lane's Load when it must): read both
+        fn = re.search(r"^side_install\(\)\{.*?^\}", sh, re.M | re.S)
+        p.append(f"{rel} has no side_install()") if not fn else None
+        if fn and fn.group(0).count('"$REPO_DIR/install-$1.sh"') < 2:
+            p.append(f"{rel}:{line_at(sh, fn.start())} side_install() does not run \"$REPO_DIR/install-$1.sh\" for its lane")
         for b in blocks:
             lane = LANE_OF_VAR.get(b.group(2), b.group(2))
             inst = re.findall(r'"\$REPO_DIR/(install-[a-z0-9-]+\.sh)"', b.group(3))
+            inst += [f"install-{x}.sh" for x in re.findall(r"^\s*(?:if\s+)?side_install ([a-z0-9-]+) ", b.group(3), re.M)]
             copies.setdefault(len(b.group(1)), []).append((lane, line_at(sh, b.start())))
             if inst != [LANES[lane]["installer"] if lane in LANES else None]:
                 p.append(f"{rel}:{line_at(sh, b.start())} WANT_{b.group(2)} runs {inst}, the registry says "
@@ -1024,14 +1053,14 @@ class InstallShSaysTheSame(unittest.TestCase):
         for lanes in copies.values():
             p.same(f"{rel}:{lanes[0][1]}-{lanes[-1][1]} the side lanes' installs", [x for x, _ in lanes], SIDE)
         got, where = finds(rel, sh, r"^([A-Z0-9_]+)_BOOT=0$")
-        p.same(f"{where} its <LANE>_BOOT=0", [LANE_OF_VAR.get(v, v) for v in got], SIDE)
+        p.same(f"{where} its <LANE>_BOOT=0", [LANE_OF_VAR.get(v, v) for v in got], BOOT_SIDE)
         m, where = one(rel, sh, r"^SIDE_BOOT=\$\(\((.*)\)\)$")
-        p.same(f"{where} SIDE_BOOT", [LANE_OF_VAR.get(v, v) for v in re.findall(r"([A-Z0-9_]+)_BOOT", m.group(1))], SIDE)
-        m, where = one(rel, sh, r'^if \[ -z "\$ATS_CANNOT" \] (?:&& \[ "\$[A-Z0-9_]+_BOOT" -eq 0 \] ?)+; then$')
+        p.same(f"{where} SIDE_BOOT", [LANE_OF_VAR.get(v, v) for v in re.findall(r"([A-Z0-9_]+)_BOOT", m.group(1))], BOOT_SIDE)
+        m, where = one(rel, sh, r'^if \[ -z "\$ATS_CANNOT" \] (?:&& \[ "\$[A-Z0-9_]+_BOOT" -eq 0 \] ?)+&& \[ -z "\$STARTS_NONE" \]; then$')
         p.same(f"{where} the text path's [ \"$<LANE>_BOOT\" -eq 0 ]",
-               [LANE_OF_VAR.get(v, v) for v in re.findall(r'"\$([A-Z0-9_]+)_BOOT"', m.group(0))], SIDE)
+               [LANE_OF_VAR.get(v, v) for v in re.findall(r'"\$([A-Z0-9_]+)_BOOT"', m.group(0))], BOOT_SIDE)
         got, where = finds(rel, sh, r'^\s*\[ "\$([A-Z0-9_]+)_BOOT" -eq 1 \] && SERVING_LANE="[^"]*"$')
-        p.same(f"{where} its SERVING_LANE of each side lane", [LANE_OF_VAR.get(v, v) for v in got], SIDE)
+        p.same(f"{where} its SERVING_LANE of each side lane", [LANE_OF_VAR.get(v, v) for v in got], BOOT_SIDE)
         # the text path's lines of the side lanes, one variable each: new, what its install did, to prove
         for name, pattern in (("<LANE>_FRESH=0", r"([A-Z0-9_]+)_FRESH=0"), ("<LANE>_STATE=off", r"([A-Z0-9_]+)_STATE=off"),
                               ("PROVE_<LANE>=0", r"PROVE_([A-Z0-9_]+)=0")):
@@ -1049,9 +1078,12 @@ class InstallShSaysTheSame(unittest.TestCase):
         p.same(f"{where} its lane_line calls, their flags", [x[0] for x in floor(lines, f"{rel} lane_line", len(FLAGGED))], FLAGGED)
         for flag, target, unit in lines:
             unit = paths.get(unit.strip('"').lstrip("$").strip("{}"), unit.rsplit("/", 1)[-1])
-            if flag in LANES and (TARGET_LANE.get(target) != flag or unit != UNIT[flag]):
-                p.append(f"{where} lane_line {flag} {target} {unit}: {target} is a target of {TARGET_LANE.get(target)}, "
-                         f"{flag}'s unit is {UNIT[flag]}")
+            if flag in LANES:
+                # a lane the switch does not drive names no target: "-" (the embed lane, beside every lane)
+                want = LANES[flag]["targets"][0] if LANES[flag]["targets"] else "-"
+                if target != want or unit != UNIT[flag]:
+                    p.append(f"{where} lane_line {flag} {target} {unit}: its target is {want}, "
+                             f"its unit is {UNIT[flag]}")
         p.check(self)
 
     def test_its_targets(self):
@@ -1127,13 +1159,13 @@ class TheSwitchSaysTheSame(unittest.TestCase):
 
     def test_its_units_names_and_providers(self):
         p, sh, rel = Problems(), self.text, self.SH
-        for lane in SIDE:
+        for lane in SWITCHED:
             for var, want in ((f"{VAR[lane]}_UNIT_NAME", UNIT[lane]), (f"{VAR[lane]}_UNIT", f"/etc/systemd/system/{UNIT[lane]}")):
                 got, line = sh_assign(sh, var, rel)
                 if got != want:
                     p.append(f"{rel}:{line} {var}={got}, the registry says {want}")
         names, where = finds(rel, sh, r'^([A-Z0-9_]+)_UNIT_NAME="qwen38-[a-z0-9-]+\.service"$')
-        p.same(f"{where} its <LANE>_UNIT_NAME", [LANE_OF_VAR.get(v, v) for v in names], SIDE)
+        p.same(f"{where} its <LANE>_UNIT_NAME", [LANE_OF_VAR.get(v, v) for v in names], SWITCHED)
         # the Nemotron lanes' block: each lane's installer, name and served model, by its branch
         m, where = one(rel, sh, r'^if \[ "\$CHOICE" = "nemotron" \] \|\| \[ "\$CHOICE" = "nemotron-super" \]; then\n(.*?)^fi\b', re.M | re.S)
         got = {}
@@ -1163,8 +1195,12 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
         p.same(f"{rel}:{line} the case that prepares each lane", patterns(arms), SIDE + INSTALL_SH)
         for lane in INSTALL_SH:
             line, body = sh_function(sh, f"prepare_{lane}", rel)
-            arms, at = sh_case_with(body, '"${TARGET:-$model}"', r"target=", rel, line - 1)
+            arms, at = sh_case_with(body, '"$want"', r"target=", rel, line - 1)
             p.same(f"{rel}:{at} prepare_{lane}()'s targets", patterns(arms), targets_of([lane]))
+            # the target a Load prepares is the waiting unit's or launcher's own, not the card's (a wait
+            # reads what its file names): computed once, from the pending file when one waits
+            self.assertIn('want="$model"', body, f"{rel}:{line} prepare_{lane}() does not read the file in place's model as the wait's")
+            self.assertIn('[ -z "$pend" ] && want="${TARGET:-$model}"', body, f"{rel}:{line} prepare_{lane}() does not fall back to TARGET")
         rel = "uninstall.sh"
         sh = text_of(rel)
         m, where = one(rel, sh, r"^for u in (qwen38-[^;]*); do$")
@@ -1193,9 +1229,19 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
                 continue
             lane, body = LANE_OF_UNIT[unit], t.read_text()
             f = LANES[lane]
-            served, at = finds(t.name, body, r"--served-model-name (\S+)")
+            # llama-server names it with --alias, having no --served-model-name (its common/arg.cpp)
+            served, at = finds(t.name, body, r"--(?:served-model-name|alias) (\S+)")
             ports, at_port = finds(t.name, body, r"--port ([^\s'\"]+)")
-            if f["kind"] != "text":
+            if f["kind"] == "embed":
+                # their server has its model's name, which clients ask for on /v1/embeddings, in its code
+                want = []
+                if served != want:
+                    p.append(f"{at} --served-model-name {served}, the {lane} lane's unit says {want}")
+            elif f["kind"] == "ocr":
+                # its engine serves the model under its own name, which a request of /v1/ocr may name, on ports of its own
+                if "__PORT__" in ports or served != ["__OCR_SERVED__"]:
+                    p.append(f"{t.name}: {lane} says {served} {ports}, not its own name and ports")
+            elif f["kind"] != "text":
                 if served or "__PORT__" in ports:
                     p.append(f"{t.name}: {lane} serves no text, and says {served} {ports}")
             elif t.name in launched:
@@ -1210,9 +1256,10 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
         p.same("the text lanes with a template that says a name and a port", sorted(set(says)), sorted(TEXT))
         m, where = one("run.sh", text_of("run.sh"), r"--served-model-name (\S+)")
         p.same(f"{where} --served-model-name (the 27B in the foreground)", [m.group(1)], [LANES["27b"]["served"]])
-        for lane in VLLM:
+        for lane in VLLM + LLAMACPP:
             f = LANES[lane]
-            for var, want in (("VLANE", lane), ("VLANE_SERVED", f["served"])):
+            # the name its proof asks for, a text lane's only (the NVIDIA Nemotron Transcribe lane proves its own route)
+            for var, want in (("VLANE", lane),) + ((("VLANE_SERVED", f["served"]),) if f["kind"] == "text" else ()):
                 got, line = sh_assign(text_of(f["installer"]), var, f["installer"])
                 if got != want:
                     p.append(f"{f['installer']}:{line} {var}={got}, the registry says {want}")
@@ -1224,10 +1271,15 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
         for rel in (proxy, "oc-fit-limits.py"):
             got, where = py_at(rel, "FLASH_SERVED_NAMES")
             p.same(f"{where} FLASH_SERVED_NAMES", got, flash)
-        # the lanes the proxy asks systemd about by their unit, to say the box serves images or video
-        for kind in ("image", "video"):
-            got, where = py_at(proxy, f"{kind.upper()}_UNIT")
-            p.same(f"{where} {kind.upper()}_UNIT", [got], units_of(family(kind=kind)))
+        # the lanes the proxy asks systemd about by their unit, to say the box serves images or video: the image
+        # lanes in a tuple (v6.58), the video lane by its one unit
+        got, where = py_at(proxy, "IMAGE_UNITS")
+        p.same(f"{where} IMAGE_UNITS", got, units_of(family(kind="image")))
+        got, where = py_at(proxy, "VIDEO_UNIT")
+        p.same(f"{where} VIDEO_UNIT", [got], units_of(family(kind="video")))
+        # and the speech recognizer's, which holds the GPU the same way (v6.59)
+        got, where = py_at(proxy, "TRANSCRIBE_UNIT")
+        p.same(f"{where} TRANSCRIBE_UNIT", [got], units_of(family(kind="transcribe")))
         # "The Qwen lanes vLLM serves (v6.43)", named one by one
         got, where = py_at(proxy, "QWEN_VLLM_NAMES")
         p.same(f"{where} QWEN_VLLM_NAMES", got, [LANES[x]["served"] for x in VLLM if LANES[x]["title"].startswith("Qwen")])
@@ -1239,7 +1291,8 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
         for rel in ("pi-gen.py", "oc-merge-limits.py"):
             got, where = py_at(rel, "OURS")
             p.same(f"{where} OURS", got, providers)
-        # each vLLM lane's provider block, as its oc-<lane>.py prints it for install.sh and the switch
+        # each provider block of a text lane with an installer of its own (vLLM, llama.cpp, or SGLang for the Liquid AI
+        # LFM2.5 24B-A2B lane), as its oc-<lane>.py prints it for install.sh and the switch
         got, scripts = {}, floor([s for s in sorted(REPO.glob("oc-*.py")) if "\ndef provider(" in s.read_text()], "oc-<lane>.py")
         for script in scripts:
             lanes = py_at(script.name, "LANES")[0] if re.search(r"^LANES = ", script.read_text(), re.M) else [None]
@@ -1248,11 +1301,11 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
                 for prov, block in out["provider"].items():
                     got[prov] = list(block["models"])
         p.table(f"{', '.join(s.name for s in scripts)}: the provider each prints, and its model", got,
-                {LANES[x]["provider"]: [LANES[x]["served"]] for x in VLLM})
+                {LANES[x]["provider"]: [LANES[x]["served"]] for x in among(SIDE, TEXT)})
         rel = "oc-point-default.py"
         got, where = py_at(rel, "LABEL")
         p.same(f"{where} LABEL", got, targets_of(TEXT))
-        want = py_find(py_function(rel, "main"), ast.Call, f"{rel}: {{lane: provider/model}}.get(lane, default) in main()",
+        want = py_find(py_function(rel, "point"), ast.Call, f"{rel}: {{lane: provider/model}}.get(lane, default) in point()",
                        lambda n: isinstance(n.func, ast.Attribute) and n.func.attr == "get" and isinstance(n.func.value, ast.Dict))
         table = dict(py_value(want.func.value, rel))
         rest = [x for x in TEXT if x not in table]
@@ -1261,13 +1314,14 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
                 {x: f"{LANES[x]['provider']}/{LANES[x]['served']}" for x in TEXT})
         m = re.search(r"<lane: ([a-z0-9|-]+)>", ast.get_docstring(tree_of(rel)) or "")
         p.same(f"{rel}:3 its usage's lanes", m.group(1).split("|") if m else [], TEXT)
-        # the pool fit and the recipes are SGLang's: the two text lanes install.sh serves
+        # the pool fit is SGLang's, every SGLang text lane's; the recipes are install.sh's two lanes' (its MODEL_CHOICE),
+        # which the Liquid AI LFM2.5 24B-A2B lane, on SGLang under an installer of its own, is not
         got, where = py_at("oc-fit-limits.py", "LANE_MODEL")
-        p.table(f"{where} LANE_MODEL (served: provider), the SGLang lanes", got, {LANES[x]["served"]: LANES[x]["provider"] for x in SGLANG})
+        p.table(f"{where} LANE_MODEL (served: provider), the SGLang lanes", got, {LANES[x]["served"]: LANES[x]["provider"] for x in SGLANG_TEXT})
         got, where = py_at("dashboard/recipes.py", "LANES")
-        p.same(f"{where} LANES, recipes are SGLang's", got, SGLANG)
+        p.same(f"{where} LANES, recipes are install.sh's SGLang lanes'", got, among(SGLANG, INSTALL_SH))
         got, where = py_at("dashboard/recipes.py", "BUILTIN_IDS")
-        p.same(f"{where} BUILTIN_IDS", got, targets_of(SGLANG))
+        p.same(f"{where} BUILTIN_IDS", got, targets_of(among(SGLANG, INSTALL_SH)))
         # oc-limits.sh's pair per target: every text target, and custom (the 27B's kept model)
         arms, line = sh_case_with(text_of("oc-limits.sh"), '"$CHOICE"', r"unknown target", "oc-limits.sh")
         p.same(f"oc-limits.sh:{line} its case of targets", [t for t in patterns(arms) if t != "custom"], targets_of(TEXT))
@@ -1289,26 +1343,33 @@ class TheOtherScriptsSayTheSame(unittest.TestCase):
             if f["ports"] == (reg.TEXT_PORT,):
                 continue
             rel, src = f["installer"], text_of(f["installer"])
-            m, where = one(rel, src, r'^PORT="\$\{[A-Z]+_PORT:-\$\([a-z_]+ --port\)\}"; PORT="\$\{PORT:-(\d+)\}"$')
+            m, where = one(rel, src, r'^PORT="\$\{[A-Z][A-Z0-9_]*_PORT:-\$\([a-z_]+ --port\)\}"; PORT="\$\{PORT:-(\d+)\}"$')
             p.same(f"{where} its PORT", [int(m.group(1))], f["ports"][:1])
             got, where = finds(rel, src, r"^ASR_PORT=\$\(\(PORT \+ (\d+)\)\)$")
-            p.same(f"{where} its ASR_PORT", [f["ports"][0] + int(x) for x in got], f["ports"][1:])
+            # the OvisOCR3 lane's engine, on a port of its own behind its front (its installer's ENGINE_PORT)
+            engine, _ = finds(rel, src, r'^ENGINE_PORT="\$\{OCR_ENGINE_PORT:-[^\n]*\}"; ENGINE_PORT="\$\{ENGINE_PORT:-(\d+)\}"$')
+            p.same(f"{where} its ASR_PORT and ENGINE_PORT", [f["ports"][0] + int(x) for x in got] + [int(x) for x in engine], f["ports"][1:])
         m, where = one("speech-server.py", text_of("speech-server.py"),
                        r'add_argument\("--port", type=int, default=(\d+)\)\n\s*ap\.add_argument\("--asr-url", default="http://127\.0\.0\.1:(\d+)"\)')
         p.same(f"{where} its --port and --asr-url", [int(x) for x in m.groups()], LANES["speech"]["ports"])
         cockpit = text_of("dashboard/cockpit.py")
-        for kind, fn in (("image", "image_port"), ("video", "video_port")):
+        # each image and video lane's port, read from its unit with its own fallback: image_port(), video_port(),
+        # image_h3_port() (the MiniMax-H3-Image lane's)
+        for lane in family(kind="image") + family(kind="video"):
+            fn = f"{lane.replace('-', '_')}_port"
             node = py_function("dashboard/cockpit.py", fn)
             got = sorted({int(x) for x in re.findall(r"\b(\d{4,5})\b", ast.get_source_segment(cockpit, node) or "")})
-            p.same(f"dashboard/cockpit.py:{node.lineno} {fn}()", floor(got, f"dashboard/cockpit.py {fn}()"), LANES[family(kind=kind)[0]]["ports"])
+            p.same(f"dashboard/cockpit.py:{node.lineno} {fn}()", floor(got, f"dashboard/cockpit.py {fn}()"), LANES[lane]["ports"])
         for rel, pattern, kind in (("dashboard/static/js/image.js", r"\bconst IS = \{[^;]*?\bport: (\d+)", "image"),
                                    ("dashboard/static/js/image.js", r"\bIS\.port = d\.port \|\| (\d+);", "image"),
                                    ("dashboard/static/js/video.js", r"\bconst VS = \{[^;]*?\bport: (\d+)", "video"),
                                    ("dashboard/static/js/video.js", r"\bVS\.port = d\.port \|\| (\d+);", "video"),
                                    ("dashboard/static/js/now.js", r"\bconst VID_NOW = \{[^;]*?\bport: (\d+)", "video"),
                                    ("dashboard/static/js/now.js", r"\bVID_NOW\.port \|\| (\d+)", "video"),
-                                   ("dashboard/static/js/now.js", r"\bconst IMG_NOW = \{[^;]*?\bport: (\d+)", "image"),
-                                   ("dashboard/static/js/now.js", r"\bIMG_NOW\.port \|\| (\d+)", "image")):
+                                   # two image lanes now (v1.50): the Now view asks /api/image, it defaults nothing;
+                                   # the Image view still says which port Qwen-Image 2.1 answers on when the route
+                                   # gives none (the two now.js IMG_NOW rules could not hold one honest default)
+                                   ("dashboard/static/js/image.js", r"IS\.port = d\.port \|\| (\d+)", "image")):
             m, where = one(rel, text_of(rel), pattern)
             p.same(f"{where} {pattern}", [int(m.group(1))], LANES[family(kind=kind)[0]]["ports"][:1])
         # the offline suite's guard: no test may connect to a port the box serves on
@@ -1342,32 +1403,46 @@ class TheCockpitSaysTheSame(unittest.TestCase):
         p.table(f"{where} UNIT_OF_LANE", got, {x: UNIT[x] for x in TURNS})
         for fn in ("collect_lanes_ready", "collect_lanes_startable"):
             comp = py_find(py_function(rel, fn), ast.DictComp, f"{rel}: {fn}()'s {{lane: ... for lane in (...)}}", lambda n: True)
-            p.same(f"{rel}:{comp.lineno} {fn}()", py_value(comp.generators[0].iter, rel), TURNS)
+            # the embed lane's Load asks whether it is prepared, as any lane's does
+            p.same(f"{rel}:{comp.lineno} {fn}()", py_value(comp.generators[0].iter, rel),
+                   TURNS + BESIDE if fn == "collect_lanes_ready" else TURNS)
         d = py_find(py_function(rel, "lane_prepared"), ast.Subscript, f"{rel}: lane_prepared()'s {{lane: unit}}[lane]",
                     lambda n: isinstance(n.value, ast.Dict))
-        p.same(f"{rel}:{d.lineno} lane_prepared()'s units", [k.value for k in d.value.keys], TURNS)
+        p.same(f"{rel}:{d.lineno} lane_prepared()'s units", [k.value for k in d.value.keys], TURNS + BESIDE)
         switch = py_find(py_assign(rel, "ACTIONS"), ast.Dict, f"{rel}: ACTIONS[\"switch\"][\"params\"]",
                          lambda n: [getattr(k, "value", None) for k in n.keys] == ["target"])
         p.same(f"{rel}:{switch.lineno} ACTIONS[\"switch\"]'s targets", py_value(switch, rel)["target"], TARGET_LANE)
         got, where = py_at(rel, "TARGET_PIN")
         p.same(f"{where} TARGET_PIN", got, TARGET_LANE)
         # the pins of the targets install.sh serves itself, which the cockpit reads from its unit
+        # unit_target()'s path for an SGLang unit, which names its model by --model-path: install.sh's two lanes, and the
+        # Liquid AI LFM2.5 24B-A2B lane's
         got, where = py_at(rel, "VAR2TARGET")
-        p.same(f"{where} VAR2TARGET (its targets)", got.values(), targets_of(INSTALL_SH))
+        p.same(f"{where} VAR2TARGET (its targets)", got.values(), targets_of(SGLANG))
         target_lane = py_run(rel, "target_lane", {})
-        p.table(f"{rel}:{py_function(rel, 'target_lane').lineno} target_lane()", {t: target_lane(t) for t in TARGET_LANE}, TARGET_LANE)
-        # target_unit() run on the unit each of its names holds: X_UNIT_PATH = Path("/etc/systemd/system/<unit>"),
-        # UNIT_PATHS by its keys
+        p.table(f"{rel}:{py_function(rel, 'target_lane').lineno} target_lane()", {t: target_lane(t) for t in (*TARGET_LANE, *BESIDE)},
+                {**TARGET_LANE, **{x: x for x in BESIDE}})
+        # target_unit() run on the unit each of its names holds: X_UNIT_PATH = Path("/etc/systemd/system/<unit>")
+        # or SYSTEMD_DIR / X_UNIT (COCKPIT_SYSTEMD_DIR, C20), UNIT_PATHS by its keys
         names = {"UNIT_PATHS": {k.value: k.value for k in py_assign(rel, "UNIT_PATHS").keys}}
+        strings = py_strings(rel)
         for node in tree_of(rel).body:
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and getattr(node.value.func, "id", "") == "Path" \
-                    and node.value.args and isinstance(node.value.args[0], ast.Constant) and isinstance(node.targets[0], ast.Name):
-                names[node.targets[0].id] = str(node.value.args[0].value).rsplit("/", 1)[-1]
+            if not (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)):
+                continue
+            v = node.value
+            if isinstance(v, ast.Call) and getattr(v.func, "id", "") == "Path" \
+                    and v.args and isinstance(v.args[0], ast.Constant):
+                names[node.targets[0].id] = str(v.args[0].value).rsplit("/", 1)[-1]
+            elif isinstance(v, ast.BinOp) and isinstance(v.op, ast.Div) \
+                    and isinstance(v.left, ast.Name) and v.left.id == "SYSTEMD_DIR" \
+                    and isinstance(v.right, ast.Name) and v.right.id in strings:
+                names[node.targets[0].id] = strings[v.right.id]
         target_unit = py_run(rel, "target_unit", names)
         p.table(f"{rel}:{py_function(rel, 'target_unit').lineno} target_unit()", {t: target_unit(t) for t in TARGET_LANE},
                 {t: UNIT[x] for t, x in TARGET_LANE.items()})
         got, where = py_at(rel, "SERVING_UNITS")
-        p.same(f"{where} SERVING_UNITS, its lanes", [u for u in got if u.startswith("qwen38-") and u != "qwen38-keepalive.service"], units_of(TURNS))
+        p.same(f"{where} SERVING_UNITS, its lanes", [u for u in got if u.startswith("qwen38-") and u != "qwen38-keepalive.service"],
+               units_of(TURNS + BESIDE))
         got, where = py_at(rel, "NEMOTRON_LANES")
         p.table(f"{where} NEMOTRON_LANES (unit: container, lane, served), the b12x lanes", {u: v[:3] for u, v in got.items()},
                 {UNIT[x]: (UNIT[x][:-len(".service")], x, LANES[x]["served"]) for x in B12X})
@@ -1394,28 +1469,32 @@ class TheCockpitSaysTheSame(unittest.TestCase):
     def test_its_page(self):
         p, rel = Problems(), self.JS
         consts = js_units(rel)
-        p.same(f"{rel} its units' constants (const U27 = ..., ...)", set(consts.values()) - {"qwen38-keepalive.service"}, units_of(TURNS))
+        p.same(f"{rel} its units' constants (const U27 = ..., ...)", set(consts.values()) - {"qwen38-keepalive.service"},
+               units_of(TURNS + BESIDE) + units_of(SPEECH))
         value, line = js_const(rel, "LANE_UNITS")
-        p.same(f"{rel}:{line} LANE_UNITS", js_resolve(value, consts, rel), units_of(TURNS))
+        p.same(f"{rel}:{line} LANE_UNITS", js_resolve(value, consts, rel), units_of(TURNS + BESIDE))
         value, line = js_const(rel, "LANE_NAME")
-        p.table(f"{rel}:{line} LANE_NAME", js_resolve(value, consts, rel), {UNIT[x]: LANES[x]["title"] for x in TURNS})
+        p.table(f"{rel}:{line} LANE_NAME", js_resolve(value, consts, rel), {UNIT[x]: LANES[x]["title"] for x in TURNS + BESIDE})
         value, line = js_const(rel, "LANE_META")
         p.table(f"{rel}:{line} LANE_META (title, lane)", {u: (m.get("title"), m.get("lane")) for u, m in js_resolve(value, consts, rel).items()},
-                {UNIT[x]: (LANES[x]["title"], x) for x in TURNS})
+                {UNIT[x]: (LANES[x]["title"], x) for x in TURNS + BESIDE})
         value, line = js_const(rel, "SIDE_LANE")
-        p.table(f"{rel}:{line} SIDE_LANE", js_resolve(value, consts, rel), {UNIT[x]: x for x in TURNS})
+        p.table(f"{rel}:{line} SIDE_LANE", js_resolve(value, consts, rel), {UNIT[x]: x for x in TURNS + BESIDE})
         value, line = js_const(rel, "READY_DEFAULT")
-        p.same(f"{rel}:{line} READY_DEFAULT", js_resolve(value, consts, rel), units_of(TURNS))
+        p.same(f"{rel}:{line} READY_DEFAULT", js_resolve(value, consts, rel), units_of(TURNS + BESIDE))
         value, line = js_const(rel, "LANE_TARGETS")
         p.table(f"{rel}:{line} LANE_TARGETS", {u: sorted(t) for u, t in js_resolve(value, consts, rel).items()},
-                {UNIT[x]: sorted(LANES[x]["targets"]) for x in TURNS})
+                # a lane the switch does not drive still names the target its Load loads
+                {UNIT[x]: sorted(LANES[x]["targets"]) or [x] for x in TURNS + BESIDE})
         value, line = js_const(rel, "LANE_INSTALL")
-        p.table(f"{rel}:{line} LANE_INSTALL", js_resolve(value, consts, rel), {UNIT[x]: f"./install.sh --with-{x}" for x in TURNS})
+        p.table(f"{rel}:{line} LANE_INSTALL", js_resolve(value, consts, rel), {UNIT[x]: f"./install.sh --with-{x}" for x in TURNS + BESIDE})
         value, line = js_const(rel, "LANE_RUNTIME")
-        p.same(f"{rel}:{line} LANE_RUNTIME", value, TURNS)
+        p.same(f"{rel}:{line} LANE_RUNTIME", value, TURNS + BESIDE)
         for name in ("TARGET_NAME", "TARGET_SHORT_NAME", "TARGET_LINE", "TARGET_NOTE"):
             value, line = js_const(rel, name)
-            p.same(f"{rel}:{line} {name}", value, TARGET_LANE)
+            # the Load of a lane beside names its own target, which no switch drives: its line is on its segment too
+            # (test_page_behaviour), and its note in its Load's window, with what it downloads (test_page_promises)
+            p.same(f"{rel}:{line} {name}", value, {**TARGET_LANE, **{x: x for x in BESIDE}})
         unit_of, line = js_target_unit(rel)
         p.table(f"{rel}:{line} TARGET_UNIT", {t: unit_of(t) for t in TARGET_LANE}, {t: UNIT[x] for t, x in TARGET_LANE.items()})
         # the b12x lanes, as the page tells them: isB12x, the two Nemotron lanes by isNemotron and the others
@@ -1427,18 +1506,19 @@ class TheCockpitSaysTheSame(unittest.TestCase):
                units_of(B12X))
         # the b12x lanes in a sentence: b12xName names each by LANE_NAME, which the registry holds above
         one(rel, text, r"^const b12xName = u => `the \$\{LANE_NAME\[u\]\} lane`;$")
-        # the sources of the Logs view: the containers of the lanes that run in one (SGLang's and vLLM's,
+        # the sources of the Logs view: the containers of the lanes that run in one (SGLang's, vLLM's and llama.cpp's,
         # not the venvs of the diffusion lanes), and the journals of every lane's unit, each by its name
         html = "dashboard/static/index.html"
-        for group, what, lanes in (("Serving containers", "container", [x for x in TURNS if LANES[x]["engine"] in ("sglang", "vllm")]),
-                                   ("Unit journals", "journal", TURNS)):
+        in_one = ("sglang", "vllm", "llamacpp", "tei", "torch")   # the containers of the two lanes beside too
+        for group, what, lanes in (("Serving containers", "container", [x for x in TURNS + BESIDE if LANES[x]["engine"] in in_one]),
+                                   ("Unit journals", "journal", TURNS + BESIDE)):
             m, where = one(html, text_of(html), rf'<optgroup label="{group}">(.*?)</optgroup>')
             options = dict(re.findall(r'<option value="([^"]+)">([^<]*)</option>', m.group(1)))
             want = {UNIT[x][:-len(".service")] if what == "container" else UNIT[x]: f"{LANES[x]['title']} {what}" for x in lanes}
             p.table(f"{where} {group}", {v: label for v, label in options.items() if v != "qwen38-keepalive.service"}, want)
         css = "dashboard/static/css/cockpit.css"
         got, where = finds(css, text_of(css), r"--lane-([a-z0-9-]+):")
-        p.same(f"{where} its --lane-<lane> hues", floor(got, f"{css} --lane-<lane>"), TURNS)
+        p.same(f"{where} its --lane-<lane> hues", floor(got, f"{css} --lane-<lane>"), TURNS + BESIDE)
         p.check(self)
 
     def test_the_refusals_of_its_vllm_lanes(self):
@@ -1452,7 +1532,10 @@ class TheCockpitSaysTheSame(unittest.TestCase):
             name = node.targets[0].id if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) else ""
             if name.endswith("_CANNOT") and name[:-len("_CANNOT")] + "_UNIT" in units:
                 tables[name] = LANE_OF_UNIT.get(units[name[:-len("_CANNOT")] + "_UNIT"])
-        p.same(f"{py} the lanes of its <LANE>_CANNOT tables", floor(list(tables.values()), f"{py} <LANE>_CANNOT"), VLLM)
+        # the text lanes' (their flush, abort and fit act on the text engine): the NVIDIA Nemotron Transcribe lane, a
+        # llama.cpp lane on a port of its own, takes none of those actions
+        p.same(f"{py} the lanes of its <LANE>_CANNOT tables", floor(list(tables.values()), f"{py} <LANE>_CANNOT"),
+               among(VLLM + LLAMACPP, TEXT))
         got, where = finds(js, text_of(js), r"^const ([A-Z0-9_]+_CANNOT) = \{")
         p.same(f"{where} its <LANE>_CANNOT tables, the server's", got, tables)
         for name, lane in tables.items():
@@ -1477,7 +1560,7 @@ class TheCockpitSaysTheSame(unittest.TestCase):
         for verb in ("start", "stop", "restart", "enable", "disable"):
             units, where = finds(rel, text, rf"^__USER__ ALL=\(root\) NOPASSWD: /usr/bin/systemctl {verb} (qwen38-[a-z0-9-]+\.service)$")
             p.same(f"{where} systemctl {verb}", [u for u in floor(units, f"{rel} systemctl {verb}") if u != "qwen38-keepalive.service"],
-                   units_of(TURNS))
+                   units_of(TURNS + BESIDE) + units_of(SPEECH))  # the embed lane too: the cockpit starts, stops and enables it
         p.check(self)
 
 
@@ -1499,7 +1582,7 @@ class TheCiAndTheTestsSayTheSame(unittest.TestCase):
         node, line = ci_literal(step, "values")
         got = {LANE_OF_VAR.get(k.value[:-len("_UNIT_NAME")], k.value): sorted(ast.literal_eval(v)) for k, v in zip(node.keys, node.values)
                if isinstance(k, ast.Constant) and k.value.endswith("_UNIT_NAME") and isinstance(v, ast.Set)}
-        p.table(f"{ci}:{line} values[\"<LANE>_UNIT_NAME\"]", got, {x: [UNIT[x]] for x in SIDE})
+        p.table(f"{ci}:{line} values[\"<LANE>_UNIT_NAME\"]", got, {x: [UNIT[x]] for x in SWITCHED})
         p.check(self)
 
     def test_the_other_tests(self):
@@ -1525,7 +1608,7 @@ class TheCiAndTheTestsSayTheSame(unittest.TestCase):
                        f"{rel}: for lane in (...)", lambda n: isinstance(n.target, ast.Name) and n.target.id == "lane")
         p.same(f"{rel}:{loop.lineno} for lane in (...)", ast.literal_eval(loop.iter), among(SIDE, NOT_64))
         rel = "tests/test_boxmem.py"
-        for fn, want in (("test_the_64_gb_class_takes_the_27b_bolt_and_speech_only", family(fits_64=True)),
+        for fn, want in (("test_the_64_gb_class_takes_the_27b_bolt_and_the_speech_lanes", family(fits_64=True)),
                          ("test_a_64_gb_box_takes_the_27b_in_nvfp4_only",
                           [t for t, x in TARGET_LANE.items() if LANES[x]["fits_64"] and t not in LANES[x]["heavy_64"]])):
             lit = py_find(py_function(rel, fn), ast.Call, f"{rel}: {fn}'s assertEqual(got, {{...}})",
@@ -1590,7 +1673,7 @@ class TheNamesAreTheOfficialOnes(unittest.TestCase):
                 if lane in LANES and not (m and self.said(lane, m.group(1))):
                     p.append(f"{rel}:{line + n - 1} lane_title {lane}: {m.group(1) if m else None!r}, the registry says {LANES[lane]['title']!r}")
         for m in floor(list(re.finditer(r'^\s*\[ "\$([A-Z0-9_]+)_BOOT" -eq 1 \] && SERVING_LANE="([^"]*)"$', sh, re.M)),
-                       f"{rel} SERVING_LANE", len(SIDE)):
+                       f"{rel} SERVING_LANE", len(BOOT_SIDE)):
             lane = LANE_OF_VAR.get(m.group(1))
             if lane and not self.said(lane, m.group(2)):
                 p.append(f"{rel}:{line_at(sh, m.start())} SERVING_LANE of {lane}: {m.group(2)!r}, the registry says {LANES[lane]['title']!r}")
@@ -1678,7 +1761,7 @@ class TheNamesAreTheOfficialOnes(unittest.TestCase):
                         named.setdefault(kind, set()).add(name)
                         if name not in titles:
                             p.append(f"{rel}:{n} says {said!r}, which is no lane's official name")
-            lacks = [LANES[x]["title"] for x in VLLM if LANES[x]["title"] not in named.get(kind, ())]
+            lacks = [LANES[x]["title"] for x in VLLM + LLAMACPP if LANES[x]["title"] not in named.get(kind, ())]
             if lacks:
                 p.append(f"no string of the cockpit's {kind} names \"the <name> lane\" of {lacks}")
         p.check(self)

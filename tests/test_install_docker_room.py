@@ -30,7 +30,7 @@ printf 'Disp.\\n %sG\\n' "$FAKE_FREE"
 def block() -> str:
     text = INSTALL.read_text()
     start = text.index("DOCKER_ROOT=$(docker info")
-    end = text.index("\n", text.index('|| die "Need ~${DOCKER_NEED_GB} GB free on $DOCKER_ROOT', start)) + 1
+    end = text.index("\n", text.index('|| die "Need ~${DOCKER_NEED_GB} GiB free on $DOCKER_ROOT', start)) + 1
     return text[start:end]
 
 
@@ -57,17 +57,17 @@ class TheDockerRoomFollowsWhatThereIsToPull(unittest.TestCase):
 
     def test_a_first_pull_still_needs_the_room_for_the_image(self):
         out = run("27b", 36, [])
-        self.assertIn("DIE: Need ~40 GB free on /var/lib/docker for the 39 GB Docker image; found 36 GB", out)
+        self.assertIn("DIE: Need ~40 GiB free on /var/lib/docker for the 39 GB Docker image; found 36 GiB", out)
 
     def test_even_an_image_in_place_needs_the_containers_room(self):
         out = run("27b", 3, ["lmsysorg/sglang@sha256:27b"])
-        self.assertIn("DIE: Need ~5 GB free on /var/lib/docker for the container (its image is already here)", out)
+        self.assertIn("DIE: Need ~5 GiB free on /var/lib/docker for the container (its image is already here)", out)
 
     def test_the_flash_lane_looks_for_its_own_image(self):
         self.assertIn("PASS need=5 pull=lmsysorg/sglang@sha256:flash",
                       run("flash", 20, ["lmsysorg/sglang@sha256:flash"]))
         # the 27B's image being here says nothing about the flash lane's
-        self.assertIn("DIE: Need ~35 GB free", run("flash", 20, ["lmsysorg/sglang@sha256:27b"]))
+        self.assertIn("DIE: Need ~35 GiB free", run("flash", 20, ["lmsysorg/sglang@sha256:27b"]))
 
 
 
@@ -77,7 +77,8 @@ class TheRoomCoversAPullsPeak(unittest.TestCase):
     beside the unpacked image), in GiB as df -BG rounds them up. They asked for 40 and 35, the
     image alone, and Kolibri's installer 23 (found in review, 2026-10-15)."""
     # (GB unpacked, GB to download) of each image, from the registry and the reference box
-    PEAK = {"27b": (33.7, 14.8), "flash": (34.4, 15.3), "kolibri": (22.1, 9.6), "nemotron": (24.46, 10.30)}
+    PEAK = {"27b": (38.54, 16.82), "flash": (34.4, 15.3), "kolibri": (22.1, 9.6), "nemotron": (24.46, 10.30),
+            "ocr": (38.54, 16.82)}    # the OCR lane runs the 27B lane's image (the same digest, install-ocr.sh OCR_IMAGE)
 
     @staticmethod
     def need(unpacked, download):
@@ -93,10 +94,12 @@ class TheRoomCoversAPullsPeak(unittest.TestCase):
         self.assertGreaterEqual(n27, self.need(*self.PEAK["27b"]))
         self.assertGreaterEqual(nfl, self.need(*self.PEAK["flash"]))
         self.assertEqual((p27, pfl), (n27, nfl))          # one number each lane, the same in both
-        for lane in ("kolibri", "nemotron"):
+        for lane in ("kolibri", "nemotron", "ocr"):
             with self.subTest(lane=lane):
                 inst = (REPO / f"install-{lane}.sh").read_text()
                 self.assertGreaterEqual(int(re.search(r'^IMAGE_GB=(\d+)', inst, re.M).group(1)), self.need(*self.PEAK[lane]))
+        # the OCR lane's image is the 27B lane's: it asks the same room as install.sh and prepare-lane.sh, one number
+        self.assertEqual(int(re.search(r'^IMAGE_GB=(\d+)', (REPO / "install-ocr.sh").read_text(), re.M).group(1)), n27)
 
 
 class TheCheckpointsRoomIsInOnePlace(unittest.TestCase):
@@ -117,7 +120,7 @@ class TheCheckpointsRoomIsInOnePlace(unittest.TestCase):
 
 
     def test_what_it_answers(self):
-        # 10 for a target whole in the cache, else the lane's number less what its blobs hold, 10
+        # 1 for a target whole in the cache, else the lane's number less what its blobs hold, 10
         # at least (a sparse file: its apparent size is what du counts)
         d = pathlib.Path(tempfile.mkdtemp(prefix="ckpt-room-"))
         repo = d / "hub" / "models--org--m"
@@ -138,7 +141,7 @@ class TheCheckpointsRoomIsInOnePlace(unittest.TestCase):
         (repo / "blobs" / "x.incomplete").unlink()
         (repo / "snapshots" / "abc123").mkdir(parents=True)
         (repo / "snapshots" / "abc123" / "model.safetensors").write_text("w")
-        self.assertEqual((ask("flash"), ask("27b")), (10, 10))
+        self.assertEqual((ask("flash"), ask("27b")), (1, 1))
 
 
 PIN_DOCKER = """#!/bin/sh

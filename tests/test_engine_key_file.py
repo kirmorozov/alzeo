@@ -43,7 +43,7 @@ class TheKeyFile(unittest.TestCase):
         self.assertLess(flash.index("/bin/bash __HOME__/.config/qwen38/engine-secrets.sh"),
                         flash.index("exec /usr/bin/docker run"))
         install = (REPO / "install.sh").read_text()
-        self.assertIn('install -m 755 "$REPO_DIR/engine-secrets.sh" "$CONFIG_DIR/engine-secrets.sh"', install)
+        self.assertIn('put_whole "$REPO_DIR/engine-secrets.sh" "$CONFIG_DIR/engine-secrets.sh"', install)
         self.assertIn('bash "$CONFIG_DIR/engine-secrets.sh"', install)
 
     def test_the_helper_writes_a_private_yaml_once(self):

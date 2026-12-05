@@ -63,7 +63,8 @@ function vidProblem(){
   if (!(s >= 4 && s <= 15)) return 'The length is a whole number of seconds, from 4 to 15.';
   if (!vidVal('vid-prompt')) return 'Write a prompt: what happens, and what it sounds like.';
   if (VS.mode === 'fl2v' && !VS.frames.first && !VS.frames.last) return 'Add a first frame, a last frame, or both.';
-  if (!(steps >= 1 && steps <= 100)) return 'Steps run from 1 to 100.';
+  // the engine takes the number as the points of its schedule, the last one the finished picture: 1 has no step, and fails
+  if (!(steps >= 2 && steps <= 100)) return 'Steps run from 2 to 100.';
   if (s > vidMaxSecs(VS.size)) return `720p is measured here at ${VID_LARGE_MAX_SECONDS} s only (80 GiB at its peak, of 121.6): a longer video at this size would outgrow the box's memory, which hangs it. Choose ${VID_LARGE_MAX_SECONDS} s, or 480p for up to 15 s.`;
   if (vidTurbo() && VS.size !== '864x480') return 'The Turbo is measured at 480p only so far: choose 480p, or the base.';
   if (vidTurbo() && s > VID_TURBO_MAX_SECONDS) return `The Turbo is measured at ${VID_TURBO_MAX_SECONDS} s only so far (its adapter adds to the memory a longer video takes): choose ${VID_TURBO_MAX_SECONDS} s, or the base.`;
@@ -103,7 +104,7 @@ function vidSync(){
   // sliders say their value and fill to it
   const secs = vidSecs(), steps = vidSteps();
   setText('vid-secs-o', secs + ' s'); setText('vid-steps-o', String(vidTurbo() ? VID_TURBO_SHOWN : steps));
-  [['vid-secs', 4, vidMaxSecs(VS.size)], ['vid-steps', 1, 100]].forEach(([id, a, b]) => { const e = $(id); if (e) e.style.setProperty('--pct', (100 * (Number(e.value) - a) / Math.max(1, b - a)).toFixed(1) + '%'); });
+  [['vid-secs', 4, vidMaxSecs(VS.size)], ['vid-steps', 2, 100]].forEach(([id, a, b]) => { const e = $(id); if (e) e.style.setProperty('--pct', (100 * (Number(e.value) - a) / Math.max(1, b - a)).toFixed(1) + '%'); });
   document.querySelectorAll('#vid-size button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.size === VS.size)));
   document.querySelectorAll('#vid-mode button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === VS.mode)));
   show('vid-framebox', VS.mode === 'fl2v');
@@ -114,7 +115,7 @@ function vidSync(){
   setText('vid-turbo-hint', VS.turboOk ? `the Turbo adapter: ${VID_TURBO_SHOWN} steps, about five times faster`
     : VS.turboWhy || 'the Turbo adapter is not on this box: ./install-video.sh fetches it');
   $('vid-steps').disabled = turbo;
-  setText('vid-steps-hint', turbo ? `fixed at ${VID_TURBO_SHOWN} by the Turbo adapter` : 'denoising steps, 50 is the model default');
+  setText('vid-steps-hint', turbo ? `fixed at ${VID_TURBO_SHOWN} by the Turbo adapter` : 'denoising steps, 50 is the model default; the progress counts one less');
   // the cost, measured, before anything is asked
   const est = vidEtaSecs(secs, VS.size, steps, turbo);
   const lo = Math.round(est / 60), hi = Math.round((est + VID_TURBO_FIRST_EXTRA_S) / 60);
@@ -140,6 +141,7 @@ function vidSync(){
                 target: 'all', strength: 1.0, merge_mode: 'dynamic'};
   setText('vid-curl', (turbo ? `curl -s ${base}/set_lora -H 'Content-Type: application/json' \\\n  -d ${shq(JSON.stringify(lora))}\n` : '')
     + `curl -s ${base}/videos \\\n  -H 'Content-Type: application/json' \\\n  -d ${shq(JSON.stringify(vidWireBody()))}\n# then poll GET /v1/videos to completed, and download GET /v1/videos/<id>/content`
+    + (vidVal('vid-seed') ? '' : '\n# no seed in it: the lane then takes the same one at every call (this page sends a random one)')
     + (turbo ? `\ncurl -s ${base}/unmerge_lora_weights -H 'Content-Type: application/json' -d '{"target": "all"}'   # back to the base, once it is done` : ''));
 }
 function vidLaneWhy(){
@@ -170,7 +172,7 @@ function vidRenderLane(){
   else if (ready){ sig = 'ready'; build = () => {}; }
   else if (TRANSITIONAL.has(e.state)){
     sig = 'boot'; build = () => {
-      const card = el('div', 'progress-card'); card.style.marginBottom = 'var(--s-5)';
+      const card = el('div', 'progress-card');
       const top = el('div', 'top'); top.append(el('b', null, 'Loading MiniMax-H3'), el('span', 'eta', ''));
       const m = el('div', 'meter'); m.append(el('i')); card.append(top, m, el('span', 'help', '')); box.append(card); };
   } else {
@@ -185,9 +187,10 @@ function vidRenderLane(){
   }
   if (box.dataset.sig !== sig){ box.dataset.sig = sig; clear(box); build(); }
   if (sig === 'boot'){
-    const card = box.firstChild, eta = e.eta || READY_DEFAULT[VIDEO_UNIT], pct = eta && e.elapsed ? Math.min(97, 100 * e.elapsed / eta) : 6;
-    card.querySelector('.meter i').style.width = pct.toFixed(1) + '%';
-    setText(card.querySelector('.eta'), e.elapsed && eta ? `about ${fmtDur(Math.max(0, eta - e.elapsed))} left` : '');
+    const card = box.firstChild;
+    card.querySelector('.meter').className = 'meter ' + startKind(e);
+    card.querySelector('.meter i').style.width = (startPct(VIDEO_UNIT, e) ?? 6).toFixed(1) + '%';
+    setText(card.querySelector('.eta'), startLeft(VIDEO_UNIT, e));
     setText(card.querySelector('.help'), `${STATE_LABEL[e.state]}${e.detail && e.detail !== 'ready' ? ', ' + e.detail : ''}, ${fmtDur(e.elapsed)} elapsed`);
   }
   cap('vid-cap', !e ? 'not installed' : ready ? (VS.busy || VS.inflight ? 'making a video' : 'ready') : STATE_LABEL[e.state] || e.state,
@@ -198,7 +201,7 @@ function vidRenderLane(){
 // ── the stage: empty, working, or the video ───────────────────────────────────
 function vidScreenEmpty(){
   const sc = $('vid-screen'); if (sc.dataset.mode === 'empty') return; sc.dataset.mode = 'empty'; clear(sc); fitScreen(sc);
-  const d = el('div', 'empty'); d.append(el('b', null, 'Your video appears here'), el('span', null, 'A 4 s clip at 480p takes about ten minutes on this box.')); sc.append(d);
+  const d = el('div', 'empty'); d.append(el('b', null, 'Your video appears here'), el('span', null, 'A 4 s clip at 480p takes 10 to 13 minutes on this box.')); sc.append(d);
 }
 // While the lane works, the screen shows where it is: a ring filled to the step, the
 // number of the step, and the phase in words. The lane cannot show a frame before the end.
@@ -309,6 +312,7 @@ async function vidLane(){
   try{
     const r = await fetch('/api/video'); if (r.status === 401) return;
     const d = await r.json();
+    if (d.outputs) setText('vid-history-where', `The list is this tab’s. The files stay on the box, in ${d.outputs}, until you delete them.`);
     VS.port = d.port || 30022; VS.host = d.host || '127.0.0.1'; VS.model = d.model || VS.model; VS.variant = d.variant || 'fl2va';
     VS.turboOk = !!d.turbo; VS.turboWhy = d.turbo_why || ''; VS.turboPath = d.turbo_path || '';
     VID_NOW.port = VS.port;
@@ -361,6 +365,7 @@ async function vidRun(){
   try{
     const {status, ok, out} = await postJSON('/api/video/generate', payload);
     const took = Math.round((Date.now() - t0) / 1000);
+    if (out.seed != null) VS.req.seed = out.seed;   // what the call used: the cockpit rolls one for an empty box
     if (!ok && out.crashed) return toast('No video: the lane crashed while making it. ' + out.error, 'err', 9000);
     if (!ok && (out.interrupted || VID_INTERRUPTED_AT.t > t0)) return toast('Video cancelled: the lane was stopped or restarted.', 'warn');
     if (!ok && status === 504 && out.video_id){ VS.parked = out.video_id; parkedSet(out.video_id); toast('This page waited an hour; the lane goes on, and the video appears here when it is done.', 'warn', 9000); return; }
@@ -378,17 +383,26 @@ function vidCancel(){
 }
 // Keyframes are re-encoded to PNG and capped on the long side before they leave the
 // browser: a phone photo would be megabytes spent against the 10 MiB the cockpit reads.
+// And cropped to the video's shape around their middle: the engine stretches the first keyframe to its canvas
+// (canvas.py minimax_h3_stretch_keyframe_canvas: 720 x 1280 became 864 x 480), unsaid (found 2026-11-30). The
+// canvas it renders for each size is its own: 704 lines for 720.
+const VID_CANVAS = {'864x480': [864, 480], '1280x720': [1280, 704]};
+function vidCrop(f){
+  const [tw, th] = VID_CANVAS[VS.size] || VS.size.split('x').map(Number), ratio = tw / th, {im} = f;
+  const w = Math.min(im.width, im.height * ratio), h = Math.min(im.height, im.width / ratio);
+  const scale = Math.min(1, 1280 / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * scale); c.height = Math.round(h * scale);
+  const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(im, (im.width - w) / 2, (im.height - h) / 2, w, h, 0, 0, c.width, c.height);
+  f.dataUrl = c.toDataURL('image/png'); f.size = VS.size;
+  f.cut = Math.round(100 * (1 - (w * h) / (im.width * im.height)));
+}
 function vidReadFile(tag, file){
   if (!file) return;
   const r = new FileReader();
   r.onload = () => {
     const im = new Image();
-    im.onload = () => {
-      const scale = Math.min(1, 1280 / Math.max(im.width, im.height));
-      const c = document.createElement('canvas'); c.width = Math.round(im.width * scale); c.height = Math.round(im.height * scale);
-      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-      VS.frames[tag] = {name: file.name, dataUrl: c.toDataURL('image/png')}; vidDrawFrames(); vidSync();
-    };
+    im.onload = () => { const f = {name: file.name, im}; vidCrop(f); VS.frames[tag] = f; vidDrawFrames(); vidSync(); };
     im.onerror = () => toast(`${file.name} is not an image the browser can read.`, 'err');
     im.src = r.result;
   };
@@ -399,6 +413,7 @@ function vidDrawFrames(){
     const zone = $(`vid-${tag}-drop`), f = VS.frames[tag];
     zone.querySelectorAll('img, .x').forEach(n => n.remove());
     setText(zone.querySelector('span'), f ? '' : 'Drop or pick an image');
+    setText(`vid-${tag}-cut`, f && f.cut > 1 ? `Cropped to the video’s shape: ${f.cut} % of it is left out.` : '');
     if (f){
       const im = el('img'); im.src = f.dataUrl; im.alt = `${tag} frame: ${f.name}`; zone.append(im);
       const x = el('button', 'btn sm x', 'Remove'); x.type = 'button';
@@ -409,7 +424,9 @@ function vidDrawFrames(){
 }
 function wireVideo(){
   document.querySelectorAll('#vid-mode button').forEach(b => b.addEventListener('click', () => { VS.mode = b.dataset.mode; vidSync(); }));
-  document.querySelectorAll('#vid-size button').forEach(b => b.addEventListener('click', () => { VS.size = b.dataset.size; vidSync(); }));
+  document.querySelectorAll('#vid-size button').forEach(b => b.addEventListener('click', () => {
+    VS.size = b.dataset.size;
+    Object.values(VS.frames).filter(f => f && f.size !== VS.size).forEach(vidCrop); vidDrawFrames(); vidSync(); }));
   document.querySelectorAll('#vid-turbo button').forEach(b => b.addEventListener('click', () => { VS.turbo = b.dataset.turbo === '1'; VS.touched = true; vidSync(); }));
   Object.entries(VID_EXAMPLES).forEach(([name, text]) => {
     const b = el('button', null, name); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
@@ -430,9 +447,10 @@ function wireVideo(){
   $('vid-cancel').addEventListener('click', vidCancel);
   $('vid-reset').addEventListener('click', () => {
     $('vid-secs').value = 4; $('vid-steps').value = 50; VS.baseSteps = null; $('vid-seed').value = ''; VS.size = '864x480'; VS.frames = {first: null, last: null}; VS.turbo = false;
-    vidDrawFrames(); VS.touched = false; vidSync(); toast('Back to the defaults: the base, 4 s, 480p, 50 steps, a random seed.', 'ok', 2600);
+    VS.mode = 't2v'; $('vid-prompt').value = ''; document.querySelectorAll('#vid-examples button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    vidDrawFrames(); VS.touched = false; vidSync(); toast('Back to the defaults: from a prompt, the base, 4 s, 480p, 50 steps, a random seed.', 'ok', 2600);
   });
-  $('vid-copy').addEventListener('click', () => copyText($('vid-curl').textContent));
+  wireCopyButton($('vid-copy'), () => $('vid-curl').textContent, 'Copy the call');
   document.addEventListener('visibilitychange', () => { if (!document.hidden && activeView === 'video') vidLane(); });
   vidSync();
 }

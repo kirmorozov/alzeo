@@ -19,7 +19,8 @@ port (`:30000`) speaks the same APIs without that protection, and **since
 v1.17 it binds `127.0.0.1`, so it answers on the box only**. That is the
 whole arrangement in one line: one door, and it is the one with the lock.
 Since v1.22.13 the proxy checks that lock itself, with the engine's own rule, before it
-reads a request's body: a request without the key gets the engine's own 401 at once, and
+reads a request's body: a request without the key gets a 401 at once, which since proxy
+v6.63 says what is wrong with the key it carries and where the right one is, and
 `/health`, `/ready` and `/metrics` stay open, as the engine keeps them.
 `ENGINE_BIND=0.0.0.0 ./install.sh` puts the engine back on the network for
 a box that wants it, and keeps it there across updates. An engine on the network
@@ -88,9 +89,10 @@ absent, passes. `top_logprobs` is still relayed.
 | health | `GET /health` | plain text; stays open even when client keys are on |
 
 Authentication on every path except `/health`: `Authorization: Bearer
-<key>`, the key in `~/.config/qwen38/api-key` (0600). The Anthropic
-dialect is Bearer-only: an `x-api-key` header is not read. The engine
-enforces the key; the proxy forwards it verbatim. A client's `x-override-*`
+<key>`, the key in `~/.config/qwen38/api-key` (0600), or `x-api-key: <key>`,
+which the proxy (v6.63) reads as that bearer when a request has no
+`Authorization`. The engine reads `Authorization` alone; the proxy sends it
+the key so. A client's `x-override-*`
 headers stay at the proxy, `x-override-rid` aside: the SGLang lanes start their
 engine with the header overrides on, for the request id the proxy names, and the
 others set fields of its scheduler no client of this port has to set (proxy v6.42).
@@ -98,10 +100,25 @@ A client of a listed key never names the engine's request id (proxy v6.51): its
 `x-override-rid` and `X-Request-Id` headers stay at the proxy, and so does any id in
 its body. Bodies are JSON in UTF-8: another encoding gets a 415.
 
+The base URL is `http://<host>:30001/v1` for an OpenAI client and
+`http://<host>:30001` for an Anthropic one (Claude Code), and each adds its own
+route to it: given the other's, the answer says so (v6.63). A browser's page
+cannot call the port: it answers no cross-origin request (a 405 to `OPTIONS`).
+
+On `/v1/messages`, a file the served model does not read is said to it in words
+where a tool gave it back (v6.63): a PDF, which Claude Code's Read sends as a
+`document` block and no engine here reads, with the way to read it
+(`pdftotext`), and an image on the lanes that read text only (Kolibri, the two
+Liquid AI lanes, the Unsloth GGUF lane). Until then SGLang refused the request
+and every turn after it. What you attach yourself is refused by the engine on
+that turn, and said in words after it.
+
 Served model names: `qwen3.8-27b` (27B lane, both context modes),
 `qwen3.8-flash-next` (flash lane), `qwen3.8-flash-next-fp4` (Qwen3.8 Flash-Next FP4-Local lane),
+`qwen3.8-flash-next-unsloth` (Qwen3.8 Flash-Next Unsloth GGUF lane),
 `kolibri-1` (Kolibri lane), `nemotron-3.5-bolt` (Nemotron lane), `nemotron-3.5-super-vl`
-(Nemotron Super lane) and `ornith-1.5-122b` (Ornith lane). Send the name, not the checkpoint path. A client set up for one lane
+(Nemotron Super lane), `ornith-1.5-122b` (Ornith lane), `lfm2.5-24b-a2b` (Liquid AI LFM2.5 24B-A2B lane),
+`lfm3-1.7b` (Liquid AI LFM3 lane), `inkling-2-mini` (Inkling 2 Mini lane) and `qwen4-35b-a3b` (Qwen4 35B-A3B lane). Send the name, not the checkpoint path. A client set up for one lane
 keeps working on another: SGLang answers any name, and on the vLLM lanes, whose vLLM
 refuses a model it does not serve, the proxy gives such a request the served name
 (proxy v6.37).
@@ -115,11 +132,56 @@ has no vision. `/v1/systemone` needs one of the SGLang Qwen lanes and says so th
 
 The Qwen3.8 Flash-Next FP4-Local lane (vLLM, [docs/flash-local-lane.md](flash-local-lane.md)) serves the flash
 model with the flash lane's chat template, so a client sees the Qwen levels below, `lean`, `low`,
-`medium` and `xhigh`, with one difference: a request that names no level gets `xhigh`, its model
-card's default. `none` turns the reasoning off there too (the proxy says it in the template's words,
+`medium` and `xhigh`, and a request that names no level gets `lean` there too since v1.46.4 (`xhigh`,
+its model card's default, on a box that installed the lane with `FLASH_LOCAL_EFFORT=xhigh`, and on
+every box until then). `none` turns the reasoning off there too (the proxy says it in the template's words,
 v6.43). Its reasoning comes in the `reasoning` field (vLLM's name), it reads images sent inside the
 request (a data URL) and fetches no URL, and its window is 262,144 tokens (1,048,576 with `FLASH_LOCAL_CONTEXT=1m`, docs/flash-local-lane.md). `/v1/systemone` is not
 served on it: the endpoint says which lanes serve it.
+
+The Qwen3.8 Flash-Next Unsloth GGUF lane (llama.cpp, [docs/flash-unsloth-lane.md](flash-unsloth-lane.md)) serves the
+flash model with its GGUF's template and the Qwen lanes' fixes: the same levels, `lean` by default, `none` turning the
+reasoning off, and its reasoning in `reasoning_content`. It takes text only. Its window is 262,144 tokens for each of
+four requests at once on UD-IQ3_XXS, its default, and two on UD-Q4_K_XL (1,048,576 for one request at a time with
+`FLASH_UNSLOTH_CONTEXT=1m`). `/v1/systemone` is not served on it.
+
+The two Liquid AI lanes take text only, and `/v1/systemone` is served on neither. The Liquid AI LFM3 lane (vLLM's
+own nightly, [docs/lfm3-lane.md](lfm3-lane.md)) reasons by default, and `{"enable_thinking": false}` in
+`chat_template_kwargs` turns that off: its template reads no level, so a `reasoning_effort`, top-level or in
+`chat_template_kwargs`, is said in that switch's words by the proxy (v6.61), `none` and `minimal` turning the
+reasoning off and every other level keeping it. Its reasoning comes apart from the answer (vLLM's `qwen3` parser),
+its tool calls, which it writes in Qwen3-Coder's form, come back as OpenAI `tool_calls` (vLLM's `qwen3_coder`
+parser), both measured on the engine alone on 2026-11-16 and not yet through the proxy, and its window is 262,144
+tokens. On this lane vLLM warns at its start that the checkpoint's template wants the system prompt first, so that the
+system messages a `/v1/messages` conversation carries after its start (Claude Code's reminders, as vLLM names them)
+are merged into the leading system prompt, and that each new one changes the head of the prompt, which the prefix
+cache then misses past it. This is vLLM's warning, not a measurement: no Claude Code session has run on the lane
+yet ([docs/lfm3-lane.md](lfm3-lane.md#claude-code-and-the-prefix-cache) says how it will be measured). The Liquid AI LFM2.5 24B-A2B lane (SGLang,
+in the 27B lane's image, [docs/lfm25-lane.md](lfm25-lane.md)) reasons before every answer: its template opens the
+thought itself and reads no switch and no level, so neither `enable_thinking` nor a `reasoning_effort` changes what
+it does. SGLang's `deepseek-r1` parser takes its reasoning apart from the answer and its `lfm2` parser turns its tool
+calls, which it writes in LFM2's own form, into OpenAI `tool_calls`. Both were chosen by reading the parsers' source
+in the image, and neither has been measured with a client yet. Its window is 131,072 tokens.
+
+The Inkling 2 Mini lane (SGLang, the image SGLang's cookbook gives the model, [docs/inkling-lane.md](inkling-lane.md))
+takes text and images, and reasons at the effort a request asks in `chat_template_kwargs.reasoning_effort`: a number
+from 0.0 to 0.99 or a level by name (`none` 0.0, `minimal` 0.1, `low` 0.2, `medium` 0.7, `high` 0.9, `xhigh` and `max`
+0.99), `high` when a request names none; the engine refuses a number out of bounds. The proxy relays `none` as it came
+there (v6.62), where on the Qwen lanes it becomes `enable_thinking` false. Its card says the lowest effort does not turn
+the reasoning off, and `/v1/systemone` is not served on it. SGLang's `inkling` parser takes its reasoning apart from the
+answer and its `inkling2` parser turns its tool calls into OpenAI `tool_calls` (three of three on the reference box, on
+the engine alone). Its window is 1,048,576 tokens, and its KV cache holds 1,197,056 at its share of 0.76: the window whole.
+Claude Code, opencode, Hermes, pi, LiteLLM, the OpenAI and Anthropic SDKs and fetch from Node and from Bun ran on it
+through the proxy (2026-11-24, [inkling-lane.md](inkling-lane.md)).
+
+The Qwen4 35B-A3B lane (SGLang, the image SGLang's cookbook gives the model, [docs/qwen4-35b-lane.md](qwen4-35b-lane.md))
+takes text and images, and reasons at the effort a request asks. Qwen's tokenizer for it takes four levels, `xhigh`,
+`high`, `low` and `off`, `high` when a request names none, and refuses any other: the proxy (v6.70) and SGLang's image
+map the levels clients send onto those four as SGLang's cookbook does (`none` off, `minimal` low, `medium` high, `max`
+and `ultra` xhigh), top-level or in `chat_template_kwargs`, and `enable_thinking` false turns the reasoning off. SGLang's
+`qwen4` parsers take its reasoning apart from the answer (`reasoning_content`) and turn its tool calls into OpenAI
+`tool_calls`. `/v1/systemone` is not served on it (decision 1713): System One is not measured on Qwen4 yet. Its window
+is 1,048,576 tokens, and its KV cache holds it whole (1,278,336 tokens at its share of 0.72).
 
 The Nemotron lanes (vLLM, [docs/nemotron-lane.md](nemotron-lane.md) and
 [docs/nemotron-super-lane.md](nemotron-super-lane.md)) also say their
@@ -154,13 +216,14 @@ ceiling (`FLASH_PROMPT_CEILING_TOKENS`, 250,000 by default), which keeps a long
 flash prefill off the memory edge. The engine itself refuses a request whose
 prompt plus `max_tokens` passes its window (262,144 tokens on most lanes;
 1,010,000 on the 27B in 1M mode; 1,048,576 on Super VL, Ornith, and FP4-Local
-with its 1M option). A 413 means a body over `MAX_BODY_BYTES` (256 MiB), refused before a
+with its 1M option, the Inkling 2 Mini lane and the Qwen4 35B-A3B lane; 131,072 on the Liquid AI LFM2.5 24B-A2B lane). A 413 means a body over `MAX_BODY_BYTES` (256 MiB), refused before a
 byte of it is read.
 
 The network's share of the port is bounded (proxy v6.41). Another machine holds
 at most 64 connections open at a time (`PROXY_MAX_CONN_PER_ADDRESS`) and the
-network 256 in all (`PROXY_MAX_REMOTE_CONN`): past either, a new connection is
-closed before it is read, and the proxy's journal says why, once a minute. Such
+network 256 in all (`PROXY_MAX_REMOTE_CONN`): past either, a new connection gets
+a 503 that names these settings (v6.63) and is closed before it is read, and the
+proxy's journal says why, once a minute. Such
 a connection has 30 s to send its request line and headers (`CLIENT_HEADER_S`),
 64 KiB of them in all (`HEADER_BYTES_MAX`, a 431 past it: the largest the box's
 clients send is under 1 KiB), and once they are in, 30 s at most without a byte
@@ -172,7 +235,9 @@ as `/health_generate`, needs the key. The request bodies in
 flight share 384 MiB (`BODY_BUDGET_BYTES`), taken as their bytes arrive: one
 that finds no room gets a 503 with `Retry-After` (the oldest one being read waits
 up to 30 s for room first), and a body of 1 MiB or less always comes in. A compressed body (`Content-Encoding: gzip` and the like) gets a 415:
-every guard reads the body as it is sent. A gateway that relays many users from
+every guard reads the body as it is sent. One sent in chunks (`Transfer-Encoding:
+chunked`, as .NET's `PostAsJsonAsync` and streaming gateways send it) is read
+since v6.63, under the same ceilings. A gateway that relays many users from
 one machine may need a higher `PROXY_MAX_CONN_PER_ADDRESS`, set in a drop-in as
 below (`0` turns a ceiling off).
 
@@ -368,7 +433,8 @@ as your user) cannot read: it refused to start and every client of :30001 lost i
 also put the engine key on an `Environment=` line, which `systemctl show` prints to any
 local user; an `EnvironmentFile=` is read by systemd as root and is not printed.
 
-`keys.json` is `{"<bearer-token>": "<label>", ...}`; each client sends its
+`keys.json` is `{"<bearer-token>": "<label>", ...}`. Label one of them `cockpit`: the cockpit's own calls
+to the proxy, Smoke and Decide, go with it, and without one they say so instead of failing on a 401. Each client sends its
 own token as the Bearer value, the scheme in any case, as the engine reads it
 (proxy v6.42). Identity is two keys, not one, and the two halves live in
 different places on purpose: the client's bearer names them

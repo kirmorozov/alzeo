@@ -46,7 +46,7 @@ def cache(root, shards_done, blob_gb=0.0, index=True):
     return root
 
 
-def run(lane, root, free_gb=1000, ple_other_disk=None):
+def run(lane, root, free_gb=1000, ple_other_disk=None, draft=""):
     t = pathlib.Path(tempfile.mkdtemp(prefix="disk-need-bin-"))
     stub, ple = "", f"{root}/ple"
     if ple_other_disk is not None:
@@ -60,7 +60,7 @@ def run(lane, root, free_gb=1000, ple_other_disk=None):
             (t / f).chmod(0o755)
         stub = f'PATH="{t}:$PATH"\n'
     script = (stub + "set -euo pipefail\ndie(){ echo \"DIE: $*\"; exit 1; }\n" + f'. "{REPO}/lanes.sh"\n'
-              f'HF_CACHE="{root}"; MODEL_REPO=org/model; MODEL_REV=abc123; LANE={lane}\n'
+              f'HF_CACHE="{root}"; MODEL_REPO=org/model; MODEL_REV=abc123; LANE={lane}; DRAFT2_REPO={draft}; DRAFT2_REV=d\n'
               f'PLE_DIR="{ple}"; FREE_DISK_GB={free_gb}; UNITS_ONLY=0   # a whole install (an on-demand one takes no room)\n'
               + BLOCK + 'echo "NEED=$NEED_GB"\n')
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
@@ -79,9 +79,25 @@ class TheNeedIsWhatIsLeft(unittest.TestCase):
         need, out = run("27b", cache(self.tmp(), shards_done=0))
         self.assertEqual(need, 45, out)
 
-    def test_a_whole_checkpoint_needs_working_room_only(self):
-        need, out = run("27b", cache(self.tmp(), shards_done=4))
+    def test_a_whole_checkpoint_asks_for_nothing_but_what_its_patches_write(self):
+        # 10 until v1.59.1: a box whose cache disk is full of whole checkpoints (2 GiB left on the reference box,
+        # 2026-11-30) could not update at all, though nothing was to come
+        for lane in ("27b", "flash"):
+            root = cache(self.tmp(), shards_done=4)
+            (root / "ple").mkdir()
+            (root / "ple" / "ple_table_0.bin").write_text("t")      # (the flash lane's table is there)
+            need, out = run(lane, root)
+            self.assertEqual(need, 1, out)
+
+    def test_a_27b_whose_draft_is_still_to_come_asks_its_room(self):
+        root = cache(self.tmp(), shards_done=4)
+        need, out = run("27b", root, draft="org/draft")
         self.assertEqual(need, 10, out)
+        snap = root / "hub" / "models--org--draft" / "snapshots" / "d"
+        snap.mkdir(parents=True)
+        (snap / "model.safetensors").write_text("w")
+        need, out = run("27b", root, draft="org/draft")
+        self.assertEqual(need, 1, out)
 
     def test_an_interrupted_download_is_charged_what_is_left(self):
         """The 2026-09-18 case: 74 GB of the flash checkpoint in cache, no PLE table yet."""
@@ -94,7 +110,7 @@ class TheNeedIsWhatIsLeft(unittest.TestCase):
         (root / "hub/models--org--model/blobs/whole").write_bytes(b"x")
         (snap / "model.safetensors").symlink_to("../../blobs/whole")
         need, out = run("27b", root)
-        self.assertEqual(need, 10, out)
+        self.assertEqual(need, 1, out)
 
 
 class ThePleTableIsCheckedOnItsOwnDisk(unittest.TestCase):
@@ -107,7 +123,7 @@ class ThePleTableIsCheckedOnItsOwnDisk(unittest.TestCase):
     def test_a_ple_dir_on_its_own_roomy_disk_adds_nothing_here(self):
         root = cache(pathlib.Path(tempfile.mkdtemp(prefix="disk-need-")), shards_done=4)
         need, out = run("flash", root, ple_other_disk=500)
-        self.assertEqual(need, 10, out)
+        self.assertEqual(need, 1, out)
 
 
 class ThePleTableAndTheImageOnOneDisk(unittest.TestCase):
@@ -126,15 +142,15 @@ class ThePleTableAndTheImageOnOneDisk(unittest.TestCase):
         for f in ("stat", "df", "docker"):
             (t / f).chmod(0o755)
         script = (f'PATH="{t}:$PATH"\nset -euo pipefail\ndie(){{ echo "DIE: $*"; exit 1; }}\n. "{REPO}/lanes.sh"\n'
-                  f'HF_CACHE="{root}"; MODEL_REPO=org/model; MODEL_REV=abc123; LANE=flash; IMAGE=i; FLASH_IMAGE=f\n'
+                  f'HF_CACHE="{root}"; MODEL_REPO=org/model; MODEL_REV=abc123; LANE=flash; IMAGE=i; FLASH_IMAGE=f; DRAFT2_REPO=\n'
                   f'PLE_DIR="{root}/otherdisk/ple"; FREE_DISK_GB=1000; UNITS_ONLY=0\n' + self.SECTION + "\necho FITS\n")
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
         return r.stdout + r.stderr
 
     def test_their_sum_is_asked_on_their_disk(self):
         out = self.run_section(98)
-        self.assertIn("DIE: Need ~99 GB free on the disk that holds both PLE_DIR=", out)
-        self.assertIn("50 for the flash lane's PLE table, 49 for the 32 GB Docker image", out)
+        self.assertIn("DIE: Need ~99 GiB free on the disk that holds both PLE_DIR=", out)
+        self.assertIn("50 for the flash lane's PLE table, 49 for the 32 GiB Docker image", out)
         self.assertIn("FITS", self.run_section(99))
 
 

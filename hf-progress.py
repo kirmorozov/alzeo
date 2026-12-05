@@ -114,19 +114,24 @@ def _say(line):
     print(line, flush=True)
 
 
+def revision_sizes(repo, revision=None, allow_patterns=None, **kw):
+    """({blob: size} of the revision's files as the Hub lists them, how many it gave no size for, the folder of the blobs).
+    Asks the Hub: raises when it does not answer."""
+    from huggingface_hub import HfApi, constants
+    from huggingface_hub.file_download import repo_folder_name
+    from huggingface_hub.utils import filter_repo_objects
+    info = HfApi().model_info(repo, revision=revision, files_metadata=True, **kw)
+    files = list(filter_repo_objects(info.siblings or [], allow_patterns=allow_patterns,
+                                     key=lambda s: _field(s, "rfilename")))
+    return *blob_sizes(files), os.path.join(constants.HF_HUB_CACHE, repo_folder_name(repo_id=repo, repo_type="model"), "blobs")
+
+
 @contextmanager
 def reporting(repo, revision=None, allow_patterns=None, every=10.0, say=_say):
     """Say the byte progress of the block's fetch of `repo` every `every` seconds."""
     stop, thread = threading.Event(), None
     try:
-        from huggingface_hub import HfApi, constants
-        from huggingface_hub.file_download import repo_folder_name
-        from huggingface_hub.utils import filter_repo_objects
-        info = HfApi().model_info(repo, revision=revision, files_metadata=True)
-        files = list(filter_repo_objects(info.siblings or [], allow_patterns=allow_patterns,
-                                         key=lambda s: _field(s, "rfilename")))
-        sizes, unsized = blob_sizes(files)
-        blob_dir = os.path.join(constants.HF_HUB_CACHE, repo_folder_name(repo_id=repo, repo_type="model"), "blobs")
+        sizes, unsized, blob_dir = revision_sizes(repo, revision, allow_patterns)
         if sizes:
             thread = threading.Thread(target=_watch, args=(blob_dir, sizes, unsized, every, stop, say), daemon=True)
             thread.start()

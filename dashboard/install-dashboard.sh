@@ -3,13 +3,14 @@
 # Since v1.12 install.sh runs this as its step 10/10, so a plain install leaves a
 # cockpit you can open; --no-cockpit is how you opt out of that.
 # Installs: qwen38-dashboard.service (DASH_BIND:DASH_PORT) and the narrow sudoers
-# allowlist for the unit start/stop/restart buttons.
+# allowlist for the unit start/stop/restart buttons and the GPU clock cap.
 # DASH_BIND defaults to 127.0.0.1 on a first install (install.sh passes the box's
 # tailnet address instead when it has one, so the page opens from a laptop). Set it to reach the cockpit
 # from another machine, e.g. DASH_BIND=0.0.0.0 (every interface) or
 # DASH_BIND=<tailscale ip> (that interface only). The API key is the only gate, so
 # keep it on a private network: a Tailscale tailnet or a LAN you trust, never the
-# open internet.
+# open internet. Whatever it is, the cockpit and the agent relay answer on the box's own
+# 127.0.0.1 too (its screen, an SSH tunnel), since v1.59.1.
 # A re-run keeps what the installed unit says (bind, port, agent relay) unless the
 # variable is set again: an upgrade must never flip a cockpit back to loopback.
 # The Agent tab's relay (DASH_AGENT_PORT, DASH_AGENT_BIND, DASH_AGENT_UPSTREAM) is
@@ -74,14 +75,15 @@ case "$BIND$AGENT_BIND$AGENT_UPSTREAM" in *'|'*|*' '*) die "bind and upstream va
 ipv4(){ [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
         local o; for o in "${BASH_REMATCH[@]:1}"; do [ "$o" -le 255 ] || return 1; done; }
 ipv4 "$BIND" || die "DASH_BIND takes an IPv4 address, 0.0.0.0 for every interface (got '$BIND'): the cockpit does not serve IPv6"
-[ "$AGENT_BIND" = "tailscale" ] || ipv4 "$AGENT_BIND" \
-  || die "DASH_AGENT_BIND takes an IPv4 address or 'tailscale' (got '$AGENT_BIND'): the relay does not serve IPv6"
+# the relay's address, or several with a comma between (the tailnet's and a LAN's)
+bad_agent_bind(){ die "DASH_AGENT_BIND takes an IPv4 address or 'tailscale', or several with a comma between (got '$AGENT_BIND'): the relay serves no IPv6 address but the box's own ::1"; }
+case ",$AGENT_BIND," in *,,*) bad_agent_bind ;; esac
+IFS=, read -r -a AGENT_BINDS <<< "$AGENT_BIND"
+for a in "${AGENT_BINDS[@]}"; do [ "$a" = "tailscale" ] || ipv4 "$a" || bad_agent_bind; done
 
-# The health probe below needs an address to dial, and 0.0.0.0 is not one.
-case "$BIND" in
-  0.0.0.0) PROBE=127.0.0.1 ;;
-  *) PROBE="$BIND" ;;
-esac
+# The health probe below dials the box's own loopback, where the cockpit always answers: its
+# configured address may not be there yet (Tailscale down), and the cockpit takes it when it is.
+PROBE=127.0.0.1
 
 command -v python3 >/dev/null || die "python3 required"
 for f in cockpit.py agent_relay.py; do
@@ -156,10 +158,11 @@ sudo systemctl enable --now "$UNIT"
 # CHANGELOG.md is read at start too: the release the page names is its first heading,
 # and an update that changed only the page's static files and that file left the
 # cockpit naming the release before (v1.19.0 on a box updated to v1.20.0, 2026-10-01).
-# engine-inputs.py, oc-merge-limits.py and conformity.py too: the cockpit loads them once (what
+# engine-inputs.py, oc-merge-limits.py (with oc-permissions.py, its relay's too) and conformity.py too: the cockpit loads them once (what
 # an update owes the serving engine, the opencode limits, the box against what its clone
 # recommends), and a change to one alone left the old code in memory (found in review, 2026-10-17).
-if [ "$DASH_CHANGED" -eq 1 ] || stale_since "$UNIT" "$HERE"/*.py "$REPO_DIR/oc-fit-limits.py" "$REPO_DIR/oc-merge-limits.py" "$REPO_DIR/engine-inputs.py" "$REPO_DIR/conformity.py" "$REPO_DIR/boxmem.py" "$REPO_DIR/CHANGELOG.md" "$DASH_ENV_FILE"; then
+# And the proxy's unit, whose ports the cockpit reads at its start (PORT=, PROXY_PORT=).
+if [ "$DASH_CHANGED" -eq 1 ] || stale_since "$UNIT" "$HERE"/*.py "$REPO_DIR/oc-fit-limits.py" "$REPO_DIR/oc-merge-limits.py" "$REPO_DIR/oc-permissions.py" "$REPO_DIR/engine-inputs.py" "$REPO_DIR/conformity.py" "$REPO_DIR/boxmem.py" "$REPO_DIR/lane_registry.py" "$REPO_DIR/CHANGELOG.md" /etc/systemd/system/qwen38-keepalive.service "$DASH_ENV_FILE"; then
   sudo systemctl try-restart "$UNIT"
 fi
 for _ in $(seq 1 15); do
@@ -172,15 +175,25 @@ curl -s -m 2 "http://$PROBE:$PORT/api/health" >/dev/null 2>&1 \
 # the relay, and the whole summary came out twice at the end of every install. The relay
 # line and the key warning are the news; the rest was just printed.
 QUIET="${DASH_QUIET:-0}"
-[ "$QUIET" = "1" ] || echo "Alzeo cockpit: http://$PROBE:$PORT (login = the API key)"
+case "$BIND" in
+  0.0.0.0|127.0.0.1) [ "$QUIET" = "1" ] || echo "Alzeo cockpit: http://$PROBE:$PORT (login = the API key)" ;;
+  *) [ "$QUIET" = "1" ] || echo "Alzeo cockpit: http://$BIND:$PORT, and http://localhost:$PORT on the box's own screen (login = the API key)"
+     curl -s -m 2 "http://$BIND:$PORT/api/health" >/dev/null 2>&1 \
+       || echo "NOTE: it does not answer on $BIND yet, and takes that address as soon as the box has it (Tailscale up?): journalctl -u $UNIT -n 5" ;;
+esac
 if [ "$BIND" != "127.0.0.1" ] && [ "$BIND" != "localhost" ] && [ "$BIND" != "::1" ]; then
   [ "$QUIET" = "1" ] || echo "Bound to $BIND: reachable from other machines. The API key is the only gate."
   [ -s "$HOME/.config/qwen38/api-key" ] \
     || echo "WARNING: $HOME/.config/qwen38/api-key is missing or empty, so nobody can log in."
 fi
 if [ "$AGENT_PORT" != "0" ]; then
-  echo "Agent relay: $AGENT_BIND:$AGENT_PORT -> $AGENT_UPSTREAM (Agent view; a cockpit session is required)"
+  echo "Agent relay: $AGENT_BIND:$AGENT_PORT and this box's 127.0.0.1 -> $AGENT_UPSTREAM (Agent view; a cockpit session is required)"
 fi
-REMOVE="sudo systemctl disable --now $UNIT; sudo rm -f $INSTALLED /etc/sudoers.d/qwen38-cockpit /usr/local/bin/qwen38-pyspy-scheduler"
+# A GPU clock cap the cockpit keeps (its Machine view) is lifted once the cockpit is stopped and before its
+# sudoers lines go: left, it held until the next reboot, with nothing left to say it. The line looks for the
+# file when it is run, not when it is printed: a cap chosen after this install is lifted too, and a cap set by
+# hand outside the cockpit is left alone.
+GPU_CAP_FILE="$HOME/.config/qwen38/cockpit-gpu-clock.json"
+REMOVE="sudo systemctl disable --now $UNIT; [ -f $GPU_CAP_FILE ] && sudo /usr/bin/nvidia-smi -rgc; rm -f $GPU_CAP_FILE; sudo rm -f $INSTALLED /etc/sudoers.d/qwen38-cockpit /usr/local/bin/qwen38-pyspy-scheduler"
 [ -f /etc/systemd/system/opencode-web.service ] && REMOVE="$REMOVE; sudo systemctl disable --now opencode-web.service; sudo rm -f /etc/systemd/system/opencode-web.service"
 [ "$QUIET" = "1" ] || echo "Remove with: $REMOVE"

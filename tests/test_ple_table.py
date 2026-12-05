@@ -247,6 +247,19 @@ class TableFiles(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(r.stdout, "")
 
+    def test_named_gives_the_same_line_while_the_copies_are_not_there(self):
+        # what the installer keeps in a unit whose copies went (deleted from the cockpit's Library, 2026-11-30)
+        folder = self.d / "copies"
+        self.assertEqual(self.run_it("copy", "--dir", str(folder)).returncode, 0)
+        line = self.run_it("mounts", "--dir", str(folder)).stdout
+        self.assertTrue(line.strip())
+        for sha in self.cache.table:
+            (folder / sha).unlink()
+        self.assertEqual(self.run_it("mounts", "--dir", str(folder)).returncode, 1)
+        r = self.run_it("named", "--dir", str(folder))
+        self.assertEqual((r.returncode, r.stdout), (0, line), r.stderr)
+        self.assertEqual(self.run_it("named", "--dir", "none").stdout, "")
+
     def test_an_empty_or_cut_copy_is_no_copy_to_mount(self):
         # mounts took any file for a copy: an empty one, which the unit's check refuses at every
         # start, went into the unit (found in review, 2026-10-20)

@@ -12,7 +12,9 @@ done
 # What went wrong goes to stderr, and only a dump to stdout: the cockpit saved this line as
 # "scheduler stacks" when it came on stdout (found in review, 2026-09-24).
 [ -n "$PYSPY" ] || { echo "py-spy not installed (pip install py-spy, or copy the binary to /usr/local/bin/py-spy)" >&2; exit 3; }
-for cont in qwen38-flash qwen38-sglang; do
+# The OCR lane's engine is SGLang too, so its scheduler is dumped with the others; it is last, so a
+# text lane that serves beside it is the one whose stacks are saved.
+for cont in qwen38-flash qwen38-sglang qwen38-lfm25 qwen38-inkling qwen38-qwen4-35b qwen38-ocr; do
   pid="$(docker top "$cont" -o pid,comm 2>/dev/null | awk '/schedul/{print $1}' | head -1 || true)"
   if [ -n "$pid" ]; then
     echo "== $cont scheduler pid $pid, state $(awk '{print $3}' /proc/$pid/stat 2>/dev/null || echo ?) =="

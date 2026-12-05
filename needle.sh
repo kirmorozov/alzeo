@@ -4,6 +4,9 @@
 # Catches the class of bug fixed in v1.5.2 (silent corruption deep in the
 # context: runs of token id 0). Usage:
 #   ./needle.sh [--depths "60000 120000"] [--trials 4] [--model qwen3.8-flash-next] [--no-flush] [--mem]
+#               [--timeout 900] [--reply-tokens 40]
+# A prompt of a million tokens is read for longer than the 15 min of --timeout (24 min on the Inkling 2 Mini lane), and a
+# model that reasons first needs more than the 40 tokens of --reply-tokens: its reply is cut before it, and said so.
 # Env: PORT (default 30001, the keepalive proxy), API key read from config.
 # The engine's radix cache is flushed before each trial (retrieval is what is
 # measured, not caching); --no-flush keeps the cache, which on a near-full pool
@@ -15,15 +18,22 @@ TRIALS=2
 MODEL=""
 FLUSH=1
 MEM=0
+TIMEOUT=900
+REPLY=40
 while [ $# -gt 0 ]; do
   case "$1" in
     --depths) DEPTHS="$2"; shift 2 ;;
     --trials) TRIALS="$2"; shift 2 ;;
     --model)  MODEL="$2"; shift 2 ;;
     --no-flush) FLUSH=0; shift ;;
+    --timeout) TIMEOUT="$2"; shift 2 ;;
+    --reply-tokens) REPLY="$2"; shift 2 ;;
     --mem) MEM=1; shift ;;   # sample host MemAvailable during each prompt (the flash lane's real ceiling is memory, see README)
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
+done
+for n in "$TIMEOUT" "$REPLY"; do
+  case "$n" in ''|*[!0-9]*) echo "--timeout (seconds) and --reply-tokens take whole numbers" >&2; exit 2 ;; esac
 done
 KEY="$(cat "${HOME}/.config/qwen38/api-key")"
 BASE="http://127.0.0.1:${PORT}"
@@ -37,11 +47,12 @@ except Exception: pass' 2>/dev/null || true)"
   [ -n "$MODEL" ] || { echo "needle: no model served at $BASE (engine down or booting); pass --model or retry" >&2; exit 2; }
 fi
 echo "needle probe: model=$MODEL endpoint=$BASE depths=[$DEPTHS] trials=$TRIALS"
-export KEY BASE MODEL TRIALS DEPTHS FLUSH MEM
+export KEY BASE MODEL TRIALS DEPTHS FLUSH MEM TIMEOUT REPLY
 python3 -u - <<'PY'
 import json, os, random, threading, time, urllib.error, urllib.request
 
 KEY, BASE, MODEL = os.environ["KEY"], os.environ["BASE"], os.environ["MODEL"]
+TIMEOUT, REPLY = int(os.environ["TIMEOUT"]), int(os.environ["REPLY"])
 TRIALS = int(os.environ["TRIALS"]); DEPTHS = [int(x) for x in os.environ["DEPTHS"].split()]
 WORDS = ("harbor lantern meadow copper violin thunder saddle marble orchard "
          "pepper canyon willow falcon ember granite tulip anchor cinder velvet "
@@ -66,7 +77,7 @@ def chat(messages, max_tokens=40):
                                  {"Content-Type": "application/json", "Authorization": f"Bearer {KEY}"})
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=900) as r:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             out = json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         raw = e.read().decode(errors="replace")
@@ -145,13 +156,15 @@ for depth in DEPTHS:
         flush()
         sampler = MemSampler() if MEM else None
         try:
-            out, dt = chat(msgs, 40)
+            out, dt = chat(msgs, REPLY)
             reply = (out["choices"][0]["message"].get("content") or "").strip()
             ptok = out["usage"]["prefill_tokens" if "prefill_tokens" in out["usage"] else "prompt_tokens"]
             cpt = 0.5 * cpt + 0.5 * (len(msgs[0]["content"]) / max(1, ptok))   # re-fit
             ok = pw in reply
             garbage = any(ch * 6 in reply for ch in "!\"#$%&'()*") or (reply and len(set(reply)) <= 2)
-            verdict = "OK" if ok else ("CORRUPT" if garbage else "MISS")
+            # a reply cut at its bound before the passphrase is no retrieval missed: a model that reasons first spent it
+            cut = out["choices"][0].get("finish_reason") == "length"
+            verdict = "OK" if ok else ("CORRUPT" if garbage else f"CUT at {REPLY} tokens, see --reply-tokens" if cut else "MISS")
             memnote = ""
             if sampler:
                 before, floor = sampler.stop()
@@ -168,7 +181,8 @@ for depth in DEPTHS:
         except Exception as e:  # noqa: BLE001
             if sampler:
                 sampler.stop()
-            print(f"depth~{depth:>6} trial {t+1}: ERROR {str(e)[:120]}")
+            late = f" (no answer in {TIMEOUT} s, see --timeout)" if "timed out" in str(e) else ""
+            print(f"depth~{depth:>6} trial {t+1}: ERROR {str(e)[:120]}{late}")
             results.append((depth, t, None, "ERROR"))
 attempted = [r for r in results if r[3] != "REFUSED"]
 refused = [r for r in results if r[3] == "REFUSED"]

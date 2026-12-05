@@ -2,12 +2,19 @@
 """Merge this repo's opencode limits into an EXISTING opencode.json.
 
 Usage: oc-merge-limits.py <target opencode.json> <provider> <model id> <context> <output> [--keep-lower]
-       oc-merge-limits.py <target opencode.json> --compaction <preserve_recent_tokens>
+       oc-merge-limits.py <target opencode.json> --compaction <keep tokens>   (v1 keys, or the v2
+         block when OC_MAJOR=2 in the environment: install.sh exports it for the box's choice)
        oc-merge-limits.py <target opencode.json> <provider> <model id> --add-variant <level>
        oc-merge-limits.py <target opencode.json> --autoupdate false|notify
        oc-merge-limits.py <target opencode.json> --deny-bash
+       oc-merge-limits.py <target opencode.json> --deny-permissions
+       oc-merge-limits.py <target opencode.json> --remove-permissions
+       oc-merge-limits.py <target opencode.json> --remove-provider-deny
+       oc-merge-limits.py <target opencode.json> --remove-compaction-v2
        oc-merge-limits.py --agent-auto-permission
+       oc-merge-limits.py --agent-auto-config-content
        oc-merge-limits.py --deny-permission
+       oc-merge-limits.py --deny-permissions
        oc-merge-limits.py <target opencode.json> --add-providers <generated opencode.json>
        oc-merge-limits.py <target opencode.json> --remove-providers <API key file>
        oc-merge-limits.py <target opencode.json> --remove-provider <provider id>
@@ -39,6 +46,19 @@ recomputes everything after the first cleared output. Seen 2026-10-13 on a
 output in place keeps the cached prefix whole; room is made by compaction
 instead.
 
+With OC_MAJOR=2 in the environment (install.sh exports the box's --opencode choice),
+--compaction writes OpenCode 2's own block instead (schema config/compaction.ts of
+2.3.2): `keep.tokens` for the same number, `background: true` pinned (the default
+since 2.3.1; the precomputed summary is what lets the auto compaction swap in at
+once, reading the cached prefix), and the v1 keys taken out of the block, since 2.x
+maps preserve_recent_tokens as a deprecated legacy and drops prune with a warning.
+
+--remove-compaction-v2 takes exactly the keys the v2 block carries (keep, background)
+out of the compaction block, and nothing else: the v1 keys, the block's other keys and
+the rest of the file stay as they are. install.sh runs it on both configs on a box
+going back from OpenCode 2 to 1.x, so no v2-only key is left where 1.x reads the block.
+A config without those keys is not written at all.
+
 --autoupdate writes the top-level "autoupdate" key: false, the JSON boolean (opencode's
 schema takes a boolean or "notify", not the string "false"), or "notify". install.sh
 writes false, so opencode looks for no update at all. Up to 1.18, left unset, opencode
@@ -56,9 +76,31 @@ the user's own "bash" stays as they wrote it. A run that finds them overridden b
 after them puts them last again; a pattern the user set inside them stays as they set it.
 deny_permission() is the same block for the config install.sh generates, which opencode merges
 over the user's own, so they come after the user's rules there whatever those say.
---agent-auto-permission prints the OPENCODE_PERMISSION the Agent tab's unit takes with
+
+OpenCode 2 does not read "permission": its "permissions" is an ordered array of
+{"action": "shell", "resource": <pattern>, "effect": "deny"}, and the last matching rule
+wins. A v1 "bash*" entry is carried over as an inert action of that name (shown by
+/api/agent), so it denies nothing: that is why --deny-permissions writes the same patterns
+in "permissions", at the end, and why install.sh's v2 mode calls both passes. They are two
+separate commands on purpose: OpenCode 1.19 refuses to start when a config holds
+"permissions" at all ("V2 permissions are not supported by OpenCode V1", measured against
+1.19.5 on 2026-11-14), so the v2 keys are written only by the v2 paths and --remove-
+permissions takes OUR array back out when a box rolls back to 1.x. deny_permissions_v2()
+is the array for the config install.sh generates.
+--remove-provider-deny takes "policies" out when it is exactly the deny on opencode's hosted
+provider that v1.56.0 to v1.59.0 wrote in the generated v2 config, and a fresh install copied
+into the user's global one, beside the "share" and "websearch" values written with it: it took
+that provider's free models out of the Agent tab's picker, where 1.x lists them (decision 1595,
+2026-11-25). Any other deny on that provider stays (a NOTE, rc 1), other policies of the
+person's own stay, and "disabled_providers" is never touched: that is how a person keeps the
+provider out.
+--agent-auto-permission prints the OPENCODE_PERMISSION the Agent tab's 1.x unit takes with
 AGENT_AUTO=1: opencode merges it after every rule of the files, so the same rules come again
-after its {"*": "allow"}, under "*bash", a key the files do not have.
+after its {"*": "allow"}, under "*bash" and "*webfetch", keys the files do not have. OpenCode 2 ignores
+OPENCODE_PERMISSION; its --auto approves what no rule denies, so the "permissions" rules
+above are what hold there. serve has no such flag: there, --agent-auto-config-content prints
+the OPENCODE_CONFIG_CONTENT the 2.x unit takes with AGENT_AUTO=1 (the content is merged after
+the files' rules, so its wildcard allow approves every call and the same rules deny theirs).
 
 The file is read the way opencode reads it: jsonc-parser with allowTrailingComma (read in
 the 1.18.32 binary), so // and /* */ comments anywhere outside a string and a comma before
@@ -234,18 +276,34 @@ def set_member(text: str, path, key: str, value: str) -> str:
     gap = clean[o + 1:first]
     indent = gap[gap.rindex("\n") + 1:] if "\n" in gap else ""
     member = (json.dumps(key) + ": " + value).replace("\n", nl + indent)
+    # a comment between "{" and what follows is spaces in `clean` but text in the file: the two
+    # branches that consume the gap keep it then, the member going before it (review of v1.56.0,
+    # finding 2: { /* mine */ "prune": false } lost its comment on a v2 install)
+    commented = text[o + 1:first].strip() != ""
     if clean[first] == "}":
-        return text[:o + 1] + member + text[o + 1:]
-    if "\n" not in gap:
+        if commented:
+            return text[:o + 1] + member + text[o + 1:]
+        return text[:o + 1] + member + text[first:]
+    if "\n" not in gap and commented:
         return text[:o + 1] + member + ", " + text[o + 1:]
+    if "\n" not in gap:
+        # the gap is whitespace only, so it is consumed, not kept: keeping it made every
+        # insert add the separator's spaces to it, and the file drifted a little more on
+        # each pass (two spaces per pass before the block's first member on the reference
+        # box, 2026-11-20)
+        return text[:o + 1] + member + ", " + text[first:]
     return text[:o + 1] + nl + indent + member + "," + text[o + 1:]
 
 
-def _member_span(clean: str, key_at: int):
+def _member_span(clean: str, key_at: int, text: str = ""):
     """(start, end) of the member whose key opens at key_at, with one separating comma,
     so that text[:start] + text[end:] is still JSON(C); a member alone on its lines
     takes those lines with it. On a blank()ed text, so a comment line between the member
-    and the comma before it hides nothing."""
+    and the comma before it hides nothing. The spaces and tabs around the member go with
+    it (after its comma when it has one, before its key otherwise): left behind, they
+    piled up on every edit and the file drifted (two spaces per pass on the reference
+    box, 2026-11-20). `text` is the file itself, so a comment after the comma stops the
+    horizontal trim instead of being eaten."""
     try:
         i = _skip_ws(clean, _string_end(clean, key_at))
         if clean[i] != ":":
@@ -257,6 +315,8 @@ def _member_span(clean: str, key_at: int):
     j = _skip_ws(clean, end)
     if j < len(clean) and clean[j] == ",":
         end = j + 1
+        while end < len(text) and text[end] in " \t":
+            end += 1
     else:
         k = key_at - 1
         while k >= 0 and clean[k].isspace():
@@ -271,14 +331,17 @@ def _member_span(clean: str, key_at: int):
             if clean[end:end + len(eol)] == eol:
                 start, end = s, end + len(eol)
                 break
-    return start, end
+    # s, not start: the spaces and tabs before the key go with the member, or every
+    # removal leaves them behind and the next insert adds its own beside them (the
+    # compaction block gained two spaces per pass on the reference box, 2026-11-20)
+    return s, end
 
 
 def remove_member(text: str, path) -> str:
     """text without the member at `path`."""
     clean = blank(text)
     m = _locate(clean, path)
-    span = None if m is None or m[0] is None else _member_span(clean, m[0])
+    span = None if m is None or m[0] is None else _member_span(clean, m[0], text)
     if span is None:
         raise ValueError(f"no member at {'/'.join(path)}")
     return text[:span[0]] + text[span[1]:]
@@ -460,6 +523,132 @@ def merge_compaction(path: str, keep: int) -> int:
     return 0
 
 
+# The v1 keys of the compaction block, as OpenCode 2 treats them (normalize.ts of 2.3.2):
+# preserve_recent_tokens and reserved are mapped to keep.tokens / buffer as deprecated
+# legacy, prune and tail_turns are dropped with a warning. A v2 write takes them out.
+COMPACTION_LEGACY = ("preserve_recent_tokens", "prune", "reserved", "tail_turns")
+
+
+def _major() -> str:
+    """The OpenCode major this box serves, from OC_MAJOR (install.sh exports its choice); 1
+    when unset, so a standalone call keeps the v1 keys."""
+    return os.environ.get("OC_MAJOR", "1")
+
+
+def compaction_v2_want(doc: dict, keep: int) -> dict:
+    """The document with OpenCode 2's compaction block: keep.tokens sized by the table, and
+    background pinned true (the 2.3.2 default, compaction.ts: `background: true`): the
+    precomputed summary is what lets the auto compaction swap in at once, reading the
+    just-processed prefix from the prompt cache. The v1 keys come out of the block."""
+    want = copy.deepcopy(doc)
+    cur = want.get("compaction") if isinstance(want.get("compaction"), dict) else {}
+    cur = {k: v for k, v in cur.items() if k not in COMPACTION_LEGACY}
+    cur["keep"] = {"tokens": keep}
+    cur["background"] = True
+    want["compaction"] = cur
+    return want
+
+
+def _verify_compaction_v2(path: str, keep: int) -> str:
+    """'' when the file on disk really declares the v2 compaction block."""
+    try:
+        doc = _reread(path)
+    except ValueError as e:
+        return str(e)
+    c = doc.get("compaction")
+    if not isinstance(c, dict):
+        return "compaction block missing"
+    if _dig(c, "keep", "tokens") != keep:
+        return f"keep.tokens is {_dig(c, 'keep', 'tokens')!r}, expected {keep}"
+    if c.get("background") is not True:
+        return f"background is {c.get('background')!r}, expected true"
+    left = [k for k in COMPACTION_LEGACY if k in c]
+    return "" if not left else f"v1 keys left in the block: {', '.join(left)}"
+
+
+def merge_compaction_v2(path: str, keep: int) -> int:
+    """Write OpenCode 2's compaction block (keep.tokens + background, v1 keys out), keeping
+    everything else byte for byte."""
+    opened = _open(path)
+    if opened is None:
+        return 1
+    text, doc = opened
+    want = compaction_v2_want(doc, keep)
+    if doc.get("compaction") == want["compaction"]:
+        print(f"compaction already keep.tokens={keep}, background=true: unchanged")
+        return 0
+    new_text = text
+    try:
+        cur = doc.get("compaction")
+        block = json.dumps({"keep": {"tokens": keep}, "background": True})
+        if isinstance(cur, dict):
+            for k in COMPACTION_LEGACY:
+                if k in cur:
+                    new_text = remove_member(new_text, ["compaction", k])
+            new_text = set_member(new_text, ["compaction"], "keep", json.dumps({"tokens": keep}))
+            new_text = set_member(new_text, ["compaction"], "background", "true")
+        else:
+            new_text = set_member(new_text, [], "compaction", block)
+    except ValueError as e:
+        print(f"{path}: refused, {e}; unchanged")
+        return 1
+    saved, bad = commit(path, new_text, want)
+    if bad:
+        print(f"{path}: refused, {bad}; unchanged.")
+        return 1
+    if not _landed(path, saved, _verify_compaction_v2(path, keep), "the v2 compaction block"):
+        return 1
+    print(f"compaction: keep.tokens={keep}, background=true, v1 keys out (backup {saved})")
+    return 0
+
+
+# The keys OpenCode 2's compaction block carries and 1.x does not read there (schema
+# config/compaction.ts of 2.3.2): keep and background. A rollback to 1.x takes exactly
+# these two out of the configs the v2 wrote them in.
+COMPACTION_V2_KEYS = ("keep", "background")
+
+
+def remove_compaction_v2(path: str) -> int:
+    """Take OpenCode 2's compaction keys (keep, background) out of the compaction block,
+    leaving the v1 keys and every other key of the block and of the file as they are. A
+    config without them is not written at all: no edit, no backup."""
+    opened = _open(path)
+    if opened is None:
+        return 1
+    text, doc = opened
+    cur = doc.get("compaction")
+    if not isinstance(cur, dict) or not any(k in cur for k in COMPACTION_V2_KEYS):
+        print(f"no v2 compaction key in {path}: unchanged")
+        return 0
+    gone = [k for k in COMPACTION_V2_KEYS if k in cur]
+    want = copy.deepcopy(doc)
+    for k in gone:
+        del want["compaction"][k]
+    new_text = text
+    try:
+        for k in gone:
+            new_text = remove_member(new_text, ["compaction", k])
+    except ValueError as e:
+        print(f"{path}: refused, {e}; unchanged")
+        return 1
+    saved, bad = commit(path, new_text, want)
+    if bad:
+        print(f"{path}: refused, {bad}; unchanged.")
+        return 1
+    try:
+        got = _reread(path).get("compaction")
+        left = [k for k in COMPACTION_V2_KEYS if isinstance(got, dict) and k in got]
+        wrong = f"still there: {', '.join(left)}" if left else ""
+        if got != want.get("compaction"):
+            wrong = (wrong + "; " if wrong else "") + f"the block reads {got!r}"
+    except ValueError as e:
+        wrong = str(e)
+    if not _landed(path, saved, wrong, "the v2 compaction keys"):
+        return 1
+    print(f"v2 compaction keys out ({', '.join(gone)}) (backup {saved})")
+    return 0
+
+
 # What --autoupdate takes, and the JSON value it writes for it: opencode's schema takes a
 # boolean or "notify" (packages/core/src/v1/config/config.ts), not the string "false".
 AUTOUPDATE = {"false": False, "notify": "notify"}
@@ -505,25 +694,45 @@ def merge_autoupdate(path: str, value) -> int:
 DENY_BASH = ("*aliyuncs.com*", "*169.254.169.254*", "*100.100.100.200*")
 
 
+import importlib.util as _ilu
+import pathlib as _pl
+_OCP_SPEC = _ilu.spec_from_file_location("oc_permissions",
+                                         str(_pl.Path(__file__).resolve().parent / "oc-permissions.py"))
+_ocp = _ilu.module_from_spec(_OCP_SPEC)
+_OCP_SPEC.loader.exec_module(_ocp)
+
+
 def _wild(text: str, pattern: str) -> bool:
-    """opencode's permission wildcard: * any run of characters, ? one, the rest literal."""
-    rx = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
-    return re.fullmatch(rx, text, re.S) is not None
+    """opencode's permission wildcard: THE reading of the server, in oc-permissions.py, shared with
+    dashboard/agent_relay.py so the guard line and this verification ask one question (review 7)."""
+    return _ocp.server_match(text, pattern)
+
+
+def deny_probes() -> list:
+    """Command texts that stand for the DENY_BASH patterns: what this file's verification and the
+    cockpit's guard line evaluate the rules against (one table, review 7). A needle only inside a
+    command's comment is not resource text (measured on 2.3.0): these texts carry it for real."""
+    return [pt.replace("*", "x") for pt in DENY_BASH]
+
+
+def _v1_action(permission, action: str, resource: str):
+    """The action the config's own 1.x rules give an (action, resource) pair, the last rule that
+    matches winning as in opencode; None when none of them matches."""
+    if isinstance(permission, str):
+        return permission
+    eff = None
+    for name, rules in (permission or {}).items():
+        if not _wild(action, name):
+            continue
+        for pattern, act in (rules.items() if isinstance(rules, dict) else (("*", rules),)):
+            if _wild(resource, pattern):
+                eff = act
+    return eff
 
 
 def _bash_action(permission, command: str):
-    """The action the config's own rules give a shell command, the last rule that matches
-    winning as in opencode; None when none of them matches."""
-    if isinstance(permission, str):
-        return permission
-    action = None
-    for name, rules in (permission or {}).items():
-        if not _wild("bash", name):
-            continue
-        for pattern, act in (rules.items() if isinstance(rules, dict) else (("*", rules),)):
-            if _wild(command, pattern):
-                action = act
-    return action
+    """The action the config's own rules give a shell command (1.x)."""
+    return _v1_action(permission, "bash", command)
 
 
 def append_member(text: str, path, key: str, value: str) -> str:
@@ -552,16 +761,30 @@ def append_member(text: str, path, key: str, value: str) -> str:
 # two wildcards that match the bash tool, and two keys, because opencode merges the value into the
 # config and a key already there keeps its place, before the value's "*".
 DENY_KEY, AUTO_KEY = "bash*", "*bash"
+# Decision 1561 (2026-11-22): the same hosts are denied to webfetch, not only to the shell. The
+# request of 2026-11-21 (the kind Cohere reported) left as a webfetch tool call to an aliyuncs.com
+# bucket, twice; opencode leaves webfetch's permission alone, and the proxy's TOOL_TARGETS is the second
+# net, not the first. Read from the 1.19.6 binary: webfetch asserts {action: "webfetch",
+# resources: [url]} and the map keys match the action as wildcards, same shape as bash.
+WEBFETCH_KEY, AUTO_WEBFETCH_KEY = "webfetch*", "*webfetch"
+DENY_BLOCKS = ((DENY_KEY, "bash"), (WEBFETCH_KEY, "webfetch"))
 
 
 def deny_permission() -> dict:
-    """The "permission" of the config install.sh generates: the rules, under their own key."""
-    return {DENY_KEY: {p: "deny" for p in DENY_BASH}}
+    """The "permission" of the config install.sh generates: the rules, under their own keys,
+    last and in this order (opencode keeps the last matching rule of the merged map)."""
+    return {DENY_KEY: {p: "deny" for p in DENY_BASH}, WEBFETCH_KEY: {p: "deny" for p in DENY_BASH}}
 
 
-def merge_deny_bash(path: str) -> int:
-    """Make the DENY_BASH rules hold in this file: under DENY_KEY, after every other key of its
-    "permission", keeping the user's own rules and their own setting of any of these patterns."""
+def merge_deny_bash_v1(path: str) -> int:
+    """Make the DENY_BASH rules hold in a 1.x "permission": the bash and the webfetch block under
+    their own keys, after every other key of it, since opencode's last matching rule wins. The
+    user's own rules stay as they wrote them, including their own setting of any of these patterns.
+    A block already last and intact is not rewritten: on a box of a release before v1.57.0, which
+    holds "bash*" last, only "webfetch*" is put after it and nothing of the file moves. A block whose
+    key the person set to one action is theirs: "deny" denies that tool whole while no key after it
+    allows it again; otherwise its rules cannot be written under it, which is said (rc 1), the other
+    block being written still."""
     opened = _open(path)
     if opened is None:
         return 1
@@ -569,33 +792,326 @@ def merge_deny_bash(path: str) -> int:
     perm = doc.get("permission")
     want = copy.deepcopy(doc)
     probe = lambda p: p.replace("*", "x")
+    refused = []
+
+    def said_refused() -> int:
+        for key in refused:
+            print(f"{path}: refused for {key!r}, which is one action there, not an object: "
+                  f"the rules for the hosts of Cohere's report are not written under it")
+        return 1 if refused else 0
     try:
         if perm is None or isinstance(perm, str):
             # one action for every tool stays the action of every other command
             want["permission"] = ({} if perm is None else {"*": perm}) | deny_permission()
             new = set_member(text, [], "permission", json.dumps(want["permission"], indent=2))
-            mine = list(DENY_BASH)
+            checked = [(key, action, list(DENY_BASH)) for key, action in DENY_BLOCKS]
         elif not isinstance(perm, dict):
             print(f"{path}: refused, its permission is neither an action nor an object; unchanged")
             return 1
         else:
-            have = perm.get(DENY_KEY, {})
-            if not isinstance(have, dict):
-                print(f"{path}: refused, its {DENY_KEY!r} permission is not an object; unchanged")
-                return 1
-            mine = [p for p in DENY_BASH if have.get(p, "deny") == "deny"]
-            # last, as the check after a write requires: a key after the block that matches only some
-            # commands ("bash": {"curl *": "allow"}) wins for those, whatever a probe says (found in review)
-            if (all(p in have for p in DENY_BASH) and list(perm)[-1] == DENY_KEY
-                    and all(_bash_action(perm, probe(p)) == "deny" for p in mine)):
-                print("the deny rules for the hosts of Cohere's report hold already: unchanged")
-                return 0
-            # missing, or a key added after them overrides them: the block goes (back) to the end
-            value = dict(have) | {p: "deny" for p in DENY_BASH if p not in have}
-            new = remove_member(text, ["permission", DENY_KEY]) if DENY_KEY in perm else text
-            new = append_member(new, ["permission"], DENY_KEY, json.dumps(value, indent=2))
-            want["permission"].pop(DENY_KEY, None)
-            want["permission"][DENY_KEY] = value
+            checked = []
+            ours = [key for key, _ in DENY_BLOCKS]
+            for key, action in DENY_BLOCKS:
+                have = perm.get(key, {})
+                if have == "deny" and not any(_wild(action, k) and perm[k] != "deny"
+                                              for k in list(perm)[list(perm).index(key) + 1:] if k not in ours):
+                    continue          # the whole tool is denied, and no key after it speaks for that tool again
+                if not isinstance(have, dict):
+                    # one action, under which no rule can be written; "deny" comes here too once a key
+                    # after it allows the tool again (second review, 2026-11-23: it was taken as denied)
+                    refused.append(key)
+                    continue
+                checked.append((key, action, [p for p in DENY_BASH if have.get(p, "deny") == "deny"]))
+            complete = lambda blocks: all(key in perm and all(p in perm[key] for p in DENY_BASH) for key, _, _ in blocks)
+            denies = lambda blocks: all(_v1_action(perm, action, probe(p)) == "deny"
+                                        for _, action, mine in blocks for p in mine)
+            last = lambda blocks: list(perm)[len(perm) - len(blocks):] == [key for key, _, _ in blocks]
+            # last, as the check after a write requires: a key added after the blocks overrides them,
+            # whatever a probe of the patterns says (found in the reviews of the two blocks)
+            if not checked or (complete(checked) and last(checked) and denies(checked)):
+                if not refused:
+                    print("the deny rules for the hosts of Cohere's report hold already: unchanged")
+                return said_refused()
+            # missing, or a key added after them overrides them: the blocks go (back) to the end, but for
+            # the leading ones that end the map intact already, which stay where they are
+            todo = checked
+            for i in range(len(checked) - 1, 0, -1):
+                head, rest = checked[:i], checked[i:]
+                if complete(head) and last(head) and denies(head) and all(key not in perm for key, _, _ in rest):
+                    todo = rest
+                    break
+            new = text
+            for key, action, mine in todo:
+                have = dict(perm.get(key, {}) or {})
+                value = have | {p: "deny" for p in DENY_BASH if p not in have}
+                new = remove_member(new, ["permission", key]) if key in perm else new
+                new = append_member(new, ["permission"], key, json.dumps(value, indent=2))
+                want["permission"].pop(key, None)
+                want["permission"][key] = value
+    except ValueError as e:
+        print(f"{path}: refused, {e}; unchanged")
+        return 1
+    saved, bad = commit(path, new, want)
+    if bad:
+        print(f"{path}: refused, {bad}; unchanged.")
+        return 1
+    keys = [key for key, _, _ in checked]
+    try:
+        got = _reread(path).get("permission")
+        wrong = [f"{action} {p}" for key, action, mine in checked for p in mine
+                 if _v1_action(got, action, probe(p)) != "deny"]
+        if list(got)[len(got) - len(keys):] != keys:
+            wrong.append(f"{', '.join(keys)} are not the last keys")
+    except (ValueError, TypeError) as e:
+        wrong = [str(e)]
+    if not _landed(path, saved, f"not denied in the end: {', '.join(wrong)}" if wrong else "",
+                   "the deny rules"):
+        return 1
+    print(f"{' and '.join(action for _, action, _ in checked)} deny rules for {', '.join(DENY_BASH)} "
+          f"put last in its permission (backup {saved})")
+    return said_refused()
+
+
+def _array_elements(clean: str, i: int):
+    """(start, end) of each element of the array whose opening bracket is at i, in a blank()ed
+    text that parses."""
+    out = []
+    j = _skip_ws(clean, i + 1)
+    while clean[j] != "]":
+        end = _value_end(clean, j)
+        out.append((j, end))
+        j = _skip_ws(clean, end)
+        if clean[j] == ",":
+            j = _skip_ws(clean, j + 1)
+    return out
+
+
+def append_array(text: str, path, value: str) -> str:
+    """text with `value` appended to the array at `path`, after its last element and before any
+    trailing comma or comment. A new member of an array goes last for the same reason a rule
+    does: opencode's last matching rule wins."""
+    clean = blank(text)
+    span = _locate(clean, path)
+    if span is None or clean[span[1]] != "[":
+        raise ValueError(f"no array at {'/'.join(path) or 'the root'}")
+    start, end = span[1], span[2]
+    elems = _array_elements(clean, start)
+    if not elems:
+        return text[:start + 1] + value + text[start + 1:]
+    last_start, last_end = elems[-1]
+    lead = clean[clean.rfind("\n", 0, last_start) + 1:last_start]
+    multiline = "\n" in clean[start:end] and not lead.strip()
+    nl = "\r\n" if "\r\n" in text else "\n"
+    if multiline:
+        value = value.replace("\n", nl + lead)
+    j = _skip_ws(clean, last_end)
+    if j < len(clean) and clean[j] == ",":
+        return text[:j + 1] + (nl + lead if multiline else " ") + value + text[j + 1:]
+    return text[:last_end] + "," + (nl + lead if multiline else " ") + value + text[last_end:]
+
+
+def deny_permissions_v2() -> list:
+    """The "permissions" entries OpenCode 2 reads: the rules for the shell and the webfetch tool,
+    as an ordered array (decision 1561: the request of 2026-11-21 left as a webfetch call, and
+    the 2.3.2 source checks webfetch's own permission for the URL and for every redirect it
+    follows, core/tool/plugin/webfetch.ts:133-171)."""
+    return ([{"action": "shell", "resource": p, "effect": "deny"} for p in DENY_BASH]
+            + [{"action": "webfetch", "resource": p, "effect": "deny"} for p in DENY_BASH])
+
+
+def deny_permissions_v2_before_v157() -> list:
+    """What deny_permissions_v2() was up to v1.56.0, the shell rules alone: a box that served OpenCode 2
+    on v1.56.0 holds exactly these, and they are still this box's."""
+    return [{"action": "shell", "resource": p, "effect": "deny"} for p in DENY_BASH]
+
+
+def _strip_ours_v2(perms) -> list:
+    """The array without the trailing rules this repo wrote, today's or those of v1.56.0 that today's were
+    put after, taken off repeatedly; [] when nothing else is in it."""
+    rest = list(perms)
+    tails = (deny_permissions_v2(), deny_permissions_v2_before_v157())
+    changed = True
+    while changed and rest:
+        changed = False
+        for tail in tails:
+            if len(rest) >= len(tail) and rest[-len(tail):] == tail:
+                rest, changed = rest[:-len(tail)], True
+                break
+    return rest
+
+
+def _only_ours_v2(perms) -> bool:
+    """Whether the array holds this repo's rules and nothing else. An empty array is not ours: no
+    release wrote one (second review, 2026-11-23: it was removed as "this box's deny array")."""
+    return isinstance(perms, list) and bool(perms) and _strip_ours_v2(perms) == []
+
+
+def _v2_action(permissions, action: str, resource: str):
+    """The effect OpenCode 2's ordered permissions array gives this action/resource pair, the
+    last matching rule winning; None when no rule matches or the array is not one."""
+    if not isinstance(permissions, list):
+        return None
+    got = None
+    for rule in permissions:
+        if not isinstance(rule, dict):
+            continue
+        a, r, effect = rule.get("action"), rule.get("resource"), rule.get("effect")
+        if (isinstance(a, str) and isinstance(r, str) and isinstance(effect, str)
+                and _wild(action, a) and _wild(resource, r)):
+            got = effect
+    return got
+
+
+def _deny_permissions_wrong(permissions) -> list:
+    """The DENY_BASH patterns the array does not deny for the v2 shell or webfetch tool, named by
+    their tool and pattern."""
+    probes = deny_probes()
+    wrong = [f"shell {pat}" for pat, probe in zip(DENY_BASH, probes)
+             if _v2_action(permissions, "shell", probe) != "deny"]
+    wrong += [f"webfetch {pat}" for pat, probe in zip(DENY_BASH, probes)
+              if _v2_action(permissions, "webfetch", probe) != "deny"]
+    return wrong
+
+
+def _verify_deny_permissions(path: str) -> str:
+    """'' when the file on disk really denies these hosts to OpenCode 2's shell and webfetch."""
+    try:
+        doc = _reread(path)
+    except ValueError as e:
+        return str(e)
+    perms = doc.get("permissions")
+    if not isinstance(perms, list):
+        return "permissions array missing"
+    wrong = _deny_permissions_wrong(perms)
+    return "" if not wrong else f"not denied in the end: {', '.join(wrong)}"
+
+
+def merge_deny_permissions(path: str) -> int:
+    """Make the DENY_BASH rules hold in OpenCode 2's "permissions": the patterns go at the end
+    of the ordered array, since its last matching rule wins. A v1 "bash*" entry is inert there."""
+    opened = _open(path)
+    if opened is None:
+        return 1
+    text, doc = opened
+    perms = doc.get("permissions")
+    want = copy.deepcopy(doc)
+    try:
+        if perms is None:
+            want["permissions"] = deny_permissions_v2()
+            new = set_member(text, [], "permissions", json.dumps(want["permissions"], indent=2))
+        elif (not isinstance(perms, list)
+              or not all(isinstance(r, dict) and all(isinstance(r.get(k), str)
+                                                    for k in ("action", "resource", "effect"))
+                         for r in perms)):
+            print(f"{path}: refused, its permissions is not an array of rules; unchanged")
+            return 1
+        elif not (wrong := _deny_permissions_wrong(perms)):
+            print("the shell and webfetch deny rules for the hosts of Cohere's report hold already: unchanged")
+            return 0
+        else:
+            ours, before = deny_permissions_v2(), deny_permissions_v2_before_v157()
+            add = ours
+            # a box that served OpenCode 2 on v1.56.0: its shell rules end the array and still deny, only
+            # the webfetch rules lack. Just those go after them, so the array ends with today's rules and
+            # nothing is there twice (all six appended made nine, and the rollback no longer knew the array)
+            if perms[-len(before):] == before and all(w.startswith("webfetch ") for w in wrong):
+                add = [r for r in ours if r not in before]
+            want["permissions"] = list(perms) + add
+            new = text
+            for rule in add:
+                new = append_array(new, ["permissions"],
+                                   json.dumps(rule, separators=(", ", ": ")))
+    except ValueError as e:
+        print(f"{path}: refused, {e}; unchanged")
+        return 1
+    saved, bad = commit(path, new, want)
+    if bad:
+        print(f"{path}: refused, {bad}; unchanged.")
+        return 1
+    if not _landed(path, saved, _verify_deny_permissions(path), "the deny rules"):
+        return 1
+    print(f"shell and webfetch deny rules for {', '.join(DENY_BASH)} put last in its permissions (backup {saved})")
+    return 0
+
+
+def merge_deny_bash(path: str) -> int:
+    """The 1.x pass only: the "permission" block. It must NOT add "permissions" to a
+    config 1.x still reads: 1.19.5 stops with "V2 permissions are not supported by
+    OpenCode V1" (measured 2026-11-14). The v2 mode of install.sh calls
+    --deny-permissions for the array, on a box that runs OpenCode 2."""
+    return merge_deny_bash_v1(path)
+
+
+def remove_permissions(path: str) -> int:
+    """Take our v2 array back out for a box rolling down to 1.x: only the exact array
+    --deny-permissions wrote. A table the person wrote themselves is theirs to keep or
+    delete, and the message says who to ask."""
+    opened = _open(path)
+    if opened is None:
+        return 1
+    text, doc = opened
+    if "permissions" not in doc:
+        print("no v2 permissions array here: unchanged")
+        return 0
+    perms = doc["permissions"]
+    if not _only_ours_v2(perms):
+        if isinstance(perms, list) and _strip_ours_v2(perms) != perms:
+            # --deny-permissions put ours after rules of the person's own: the array is theirs, ours ride
+            # last in it (review of v1.56.0, finding 4: the message said none of it was this box's)
+            print(f"{path}: its permissions holds rules of yours, with this box's deny rules last; left alone")
+        else:
+            print(f"{path}: its permissions is not this box's deny array; left alone")
+        return 1
+    want = copy.deepcopy(doc)
+    del want["permissions"]
+    new = remove_member(text, ["permissions"])
+    saved, bad = commit(path, new, want)
+    if bad:
+        print(f"{path}: refused, {bad}; unchanged.")
+        return 1
+    print(f"the box's v2 deny array was removed (backup {saved})")
+    return 0
+
+
+# What install.sh wrote in the generated OpenCode 2 config from v1.56.0 to v1.59.0, and a fresh install
+# copied into the user's global config with it: a deny on opencode's hosted provider, which took its free
+# models out of the Agent tab's picker, where 1.x lists them (decision 1595, 2026-11-25). No release writes
+# it any more; --remove-provider-deny takes it out, and the purge of --remove-providers still counts it as
+# this box's in a copy made then.
+PROVIDER_DENY_V156 = [{"action": "provider.use", "resource": "opencode", "effect": "deny"}]
+# what the same lines of install.sh wrote beside that deny, so what the copy holds with it: the same deny
+# without them is a rule of the person's own (review of v1.59.1, finding 2), and it stays
+COPY_V156_MARKS = {"share": "disabled", "websearch": False}
+
+
+def remove_provider_deny(path: str) -> int:
+    """Take the deny on opencode's hosted provider out of a config that is still the copy a fresh install of
+    v1.56.0 to v1.59.0 made: its "policies" exactly that deny, beside the "share" and "websearch" values the
+    same lines wrote. Any other deny on that provider stays, said in a NOTE, rc 1: the free models stay out
+    of the picker while it is there. Other policies are the person's, left alone, rc 0. A config without
+    "policies" is not written at all, and "disabled_providers" is never touched: it is how a person keeps
+    the provider out (2.x reads it as this same deny, config/normalize.ts of 2.3.2)."""
+    opened = _open(path)
+    if opened is None:
+        return 1
+    text, doc = opened
+    if "policies" not in doc:
+        print(f"no policies in {path}: unchanged")
+        return 0
+    pol = doc["policies"]
+    the_copy = all(k in doc and doc[k] == v and type(doc[k]) is type(v) for k, v in COPY_V156_MARKS.items())
+    if pol != PROVIDER_DENY_V156 or not the_copy:
+        if isinstance(pol, list) and PROVIDER_DENY_V156[0] in pol:
+            print(f"NOTE: {path}: its policies denies opencode's hosted provider and is not the copy a fresh "
+                  f"install of v1.56.0 to v1.59.0 left (a rule of yours, or a copy you changed): left alone, so "
+                  f"that provider's free models stay out of the picker; take the entry out to list them")
+            return 1
+        print(f"{path}: its policies is not the deny this box wrote: unchanged")
+        return 0
+    want = copy.deepcopy(doc)
+    del want["policies"]
+    try:
+        new = remove_member(text, ["policies"])
     except ValueError as e:
         print(f"{path}: refused, {e}; unchanged")
         return 1
@@ -604,24 +1120,34 @@ def merge_deny_bash(path: str) -> int:
         print(f"{path}: refused, {bad}; unchanged.")
         return 1
     try:
-        got = _reread(path).get("permission")
-        wrong = [p for p in mine if _bash_action(got, probe(p)) != "deny"]
-        if list(got)[-1] != DENY_KEY:
-            wrong.append(f"{DENY_KEY} is not the last key")
-    except (ValueError, TypeError) as e:
-        wrong = [str(e)]
-    if not _landed(path, saved, f"not denied in the end: {', '.join(wrong)}" if wrong else "",
-                   "the deny rules"):
+        wrong = "the policies are still there" if "policies" in _reread(path) else ""
+    except ValueError as e:
+        wrong = str(e)
+    if not _landed(path, saved, wrong, "the removal of the provider deny"):
         return 1
-    print(f"bash deny rules for {', '.join(DENY_BASH)} put last in its permission (backup {saved})")
+    print(f"the deny on opencode's hosted provider is out of {path}: its free models are listed again "
+          f"(backup {saved})")
     return 0
 
 
 def agent_auto_permission() -> str:
     """OPENCODE_PERMISSION for AGENT_AUTO=1. opencode merges it into the config after every rule of
     the files, so its "*" would win over DENY_KEY's rules (an echo naming an aliyuncs.com host ran
-    under a bare {"*": "allow"} on 2026-10-28): the same rules come again after it, under AUTO_KEY."""
-    return json.dumps({"*": "allow", AUTO_KEY: {p: "deny" for p in DENY_BASH}}, separators=(",", ":"))
+    under a bare {"*": "allow"} on 2026-10-28): the same rules come again after it, under AUTO_KEY,
+    and for webfetch under AUTO_WEBFETCH_KEY (measured on 1.19.5 the 2026-11-22 and on 1.19.6 the
+    2026-11-23: the fetch denied by the rule *webfetch)."""
+    return json.dumps({"*": "allow", AUTO_KEY: {p: "deny" for p in DENY_BASH},
+                       AUTO_WEBFETCH_KEY: {p: "deny" for p in DENY_BASH}}, separators=(",", ":"))
+
+
+def agent_auto_config_content() -> str:
+    """OPENCODE_CONFIG_CONTENT for AGENT_AUTO=1 on OpenCode 2, which ignores OPENCODE_PERMISSION.
+    serve has no --auto flag (the run one approves only what no rule denies), so the approval
+    comes from the config: opencode merges this content after every rule of the files (its last
+    matching rule wins, checked on 2.3.0: a wildcard allow in the content overrode a file's
+    deny), so the wildcard "allow" comes first and the shell and webfetch rules deny after it."""
+    return json.dumps({"permissions": [{"action": "*", "resource": "*", "effect": "allow"}]
+                       + deny_permissions_v2()}, separators=(",", ":"))
 
 
 def _verify_variant(path, provider, model, level) -> str:
@@ -677,7 +1203,8 @@ def add_variant(path: str, provider: str, model: str, level: str) -> int:
     return 0
 
 
-OURS = ("qwen38", "flashnext", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b")
+OURS = ("qwen38", "flashnext", "kolibri", "nemotron", "nemotron-super", "flash-local", "ornith-122b", "flash-unsloth",
+        "lfm25", "lfm3", "inkling", "qwen4-35b")
 
 
 def _added_ok(text: str, before: dict, blocks: dict) -> str:
@@ -835,9 +1362,21 @@ def remove_providers(path: str, key_file: str) -> int:
             del cur[k]
             steps.append(([k], copy.deepcopy(cur)))
     # since v1.40.4 the copy also holds the rules --deny-bash put in it: a "permission" of any other
-    # content is the user's, and keeps the file (the copy stayed, emptied of its provider, found in review)
-    if (set(cur) <= {"$schema", "autoupdate", "compaction", "provider", "permission"} and not cur.get("provider")
-            and cur.get("permission", deny_permission()) == deny_permission()):
+    # content is the user's, and keeps the file (the copy stayed, emptied of its provider, found in review).
+    # OpenCode 2's "permissions" from the same command is ours too, and no reason to keep the copy.
+    # A fresh OpenCode 2 install copies the generated config with its v2 keys too (install.sh: share,
+    # websearch, update, and from v1.56.0 to v1.59.0 the provider deny): ours when they hold exactly what
+    # install.sh writes or wrote, the user's otherwise (review of v1.56.0, finding 3: the copy stayed,
+    # emptied of its provider).
+    ours_v2 = {"policies": PROVIDER_DENY_V156,
+               "share": "disabled", "websearch": False, "update": "disable"}
+    if (set(cur) <= {"$schema", "autoupdate", "compaction", "provider", "permission", "permissions",
+                     *ours_v2}
+            and not cur.get("provider")
+            # ours in today's shape or in the one of a release before v1.57.0 (the shell rules alone)
+            and cur.get("permission", deny_permission()) in (deny_permission(), {DENY_KEY: deny_permission()[DENY_KEY]})
+            and ("permissions" not in cur or _only_ours_v2(cur["permissions"]))
+            and all(cur.get(k, v) == v and type(cur.get(k, v)) is type(v) for k, v in ours_v2.items())):
         saved = backup(path)
         os.unlink(path)
         print(f"{path} held only this box's providers ({', '.join(gone)}): moved to {saved}")
@@ -868,8 +1407,37 @@ def remove_providers(path: str, key_file: str) -> int:
     return 0
 
 
+def shadow(path: str):
+    """The opencode.jsonc beside the user's own opencode.json when it names a provider of this box, else None. opencode merges
+    its global files, the .jsonc over the .json (2.3.2, run on a home of its own, 2026-11-30: a model's limit in both is the
+    .jsonc's): a block pasted there kept its old limits and its old default whatever was written beside it. OC_ONE_FILE: the
+    caller lists the files itself (oc-fit-limits.py)."""
+    folder = os.path.join(os.path.expanduser("~"), ".config", "opencode")
+    if os.environ.get("OC_ONE_FILE") or os.path.abspath(path) != os.path.join(folder, "opencode.json"):
+        return None
+    beside = os.path.join(folder, "opencode.jsonc")
+    try:
+        doc = load(read(beside))
+    except (OSError, ValueError):
+        return None
+    ours = doc.get("provider") if isinstance(doc, dict) else None
+    return beside if isinstance(ours, dict) and set(OURS) & set(ours) else None
+
+
 def main(argv: list[str]) -> int:
+    beside = shadow(argv[1]) if len(argv) in (6, 7) or argv[2:3] == ["--compaction"] else None
+    rc = edit(argv)
+    if beside is None:
+        return rc
+    rc_beside = edit([argv[0], beside, *argv[2:]])
+    # 3: no entry there; one of the two files had it
+    return rc_beside if rc == 3 else rc or (0 if rc_beside == 3 else rc_beside)
+
+
+def edit(argv: list[str]) -> int:
     if len(argv) == 4 and argv[2] == "--compaction":
+        if _major() == "2":
+            return merge_compaction_v2(argv[1], int(argv[3]))
         return merge_compaction(argv[1], int(argv[3]))
     if len(argv) == 4 and argv[2] == "--autoupdate":
         if argv[3] not in AUTOUPDATE:
@@ -878,11 +1446,25 @@ def main(argv: list[str]) -> int:
         return merge_autoupdate(argv[1], AUTOUPDATE[argv[3]])
     if len(argv) == 3 and argv[2] == "--deny-bash":
         return merge_deny_bash(argv[1])
+    if len(argv) == 3 and argv[2] == "--deny-permissions":
+        return merge_deny_permissions(argv[1])
+    if len(argv) == 3 and argv[2] == "--remove-permissions":
+        return remove_permissions(argv[1])
+    if len(argv) == 3 and argv[2] == "--remove-provider-deny":
+        return remove_provider_deny(argv[1])
+    if len(argv) == 3 and argv[2] == "--remove-compaction-v2":
+        return remove_compaction_v2(argv[1])
     if argv[1:] == ["--agent-auto-permission"]:
         print(agent_auto_permission())
         return 0
+    if argv[1:] == ["--agent-auto-config-content"]:
+        print(agent_auto_config_content())
+        return 0
     if argv[1:] == ["--deny-permission"]:
         print(json.dumps(deny_permission()))        # install.sh hands it to the config it generates
+        return 0
+    if argv[1:] == ["--deny-permissions"]:
+        print(json.dumps(deny_permissions_v2()))    # the same for OpenCode 2's ordered array
         return 0
     if len(argv) == 4 and argv[2] == "--add-providers":
         return add_providers(argv[1], argv[3])

@@ -60,7 +60,7 @@ def run_units_only(lane, gpu="ATS", main=False):
             ("docker", f'case "$1 $2" in "info "*) echo "{docker_root}" ;; "image inspect") exit 1 ;; esac\nexit 0\n'),
             ("sudo", 'while [ -n "${1:-}" ] && [ "${1#-}" != "$1" ]; do shift; done\n'
                      '[ "$#" -eq 0 ] || [ "$1" = true ] && exit 0\n"$@"\n'),
-            ("systemctl", ('[ "$1 $2" = "is-enabled qwen38-flash.service" ] && exit 0\n' if main else "")
+            ("systemctl", ('[ "$1 ${@: -1}" = "is-enabled qwen38-flash.service" ] && exit 0\n' if main else "")
                           + 'case "$1" in is-enabled|is-active) exit 1 ;; esac\nexit 0\n'),
             # the preflight has to find it, and a lane's run then asks it nothing (the parent
             # checked the ports): the host's was used, and a host without iproute2 died there,

@@ -19,6 +19,7 @@ points at a temp directory, and no collector is allowed to reach the network.
 """
 import http.server
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -93,9 +94,10 @@ class Base(unittest.TestCase):
         # the video lane's port, which the offline suite's guard did not watch (found on
         # 2026-11-10). A test that needs an engine starts its own and points ENGINE_BASE at it.
         os.environ.update(COCKPIT_DRY_RUN="1", COCKPIT_CONFIG_DIR=str(cls.tmp),
+                          HOME=str(cls.tmp),
                           COCKPIT_REPO_DIR=str(REPO), COCKPIT_PORT="0",
                           COCKPIT_AGENT_PORT="0", COCKPIT_AUTOHEAL="0",
-                          COCKPIT_ENGINE=CLOSED, COCKPIT_PROXY=CLOSED, COCKPIT_IMAGE=CLOSED,
+                          COCKPIT_ENGINE=CLOSED, COCKPIT_PROXY=CLOSED, COCKPIT_IMAGE=CLOSED, COCKPIT_IMAGE_H3=CLOSED, COCKPIT_TRANSCRIBE=CLOSED,
                           COCKPIT_VIDEO=CLOSED)
         sys.path.insert(0, str(DASH))
         spec = importlib.util.spec_from_file_location("cockpit_coll_under_test",
@@ -103,6 +105,16 @@ class Base(unittest.TestCase):
         cls.cp = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.cp)
         cls.cp._get_json = offline
+        # Every unit the cockpit reads, this suite's own: on a box whose real units name the
+        # real HF cache, lane_caches() read it here and the local coverage was not the runner's
+        # (C20, 2026-11-19). A fixed list of names missed a lane's unit once already (2026-10-16),
+        # so every *_UNIT_PATH of the module is redirected, and UNIT_PATHS with them.
+        cls.units = cls.tmp / "units"
+        cls.units.mkdir()
+        for name, value in list(vars(cls.cp).items()):
+            if name.endswith("_UNIT_PATH") and isinstance(value, Path):
+                setattr(cls.cp, name, cls.units / value.name)
+        cls.cp.UNIT_PATHS = {k: cls.units / Path(v).name for k, v in cls.cp.UNIT_PATHS.items()}
         # staticmethod: a plain function stored on a class becomes a method,
         # and would then receive the TestCase as its first argument.
         cls.real_run = staticmethod(cls.cp.run)
@@ -125,6 +137,23 @@ class Base(unittest.TestCase):
         """Every collector this module exposes, by name."""
         return {n: getattr(self.cp, n) for n in dir(self.cp)
                 if n.startswith("collect_") and callable(getattr(self.cp, n))}
+
+
+class TheOpencodeChoiceIsRead(Base):
+    """The major a box chose, from install.sh's marker, for the page's orange banner (decision 1564)."""
+
+    def test_the_marker_names_the_choice_and_anything_else_names_none(self):
+        marker = self.cp.CONFIG_DIR / "opencode.major"
+        self.addCleanup(marker.unlink, True)
+        for text, want in (("1\n# asked with ./install.sh --opencode 1\n", "1"), ("2\n", "2"),
+                           ("3\n", None), ("", None)):
+            with self.subTest(text=text):
+                marker.write_text(text)
+                self.assertEqual(self.cp.opencode_major_choice(), want)
+        marker.unlink()
+        self.assertIsNone(self.cp.opencode_major_choice(), "no marker, no choice")
+        got = self.cp.collect_agent()
+        self.assertIn("major_choice", got.get("data", got), "the agent state carries the choice to the page")
 
 
 class TheUpdateCommand(Base):
@@ -150,6 +179,14 @@ class TheUpdateCommand(Base):
 
 
 class TheRegistryReadsEveryCache(Base):
+    def test_lane_caches_reads_no_cache_but_this_suite_s_own(self):
+        # C20 (2026-11-19): on a box whose real units name the real HF cache, lane_caches() read
+        # it here, so registry_snapshot() scanned the developer's cache and the local coverage
+        # was not the runner's; every unit path points at this suite's own directory
+        own = os.path.realpath(self.tmp) + os.sep
+        outside = [c for c in self.cp.lane_caches() if not os.path.realpath(c).startswith(own)]
+        self.assertEqual(outside, [], "caches read outside this suite's tmp: " + ", ".join(outside))
+
     def test_a_cache_a_unit_names_is_scanned(self):
         # install.sh takes HF_CACHE, and the registry scanned ~/.cache/huggingface alone, so
         # a box installed with another cache read an empty Library (found in review,
@@ -208,11 +245,27 @@ class Parse(Base):
         self.assertAlmostEqual(out["power_w"], 10.58, places=2)
         self.assertAlmostEqual(out["temp_c"], 46.0, places=1)
 
+    def test_gpu_reads_its_use_and_not_the_one_it_left_frozen(self):
+        """utilization.gpu can stay at the last process's value once it is gone: 96 % for good at 17 W with no
+        client (2026-08-04). With no process on the GPU and a GPU at rest, nothing uses it."""
+        app = {"--query-compute-apps": "4242, 3496 MiB\n"}
+        for answer, apps, want in (("72.40, 71, 2535, 96\n", app, 96), ("10.58, 46, 2411, 0\n", {}, 0),
+                                   ("17.40, 46, 2567, 96\n", {}, 0), ("17.40, 46, 2567, 96\n", app, 96),
+                                   ("41.00, 60, 2500, 63\n", {}, 63),       # graphics alone: no compute process, real watts
+                                   ("10.58, 46\n", {}, None), ("10.58, 46, 2411, [N/A]\n", {}, None),
+                                   ("10.58, 46, 2411, 196\n", {}, None)):
+            with self.subTest(answer=answer.strip(), apps=bool(apps)):
+                self.box({"--query-gpu=power.draw,temperature.gpu": answer, **apps})
+                out = self.cp.collect_gpu()
+                self.assertNotIn("error", out)
+                self.assertEqual(out["use_pct"], want)
+
     def test_gpu_does_not_invent_numbers_when_nvidia_smi_is_silent(self):
         self.box({})
         out = self.cp.collect_gpu()
         self.assertIsNone(out["power_w"])
         self.assertIsNone(out["temp_c"])
+        self.assertIsNone(out["use_pct"])
         self.assertEqual(out["procs"], [])
 
     def test_gpu_that_did_not_answer_has_no_process_list(self):
@@ -286,6 +339,17 @@ class Parse(Base):
         self.box({})            # docker ps -q answers nothing: no lane is up
         out = self.cp.collect_decode_telemetry()
         self.assertIsNone(out["lane"])
+
+    def test_the_lane_readouts_never_read_the_ocr_lane_beside_the_lane_that_serves(self):
+        # Review of v1.62 (2026-12-04): the OCR lane's SGLang engine runs BESIDE the lane that serves. With a vLLM or
+        # llama.cpp lane serving, the readouts took its container for the serving one (ops.js reads a null lane as
+        # "not SGLang" and shows that lane's own counters): they showed the OCR engine's figures as that lane's.
+        log = "[2026-12-04 00:00:00] Decode batch. #running-req: 8, token usage: 0.50, accept len: 1.00\n"
+        box = self.box({"name=^qwen38-ocr$": "ocr1\n", "docker logs": log, "docker inspect": "PATH=/usr/bin\n"})
+        self.assertIsNone(self.cp.collect_decode_telemetry()["lane"])
+        self.cp.collect_guard()
+        read = [c for c in box.calls if c[:2] in (["docker", "logs"], ["docker", "inspect"]) and "qwen38-ocr" in c]
+        self.assertEqual(read, [], "the OCR engine's log or environment was read as the serving lane's")
 
     def test_decode_telemetry_reads_the_engine_log_of_the_running_lane(self):
         log = ("[2026-09-10 10:00:00] Decode batch. #running-req: 3, "
@@ -581,6 +645,17 @@ class TheOtherBoxOfAPair(Base):
         self.assertEqual(tiers, [{"pair": self.cp.collect_pair}], "a box that went holds its read: alone in its thread")
 
 
+class TheTranscribeCollectorHasItsOwnThread(Base):
+    """collect_transcribe reads the Transcribe lane's own /metrics, which can wait its whole
+    4 s timeout on a lane slow to answer (its model loading, say). Sharing the metrics
+    collector's thread let it delay the metrics window's reads by as much (review 2026-11-19, D3)."""
+
+    def test_transcribe_is_alone_in_its_tier(self):
+        tiers = [cols for _, cols in self.cp.TIERS if "transcribe" in cols]
+        self.assertEqual(tiers, [{"transcribe": self.cp.collect_transcribe}],
+                         "its own thread: a slow lane must not hold the metrics window's reads back")
+
+
 class Survive(Base):
     """Output no collector expects. None of these may raise, and none may
     silently turn into a plausible-looking number."""
@@ -637,7 +712,7 @@ class Survive(Base):
                 self.assertEqual((k.get("nvrm_oom_1h"), k.get("nvrm_last")), (0, None), k)
                 g = self.cp.collect_gpu()
                 if "error" not in g:
-                    self.assertEqual((g["power_w"], g["temp_c"]), (None, None), g)
+                    self.assertEqual((g["power_w"], g["temp_c"], g["use_pct"]), (None, None, None), g)
                 u = self.cp.collect_units()
                 if "error" not in u:
                     for unit, st in u["units"].items():
@@ -1525,6 +1600,44 @@ class TheCockpitsOwnProbeIsNotAClient(Base):
         self.assertEqual(canary["fails"], 1, "the probe went to the closed port and failed there")
 
 
+class TheCanaryIsSaidInflightToThePage(Base):
+    """collect_engine_fast reads num_reqs raw, and the cockpit's own canary, a real two-token
+    request to :30000 every 90 s, is in it while it runs: the payload now says when one is in
+    flight (canary_inflight), so the Traffic view takes it out of the engine's count and never
+    names the cockpit itself as a direct client (review 2026-11-19, D2)."""
+
+    def setUp(self):
+        self.saved = (self.cp.DRY_RUN, self.cp.engine_load, self.cp.METRICS)
+        with self.cp.LIFE_LOCK:
+            self.cp.LIFE["states"] = {"qwen38-sglang.service": "ready"}
+        self.cp.DRY_RUN = True
+        self.cp.engine_load = lambda timeout=3.0: [{"num_reqs": 1, "num_waiting_reqs": 0}]
+        self.cp.METRICS = self.cp.em.Window(300.0)
+
+    def tearDown(self):
+        self.cp.DRY_RUN, self.cp.engine_load, self.cp.METRICS = self.saved
+        with self.cp.LIFE_LOCK:
+            self.cp.LIFE["states"] = {}
+
+    def test_a_canary_in_flight_is_said_so_the_page_takes_it_out(self):
+        with self.cp.METRICS_LOCK:
+            self.cp.METRICS.inflight = time.time()
+        out = self.cp.collect_engine_fast()
+        self.assertEqual(out["load"][0]["num_reqs"], 1, "the raw count still carries the canary")
+        self.assertTrue(out["canary_inflight"], out)
+
+    def test_no_canary_in_flight_is_said_so(self):
+        out = self.cp.collect_engine_fast()
+        self.assertFalse(out["canary_inflight"], out)
+
+    def test_a_canary_begun_over_a_minute_ago_is_over(self):
+        # its request gives up at 25 s: a begin older than a minute is a lost end, not a flight
+        with self.cp.METRICS_LOCK:
+            self.cp.METRICS.inflight = time.time() - 61
+        out = self.cp.collect_engine_fast()
+        self.assertFalse(out["canary_inflight"], out)
+
+
 class AnOrphanContainerHoldsTheBox(Base):
     """The same stop timeout with the container still up: systemd killed the docker client,
     the daemon kept the container and its pool. The lifecycle said "failed", which no gate
@@ -1964,6 +2077,67 @@ class WhereAClientSendsItsRequests(Base):
         self.assertTrue(d["key_file"].endswith("api-key"))
         self.assertNotIn("sekret", json.dumps(d))            # the unit's keys never reach the page
 
+    def keys_file(self, text=None, name="client-keys.json"):
+        f = self.tmp / name
+        if text is not None:
+            f.write_text(text)
+        self.box({"show qwen38-keepalive.service": "ExecStart={ argv[]=/usr/bin/python3 /x/keepalive-proxy.py 30001 ; }\n"
+                                                   f"Environment=QWEN38_CLIENT_KEYS_FILE={f}\n"})
+        return f
+
+    def test_the_cockpits_own_key_to_the_proxy(self):
+        # on a box whose proxy knows its clients by their keys, Smoke and Decide went with the box's, which it lists no more
+        # than another's: a 401 that said nothing of it (decision 1623)
+        self.box({"show qwen38-keepalive.service": "ExecStart={ argv[]=/usr/bin/python3 /x/keepalive-proxy.py 30001 ; }\nEnvironment=\n"})
+        self.assertEqual(self.cp.proxy_bearer(), "k", "the box's key, where the proxy knows no client by its own")
+        for label in ("cockpit", "Cockpit", " cockpit "):
+            self.keys_file(json.dumps({"key-of-a": "alice", "key-of-c": label, "key-of-b": "bob"}))
+            self.assertEqual(self.cp.proxy_bearer(), "key-of-c", label)
+        for text, word in (('{"key-of-a": "alice"}', 'labelled "cockpit"'), ('{"": "cockpit"}', 'labelled "cockpit"'),
+                           ('{"key-of-n": 3}', 'labelled "cockpit"'), ("[]", 'labelled "cockpit"'), ("{", "cannot read them (JSONDecodeError)")):
+            f = self.keys_file(text)
+            with self.assertRaises(self.cp.NoClientKey) as e:
+                self.cp.proxy_bearer()
+            self.assertIn(str(f), str(e.exception))
+            self.assertIn(word, str(e.exception))
+            self.assertNotIn("key-of", str(e.exception), "no client's key is said")
+        self.keys_file(name="not-there.json")
+        with self.assertRaises(self.cp.NoClientKey) as e:
+            self.cp.proxy_bearer()
+        self.assertIn("cannot read them (FileNotFoundError)", str(e.exception))
+
+    def test_smoke_and_decide_carry_it_and_say_what_is_missing(self):
+        sent = []
+
+        class Answer(io.BytesIO):
+            headers = {}
+
+        def urlopen(req, timeout=None):
+            sent.append(dict(req.header_items())["Authorization"])
+            return Answer(json.dumps({"choices": [{"message": {"content": "COCKPIT-SMOKE-OK"}}], "answer": {}}).encode())
+        real = self.cp.urllib.request.urlopen
+        self.addCleanup(setattr, self.cp.urllib.request, "urlopen", real)
+        self.addCleanup(self.cp.LIFE.update, states=dict(self.cp.LIFE.get("states", {})))
+        self.cp.LIFE["states"] = {"qwen38-sglang.service": "ready"}
+        self.cp.urllib.request.urlopen = urlopen
+        ask = {"state": "s", "questions": {"q": {"type": "noyes"}}}
+        self.keys_file(json.dumps({"key-of-c": "cockpit"}))
+        ok, _, _ = self.cp.job_smoke(self.cp.Job("smoke", None, 60))
+        code, _ = self.cp.systemone_call(ask)
+        self.cp.SYSTEMONE_CACHE.update(data=None, ts=0, key=None)
+        available = self.cp.systemone_available()
+        self.assertEqual((ok, code, available["available"]), (True, 200, True))
+        self.assertEqual(sent, ["Bearer key-of-c"] * 3)
+        self.keys_file(json.dumps({"key-of-a": "alice"}))
+        ok, lines, _ = self.cp.job_smoke(self.cp.Job("smoke", None, 60))
+        code, out = self.cp.systemone_call(ask)
+        self.cp.SYSTEMONE_CACHE.update(data=None, ts=0, key=None)
+        available = self.cp.systemone_available()
+        self.assertEqual((ok, code, available["available"]), (False, 502, False))
+        for said in (lines[0], out["error"], available["reason"]):
+            self.assertIn('labelled "cockpit"', said)
+        self.assertEqual(len(sent), 3, "the proxy is not asked with a key it refuses")
+
     def test_the_environment_files_for_three_names_and_one_not_readable(self):
         # the docs put the proxy's secrets in an EnvironmentFile, which systemctl show does not unfold (review of v1.45.1)
         f = self.tmp / "proxy.env"
@@ -1986,7 +2160,80 @@ class WhereAClientSendsItsRequests(Base):
         self.assertEqual((d["port"], d["bind"], d["tls"], d["client_keys"]), (30011, "0.0.0.0", False, False))
         self.box({})
         d = self.cp.collect_api()
-        self.assertEqual((d["known"], d["port"], d["bind"]), (False, 30001, "0.0.0.0"))
+        self.assertEqual((d["known"], d["port"], d["bind"]), (False, self.cp.PROXY_PORT, "0.0.0.0"))
+
+
+class ALaneTheBoxDoesNotHoldHasNoCardPillOrGate(Base):
+    """collect_lifecycle recorded a state for a lane whose unit was not on the box: its card said
+    "stopped" of nothing, and its Start left for a sudo command systemd answers "unit not found"
+    (found in review, 2026-11-19: the LFM2.5 lane had no guard, where each other lane installed on
+    demand had one). The guard is one rule over lane_registry.py's on-demand lanes, so the next
+    lane is covered the day it is added, not the day a review finds it."""
+
+    def setUp(self):
+        self.cp.BOOT_SEEN.clear()
+        with self.cp.STATE_LOCK:
+            self.cp.STATE["engine_fast"] = {"data": {"healthy": False}}
+
+    def registry_on_demand(self):
+        spec = importlib.util.spec_from_file_location("lane_registry_for_guard", REPO / "lane_registry.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return {f["unit"]: lane for lane, f in mod.LANES.items() if f["installer"] != "install.sh"}
+
+    def move_unit(self, unit, path):
+        """The lane's unit path constant, moved to path: the module's own constant when it has
+        one (the registry names the lane, the constant is named for the lane), restored after."""
+        lane = self.cp.on_demand_lanes()[unit]
+        name = lane.replace("-", "_").upper() + "_UNIT_PATH"
+        saved = (getattr(self.cp, name), name) if hasattr(self.cp, name) else (None, name)
+        if saved[0] is not None:
+            setattr(self.cp, name, path)
+        self.addCleanup(lambda: saved[0] is not None and setattr(self.cp, name, saved[0]))
+        return saved[1]
+
+    def test_the_one_rule_covers_exactly_the_registry_on_demand_lanes(self):
+        # the registry is the one list: a lane it holds and lifecycle follows is guarded by the
+        # one rule, and a lane lifecycle follows but the registry lacks fails here (the speech
+        # lane is on demand too, but it is no engine: lifecycle does not follow it)
+        on_demand = self.registry_on_demand()
+        self.assertEqual(self.cp.on_demand_lanes(), on_demand)
+        followed = set(self.cp.lc.ENGINE_UNITS) - {"qwen38-sglang.service", "qwen38-flash.service"}
+        self.assertEqual(set(on_demand) & set(self.cp.lc.ENGINE_UNITS), followed)
+        # and each of them has a unit path constant of its own, so no test reads the box's real
+        # /etc/systemd/system behind the guard's back
+        for unit in followed:
+            lane = on_demand[unit]
+            self.assertTrue(hasattr(self.cp, lane.replace("-", "_").upper() + "_UNIT_PATH"), unit)
+
+    def test_every_on_demand_lane_absent_from_the_box_is_left_out(self):
+        for unit in self.cp.on_demand_lanes():
+            if unit not in self.cp.lc.ENGINE_UNITS:
+                continue
+            with self.subTest(unit=unit):
+                self.move_unit(unit, self.tmp / f"absent-{unit}")
+                self.box({f"systemctl show {unit}": "ActiveState=active\nSubState=running\n"})
+                out = self.cp.collect_lifecycle()
+                self.assertNotIn(unit, (out.get("data", out))["engines"],
+                                 "a lane whose unit is not on the box has no state")
+
+    def test_every_on_demand_lane_present_on_the_box_is_followed(self):
+        for unit in self.cp.on_demand_lanes():
+            if unit not in self.cp.lc.ENGINE_UNITS:
+                continue
+            with self.subTest(unit=unit):
+                path = self.tmp / f"present-{unit}"
+                path.write_text("ExecStart=/bin/true\n")
+                self.move_unit(unit, path)
+                self.box({f"systemctl show {unit}": "ActiveState=inactive\nSubState=dead\n"})
+                out = self.cp.collect_lifecycle()
+                self.assertIn(unit, (out.get("data", out))["engines"])
+
+    def test_the_two_text_lanes_are_followed_with_no_unit_file(self):
+        # install.sh installs them both: their card is the box's own, whatever a test box holds
+        self.box({"systemctl show qwen38-sglang.service": "ActiveState=inactive\nSubState=dead\n"})
+        out = self.cp.collect_lifecycle()
+        self.assertIn("qwen38-sglang.service", (out.get("data", out))["engines"])
 
 
 if __name__ == "__main__":

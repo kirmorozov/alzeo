@@ -15,7 +15,7 @@ def line(prefix):
 
 class ADfThatFailsSaysSo(unittest.TestCase):
     """A df that fails under pipefail ended the install at its own line, and the
-    "found unknown GB" message written for exactly that case never showed."""
+    "found unknown GiB" message written for exactly that case never showed."""
 
     def run_lines(self, *lines):
         d = pathlib.Path(tempfile.mkdtemp(prefix="df-fail-"))
@@ -30,12 +30,12 @@ class ADfThatFailsSaysSo(unittest.TestCase):
 
     def test_the_hf_cache_disk(self):
         out = self.run_lines(line("FREE_DISK_GB="), line('[ -n "$FREE_DISK_GB" ]'))
-        self.assertIn("DIE: Need ~45 GB free", out)
-        self.assertIn("found unknown GB", out)
+        self.assertIn("DIE: Need ~45 GiB free", out)
+        self.assertIn("found unknown GiB", out)
 
     def test_the_docker_disk(self):
         out = self.run_lines(line("DOCKER_FREE_GB="), line('[ "${DOCKER_FREE_GB:-0}"'))
-        self.assertIn("DIE: Need ~40 GB free on", out)
+        self.assertIn("DIE: Need ~40 GiB free on", out)
 
 
 class TheDownloadHintNamesTheDraftPin(unittest.TestCase):
@@ -50,12 +50,14 @@ class PathsTheUnitsCannotCarry(unittest.TestCase):
     """HOME, HF_CACHE and PLE_DIR go into the units as they are: inside a quoted bash -c
     line, in a docker -v src:dst, and in systemd's syntax, where % is a specifier."""
     START = TEXT.index('for _p in "HOME=$HOME" "HF_CACHE=$HF_CACHE" "PLE_DIR=$PLE_DIR"; do')
-    BLOCK = TEXT[START:TEXT.index("unset _p\n", START)]
+    BLOCK = TEXT[START:TEXT.index("\nfor _p in \"$HF_CACHE\"", START)]
 
-    def check(self, home="/home/u", hf="/home/u/.cache/huggingface", ple="/home/u/flashnext-ple"):
+    def check(self, home="/home/u", hf="/home/u/.cache/huggingface", ple="/home/u/flashnext-ple", repo="/home/u/dgx-spark-qwen38",
+              cockpit=1):
         script = "set -euo pipefail\ndie(){ echo \"DIE: $*\"; exit 1; }\n" + self.BLOCK + "\necho FINE\n"
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
-                           env={"PATH": "/usr/bin:/bin", "HOME": home, "HF_CACHE": hf, "PLE_DIR": ple})
+                           env={"PATH": "/usr/bin:/bin", "HOME": home, "HF_CACHE": hf, "PLE_DIR": ple, "REPO_DIR": repo,
+                                "COCKPIT": str(cockpit)})
         return r.stdout
 
     def test_ordinary_paths_pass(self):
@@ -69,6 +71,15 @@ class PathsTheUnitsCannotCarry(unittest.TestCase):
             self.assertNotIn("FINE", out, bad)
         self.assertIn("DIE: HOME=", self.check(home="/home/jean dupont"))
         self.assertIn("DIE: PLE_DIR=", self.check(ple="/data/ple:x"))
+
+    def test_the_clone_too_which_the_cockpits_unit_runs_from(self):
+        for bad in ("/home/u/my clones/alzeo", "/home/u/a'b", '/home/u/a"b', "/home/u/$x", "/home/u/100%", "/home/u/a:b", "/home/u/a|b",
+                    "/home/u/a&b", "/home/u/a\\b", "/home/u/a\tb"):
+            self.assertIn("DIE: this clone's path", self.check(repo=bad), bad)
+            self.assertIn("FINE", self.check(repo=bad, cockpit=0), "no cockpit, or one cut: nothing runs from it")
+        # what v1.59.0 took, and systemd takes (found in review, 2026-11-30)
+        for good in ("/home/u/Téléchargements/alzeo", "/home/u/a,b", "/home/u/a=b", "/home/u/a#b", "/home/u/a[1]", "/home/u/a~b"):
+            self.assertIn("FINE", self.check(repo=good), good)
 
 
 class TheBindsAreCheckedAgainOnceReadBack(unittest.TestCase):
@@ -184,6 +195,25 @@ class TheSummarySaysWhatBecameOfEachOtherLane(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
+    def test_a_lane_no_switch_drives_is_told_its_own_commands_without_a_cockpit(self):
+        # the embeddings lane ("-", no switch target): with the cockpit off, its line sent the
+        # person to "the cockpit's Lanes view" and nowhere else (the review of v1.60.0)
+        d = pathlib.Path(tempfile.mkdtemp(prefix="lane-line-"))
+        unit = d / "qwen38-embed.service"
+        unit.write_text("[Unit]\n")
+        for state in ("units", "installed", "proved"):
+            with self.subTest(state):
+                script = ("set -euo pipefail\nCOCKPIT=0\n" + self.FUNC +
+                          f'\nlane_line "Embeddings " {state} embeddings - "3 GB" "{unit}"\n')
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                                   env={"PATH": "/usr/bin:/bin"})
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("sudo systemctl enable --now qwen38-embed.service", r.stdout)
+                self.assertNotIn("switch-model.sh", r.stdout)
+                if state == "units":
+                    self.assertIn("./prepare-lane.sh embeddings", r.stdout)
+                    self.assertNotIn("cockpit", r.stdout)
+
     def test_left_out_but_still_on_the_box(self):
         out = self.line("off", True)
         self.assertIn("left out by --no-image on this run, so not updated", out)
@@ -242,7 +272,7 @@ class OneDiskForBoth(unittest.TestCase):
         return r.stdout
 
     def test_the_sum_is_asked_on_one_disk(self):
-        self.assertIn("DIE: Need ~85 GB free on the disk that holds both", self.run_block(True, 60))
+        self.assertIn("DIE: Need ~85 GiB free on the disk that holds both", self.run_block(True, 60))
         self.assertIn("FITS", self.run_block(True, 90))
 
     def test_two_disks_are_left_to_their_own_checks(self):

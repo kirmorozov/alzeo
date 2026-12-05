@@ -73,6 +73,24 @@ Plugins load when opencode starts (a running session never picks it up). Log at
 `~/.config/qwen38/auto-continue.log`; tune with `AC_THROTTLE_MS`, `AC_IDLE_DELAY_MS`,
 `AC_MAX_CONSECUTIVE`, `AC_SAME_REFUSAL_MAX` (3), `AC_LOG`.
 
+On a box that chose OpenCode 2 (`./install.sh --opencode 2`) copy the v2 port instead and
+take the v1 file out of the plugins directory (OpenCode 2 does not run v1 plugin
+implementations; it wants a default export of `{ id, setup }`):
+
+```bash
+mkdir -p ~/.config/opencode/plugins
+cp extras/opencode/auto-continue-v2.js ~/.config/opencode/plugins/
+rm -f ~/.config/opencode/plugins/auto-continue.js
+```
+
+`extras/opencode/auto-continue-v2.js` keeps the same policy on the v2 event set: it relaunches
+after `session.execution.failed` (the runner's own retries are exhausted by then) unless the
+error is one of the exclusions, or the same 4xx refusal (not 429) comes back a third time;
+after a manual `/compact` (`session.compaction.ended` with reason `manual`), which ends idle
+without resuming. An automatic compaction needs no relaunch in v2: the runner compacts inside
+the running turn and continues, and `compaction.background` (on by default since 2.3.1) has
+the summary precomputed from the cached prefix, so the swap is immediate.
+
 **`extras/gguf/`**: a note, not a lane. What llama.cpp measured on this box against the
 SGLang path (25.6 tok/s on code against 32-40, prose 17.7-18.2 against 17-22, prefill
 about a third), the four traps that make a GGUF benchmark on GB10 lie to you, and what
@@ -136,8 +154,15 @@ cd ~/dgx-spark-qwen38 && curl -fsSL https://raw.githubusercontent.com/hasso5703/
 ```
 
 The command the cockpit gives when a newer release is out. The README's `curl -fsSL
-https://get.alzeo.ai | bash` runs the same file. Before it touches the clone, get.sh checks that the
-folder is a clone of this repository, on main, with no modified tracked file and no local commit,
+https://get.alzeo.ai | bash` runs the same file. It installs the **stable channel**: the latest
+published release, found from GitHub's release API, then the remote's tags, then the tags the
+update itself fetched. The fallback that reads the remote's tags compares `vX.Y.Z` numbers
+only: the project tags `vX.Y.Z` and nothing else, so a tag with a suffix (`-rc1`, `+build`) is
+not a candidate there, and a hypothetical `v1.54` would tie with `v1.54.0` and win by the order
+the remote lists them. To follow main instead, `bash -s -- --edge` once (back with `--stable`);
+the choice is kept in `~/.config/qwen38/channel`. Before it touches the clone, get.sh checks that the
+folder is a clone of this repository, on `main` or `stable` (its channel's branch, reset to the
+release on each update), with no modified tracked file and no local commit,
 and says how to go on when one is not. It fetches main and the release tags, then runs install.sh.
 A `git pull` skips those checks.
 
@@ -147,14 +172,34 @@ is 223 GB, the 27B 58), the image lane (46) and the video lane (about 174 of hea
 v1.33 they come on demand: that update gives each its units, and each is built at its first Load
 from the cockpit; `--all-weights` builds them all on that run and proves each, the served lane
 stopped meanwhile and proved again after. To keep a box as it is,
-say so on every run, as a `--no-<lane>` counts for the run that passes it only: `./install.sh --no-flash --no-image --no-video --no-kolibri --no-nemotron --no-nemotron-super --no-flash-local --no-ornith-122b`
+say so on every run, as a `--no-<lane>` counts for the run that passes it only: `./install.sh --no-flash --no-image --no-video --no-kolibri --no-nemotron --no-nemotron-super --no-flash-local --no-ornith-122b --no-flash-unsloth --no-image-h3 --no-transcribe --no-lfm25 --no-lfm3 --no-inkling --no-qwen4-35b --no-embeddings --no-clipstral --no-ocr --no-speech`
 (or `--no-27b` on a flash box). A lane already installed is updated and not proved again.
-On a box that boots a side lane (images, video, Kolibri, a Nemotron lane, Qwen3.8 Flash-Next FP4-Local, Ornith), a run
+On a box that boots a side lane (images, video, Kolibri, a Nemotron lane, Qwen3.8 Flash-Next FP4-Local, Ornith, Qwen3.8 Flash-Next Unsloth GGUF, MiniMax-H3-Image, the NVIDIA Nemotron Transcribe lane, a Liquid AI lane), a run
 brings up to date the text lane the box served last; left out by its flag, or not prepared, that lane gets its units only, at
 the release's pins, none of its downloads, and the box keeps its port, cache and binds, while the
 other text lane follows its own rule (since v1.37.7). Its way back is a Load from the cockpit;
 `./install.sh --with-<lane>` prepares it whole instead, and that run fetches it all at once. The uninstall of a side lane gives the boot back only to a text lane that can start, its
 image and its checkpoint on the box.
+
+**A box with no lane at boot stays so** (since v1.59.1): somebody ran `sudo systemctl disable` on the lane that had
+the boot, or a side lane at boot was uninstalled with no text lane that can start, and the cockpit says "no lane starts
+at boot; load one from Lanes". A plain run brings its units, proxy, cockpit and lanes up to date, starts no lane, gives
+the boot to none and fetches no lane's weights, and its end says how to load one: a Load from the cockpit (or
+`./switch-model.sh <target>`), which makes it the boot lane, or `sudo systemctl start <its unit>`, which leaves the boot
+as it is. opencode's default stays on the lane it names. The same run on a box where a lane serves that is not its boot
+lane (started with `systemctl start`, or still loading) neither stops it nor starts another, and leaves the boot as it
+was. `MODEL_CHOICE=<target> ./install.sh` and `--recommended` make their lane the boot lane and start it;
+`--with-<lane>` and `--all-weights` install their lanes whole now and start none, as on a box that boots a side lane.
+What tells such a box from an install cut before its end is `~/.config/qwen38/text-lane`, the text lane the box had at
+boot last, written once its unit is enabled; `./uninstall.sh` removes it with the units.
+
+**A boot lane stopped by hand stays stopped** (since v1.60.0): the 27B or the flash lane, enabled at boot and stopped from
+the cockpit or a terminal, is left so by an update, which brings the rest up to date, starts no lane and says so, first and
+last, with the way to start it; it still starts with the box. systemd says that it was stopped: inactive after a run that
+ended well, or failed by a signal's hand while its start waited for the GPU's memory. A lane that failed, one the boot has
+not reached, and one the update itself stopped and was cut before it answered again (a mark it leaves in
+`~/.config/qwen38/install-starts`) are started as before, and so is the lane `MODEL_CHOICE=`, `--recommended` or
+`RESTART_ENGINE=1` ask for.
 
 Since v1.36.0 a run lists, before its first step, what it keeps and what it moves against what
 the release recommends (`./install.sh --plan` prints the list alone and changes nothing), and

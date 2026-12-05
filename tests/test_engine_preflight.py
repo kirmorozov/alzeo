@@ -47,11 +47,16 @@ Percpu:            20000 kB
 """
 
 
+# the llama.cpp lane's container, as docker inspect gives its id, and the cgroup its processes run in
+LANE_ID = "ab" * 32
+
+
 class Box:
-    """A fake /proc with six processes: 101 an SGLang scheduler, 102 SGLang's launcher
+    """A fake /proc with eight processes: 101 an SGLang scheduler, 102 SGLang's launcher
     (a python3 whose command line names sglang), 103 somebody's own training script, 104
     vLLM's engine core (the Kolibri lane), 105 vLLM's API server, 106 somebody's own script
-    in a directory named vllm."""
+    in a directory named vllm, 107 somebody's own llama-server, 108 the llama.cpp lane's
+    llama-server in its container; and a fake docker, which knows no container until told."""
 
     def __init__(self):
         self.t = pathlib.Path(tempfile.mkdtemp(prefix="preflight-"))
@@ -61,11 +66,29 @@ class Box:
                                ("103", "python3", "python3\0train.py"),
                                ("104", "VLLM::EngineCor", "VLLM::EngineCore"),
                                ("105", "python3", "/usr/bin/python3\0/usr/local/bin/vllm\0serve\0Aleph-Alpha/Kolibri-1"),
-                               ("106", "python3", "python3\0/home/u/vllm/benchmarks/bench.py")):
+                               ("106", "python3", "python3\0/home/u/vllm/benchmarks/bench.py"),
+                               ("107", "llama-server", "/home/u/llama.cpp/build/bin/llama-server\0-m\0x.gguf"),
+                               ("108", "llama-server", "/app/llama-server\0-m\0/root/.cache/huggingface/x.gguf")):
             (self.proc / pid).mkdir(parents=True)
             (self.proc / pid / "comm").write_text(comm + "\n")
             (self.proc / pid / "cmdline").write_text(cmd + "\0")
+        (self.proc / "107" / "cgroup").write_text("0::/user.slice/user-1000.slice/session-2.scope\n")
+        (self.proc / "108" / "cgroup").write_text(f"0::/system.slice/docker-{LANE_ID}.scope\n")
         self.meminfo(0)
+        self.docker("exit 1")
+
+    def in_container(self, pid, container_id, comm="llama-server", cmd="/app/llama-server\0-m\0x.gguf"):
+        """One more process, running in the container whose id is container_id."""
+        (self.proc / pid).mkdir(parents=True)
+        (self.proc / pid / "comm").write_text(comm + "\n")
+        (self.proc / pid / "cmdline").write_text(cmd + "\0")
+        (self.proc / pid / "cgroup").write_text(f"0::/system.slice/docker-{container_id}.scope\n")
+
+    def docker_containers(self, ids):
+        """The docker the guard asks the llama.cpp lanes' container ids of, in one call: one
+        "{{.Name}} {{.Id}}" line per container it is given (ids: {container: id})."""
+        lines = " ".join(f'[ "$a" = {c} ] && echo "/{c} {i}";' for c, i in ids.items())
+        self.docker(f'for a in "$@"; do {lines} done')
 
     def meminfo(self, orphan_gib):
         """The fake meminfo, with orphan_gib more GiB that no kernel category accounts for."""
@@ -76,14 +99,22 @@ class Box:
         (self.t / "smi").write_text("#!/bin/sh\n" + body + "\n")
         (self.t / "smi").chmod(0o755)
 
-    def run(self, wait_s=2, smi_timeout_s=10, extra=None):
+    def docker(self, body):
+        """The docker the guard asks the llama.cpp lane's container id of: never the box's own."""
+        (self.t / "docker").write_text("#!/bin/sh\n" + body + "\n")
+        (self.t / "docker").chmod(0o755)
+
+    def run(self, wait_s=2, smi_timeout_s=10, extra=None, mode=None):
         env = {"PATH": "/usr/bin:/bin", "QWEN38_PREFLIGHT_MEMINFO": str(self.t / "meminfo"),
                "QWEN38_PREFLIGHT_SMI": str(self.t / "smi"), "QWEN38_PREFLIGHT_PROC": str(self.proc),
                "QWEN38_PREFLIGHT_WAIT_S": str(wait_s), "QWEN38_PREFLIGHT_STEP_S": "1",
-               "QWEN38_PREFLIGHT_SMI_TIMEOUT_S": str(smi_timeout_s), **(extra or {})}
+               "QWEN38_PREFLIGHT_SMI_TIMEOUT_S": str(smi_timeout_s),
+               "QWEN38_PREFLIGHT_DOCKER": str(self.t / "docker"),
+               # the repository's registry, named: the script looks for nothing beside itself
+               "QWEN38_PREFLIGHT_REGISTRY": str(REPO / "lane_registry.py"), **(extra or {})}
         t0 = time.monotonic()
-        r = subprocess.run(["bash", str(GUARD), "qwen38-test.service"], capture_output=True, text=True,
-                           env=env, timeout=120)
+        r = subprocess.run(["bash", str(GUARD), "qwen38-test.service"] + ([mode] if mode else []), capture_output=True,
+                           text=True, env=env, timeout=120)
         return r.returncode, r.stdout + r.stderr, time.monotonic() - t0
 
     def done(self):
@@ -130,6 +161,75 @@ class WhatBlocksAStart(unittest.TestCase):
                 rc, out, _ = self.box.run()
                 self.assertEqual(rc, 1, out)
                 self.assertIn(named, out)
+
+    def test_another_programs_llama_server_never_blocks_a_start(self):
+        """A llama-server is the llama.cpp lane's engine only in that lane's container: told by
+        its name alone, the user's own llama-server on the GPU held every lane's start back
+        (code review of v1.48.0, 2026-11-12)."""
+        self.box.docker_containers({"qwen38-flash-unsloth": LANE_ID})
+        self.box.smi('echo "107, llama-server, 30000"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("other programs hold GPU memory: 107 llama-server 30000 MiB", out)
+
+    def test_what_is_left_of_the_llamacpp_lanes_engine_is_a_remnant(self):
+        self.box.docker_containers({"qwen38-flash-unsloth": LANE_ID})
+        self.box.smi('printf "108, llama-server, 30000\\n107, llama-server, 20000\\n"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 1, out)
+        reason = out.split("NOT starting", 1)[1]
+        self.assertIn("108 llama-server 30000 MiB", reason)
+        self.assertNotIn("107 llama-server", reason)
+        # and with no such container, a llama-server is nobody's remnant
+        self.box.docker("exit 1")
+        self.box.smi('echo "108, llama-server, 30000"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 0, out)
+
+    def test_what_is_left_of_the_transcribe_lanes_engine_is_a_remnant_too(self):
+        """Every llama.cpp lane's left-behind llama-server holds a start back, not only the Unsloth
+        GGUF lane's: the transcribe lane runs its own in qwen38-transcribe (qwen38-transcribe.service
+        names that container), and a stop that did not take the container leaves it holding the GPU,
+        which is the pile-on sglang#40948 froze a box on."""
+        tid = "cd" * 32
+        self.box.in_container("109", tid)
+        self.box.docker_containers({"qwen38-flash-unsloth": LANE_ID, "qwen38-transcribe": tid})
+        self.box.smi('echo "109, llama-server, 30000"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 1, out)
+        reason = out.split("NOT starting", 1)[1]
+        self.assertIn("109 llama-server 30000 MiB", reason)
+        self.assertNotIn("other programs", reason)
+        # and a llama-server of another program still never blocks, beside ours
+        self.box.smi('printf "109, llama-server, 30000\\n107, llama-server, 20000\\n"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 1, out)
+        reason = out.split("NOT starting", 1)[1]
+        self.assertIn("109 llama-server 30000 MiB", reason)
+        self.assertNotIn("107 llama-server", reason)
+
+    def test_the_installed_copy_reads_the_llamacpp_containers_from_the_units_dir(self):
+        """The copy the units run (~/.config/qwen38/engine-preflight.sh) has no lane_registry.py
+        beside it: it reads the units' directory, where each llama.cpp lane's unit runs the files'
+        check (llamacpp-files.sh, the marker the uninstall reads too) and names its container."""
+        tid = "cd" * 32
+        self.box.in_container("109", tid)
+        units = self.box.t / "units"
+        units.mkdir()
+        (units / "qwen38-sglang.service").write_text(
+            "ExecStart=/bin/bash -c 'exec docker run --rm --name qwen38-sglang x'\n")
+        (units / "qwen38-transcribe.service").write_text(
+            "ExecStart=/bin/bash -c 'bash $check qwen38-transcribe.service transcribe f || exit $?; \\\n"
+            "  exec docker run --rm --name qwen38-transcribe --gpus all x'\n".replace("$check", "llamacpp-files.sh"))
+        (units / "qwen38-flash-unsloth.service").write_text(
+            "ExecStart=/bin/bash -c 'bash llamacpp-files.sh qwen38-flash-unsloth.service flash-unsloth f || exit $?; \\\n"
+            "  exec docker run --rm --name qwen38-flash-unsloth --gpus all x'\n")
+        self.box.docker_containers({"qwen38-transcribe": tid})
+        self.box.smi('echo "109, llama-server, 30000"')
+        rc, out, _ = self.box.run(extra={"QWEN38_PREFLIGHT_REGISTRY": str(self.box.t / "no-registry.py"),
+                                         "QWEN38_PREFLIGHT_UNITS_DIR": str(units)})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("109 llama-server 30000 MiB", out.split("NOT starting", 1)[1])
 
     def test_another_programs_gpu_memory_never_blocks_a_start(self):
         """Somebody's own GPU work is no remnant: the lane starts and the journal names it."""
@@ -199,6 +299,98 @@ class WhatBlocksAStart(unittest.TestCase):
         self.assertLess(secs, 10, out)
 
 
+# the OvisOCR3 lane's engine container (v1.62), as docker inspect gives its id
+OCR_ID = "ef" * 32
+
+
+class TheEngineOfALaneBeside(unittest.TestCase):
+    """The OvisOCR3 lane runs SGLang on the GPU beside the lane that serves (v1.62). Its engine, in its container, is no remnant
+    for a text lane that starts beside it: counted as one, a text lane would never start again while documents can be read. And
+    its own start runs the guard "beside": the text engine then serves, alive, and is no remnant either, while what the driver
+    keeps for a process that is gone, or for nobody, still refuses it (sglang#40948's freeze is no less one beside)."""
+
+    def setUp(self):
+        self.box = Box()
+        self.addCleanup(self.box.done)
+
+    def test_its_engine_in_its_container_never_blocks_a_text_lane(self):
+        self.box.in_container("201", OCR_ID, comm="sglang::schedul", cmd="python3\0-m\0sglang.launch_server")
+        self.box.docker_containers({"qwen38-ocr": OCR_ID})
+        self.box.smi('echo "201, sglang::scheduler, 6100"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("other programs hold GPU memory: 201 sglang::schedul 6100 MiB", out)
+
+    def test_an_sglang_process_out_of_its_container_is_still_a_remnant(self):
+        # its container gone (docker knows it no more): what is left of it is a remnant, as any engine's
+        self.box.in_container("201", OCR_ID, comm="sglang::schedul", cmd="python3\0-m\0sglang.launch_server")
+        self.box.smi('echo "201, sglang::scheduler, 6100"')
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("201 sglang::schedul 6100 MiB", out.split("NOT starting", 1)[1])
+
+    def test_a_docker_that_does_not_answer_never_counts_a_live_engine_beside(self):
+        """A Load runs a pull or a prune and docker then answers only past DOCKER_TIMEOUT_S: what it would have said
+        is unknown, and no live process is ever counted "beside" for lack of an answer. beside_engine serves the main
+        lanes' preflight only (remnant leaves early in mode beside), and there a live SGLang or vLLM holding memory
+        stays what it is, a remnant: the guard waits (docker is asked again on every pass) and then refuses, it never
+        says "starts" on an unknown. What a Load leaves dying in the lane before is exactly this: its 90 GiB must be
+        waited for, or the next engine piles on memory the driver has not given back (sglang#40948)."""
+        self.box.in_container("201", OCR_ID, comm="sglang::schedul", cmd="python3\0-m\0sglang.launch_server")
+        self.box.smi('echo "201, sglang::scheduler, 6100"')
+        self.box.docker("exec sleep 30 1>&-")       # hangs, cut off by timeout at 1 s: rc 124, no output
+        rc, out, secs = self.box.run(extra={"QWEN38_PREFLIGHT_DOCKER_TIMEOUT_S": "1"})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("preflight: qwen38-test.service waits:", out)
+        self.assertIn("NOT starting qwen38-test.service", out)
+        self.assertIn("201 sglang::schedul 6100 MiB", out.split("NOT starting", 1)[1])
+        self.assertNotIn("starts:", out)
+        self.assertLess(secs, 15, "the slow docker is cut off at its timeout, not waited for")
+        # and a docker that answers at once, with no container: what is left of the engine is a remnant
+        self.box.docker("exit 1")
+        rc, out, _ = self.box.run()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("201 sglang::schedul 6100 MiB", out.split("NOT starting", 1)[1])
+
+    def test_beside_the_live_engine_of_the_lane_that_serves_is_no_remnant(self):
+        self.box.smi('printf "101, sglang::scheduler, 89531\n102, python3, 900\n"')
+        rc, out, secs = self.box.run(mode="beside")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("other programs hold GPU memory: 101 sglang::schedul 89531 MiB; 102 python3 900 MiB", out)
+        self.assertLess(secs, 2, out)
+
+    def test_beside_a_process_gone_or_memory_kept_for_nobody_still_refuses(self):
+        self.box.smi('echo "999, python3, 30000"')
+        rc, out, _ = self.box.run(mode="beside")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("999 gone 30000 MiB", out)
+        self.box.smi("exit 0")
+        self.box.meminfo(20)
+        rc, out, _ = self.box.run(mode="beside")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the GPU driver holds", out)
+
+    def test_another_word_is_refused(self):
+        self.box.smi("exit 0")
+        rc, out, _ = self.box.run(mode="alone")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("usage: engine-preflight.sh <unit name> [beside]", out)
+
+    def test_its_unit_runs_it_beside_and_its_installer_puts_it_in_place(self):
+        text = (REPO / "qwen38-ocr.service.template").read_text()
+        line = "ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-preflight.sh qwen38-ocr.service beside\n"
+        self.assertEqual(text.count(line), 1)
+        self.assertLess(text.index("ExecStartPre=-/usr/bin/docker rm -f qwen38-ocr\n"), text.index(line))
+        self.assertLess(text.index(line), text.index("ExecStart="))
+        inst = (REPO / "install-ocr.sh").read_text()
+        self.assertIn('cmp -s "$HERE/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"', inst)
+        self.assertIn('install -m 755 "$HERE/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"', inst)
+        # the container the guard asks docker about is the one the unit names
+        guard = GUARD.read_text()
+        self.assertIn('BESIDE_CONTAINERS="${QWEN38_PREFLIGHT_BESIDE_CONTAINER:-qwen38-ocr}"', guard)
+        self.assertIn("--name qwen38-ocr --gpus all", text)
+
+
 class WhereItRuns(unittest.TestCase):
     def test_every_engine_unit_runs_it_before_it_starts(self):
         for tpl, unit in UNITS.items():
@@ -219,12 +411,15 @@ class WhereItRuns(unittest.TestCase):
         wait = int(re.search(r'WAIT_S="\$\{QWEN38_PREFLIGHT_WAIT_S:-(\d+)\}"', guard).group(1))
         step = int(re.search(r'STEP_S="\$\{QWEN38_PREFLIGHT_STEP_S:-(\d+)\}"', guard).group(1))
         smi = int(re.search(r'SMI_TIMEOUT_S="\$\{QWEN38_PREFLIGHT_SMI_TIMEOUT_S:-(\d+)\}"', guard).group(1))
+        docker = int(re.search(r'DOCKER_TIMEOUT_S="\$\{QWEN38_PREFLIGHT_DOCKER_TIMEOUT_S:-(\d+)\}"', guard).group(1))
         self.assertIn('timeout -k 2 "$SMI_TIMEOUT_S"', guard)
+        self.assertIn('timeout -k 2 "$DOCKER_TIMEOUT_S"', guard)
         for tpl in UNITS:
             text = (REPO / tpl).read_text()
             m = re.search(r"^TimeoutStartSec=(\d+)", text, re.M)
             budget = int(m.group(1)) if m else 90
-            self.assertLess(wait + step + smi + 2 + 5, budget, tpl)
+            # the docker call asking the llama.cpp lane's container id, once a pass (2026-11-12)
+            self.assertLess(wait + step + smi + 2 + docker + 2 + 5, budget, tpl)
 
     def test_every_installer_that_writes_such_a_unit_puts_it_in_place(self):
         """Run on its own, install-image.sh or install-video.sh would leave a unit naming a
@@ -233,7 +428,8 @@ class WhereItRuns(unittest.TestCase):
                           ("vllm-lane.sh", "$HERE")):
             with self.subTest(inst=inst):
                 text = (REPO / inst).read_text()
-                self.assertIn(f'install -m 755 "{src}/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"', text)
+                put = "put_whole" if inst == "install.sh" else "install -m 755"
+                self.assertIn(f'{put} "{src}/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"', text)
                 # written only when it changed, so an unchanged run rewrites nothing
                 self.assertIn(f'cmp -s "{src}/engine-preflight.sh" "$CONFIG_DIR/engine-preflight.sh"', text)
         for inst in ("install-image.sh", "install-video.sh"):
@@ -245,7 +441,7 @@ class WhereItRuns(unittest.TestCase):
             text = (REPO / inst).read_text()
             self.assertLess(text.index("  vlane_service_files "), text.index('"$HERE/$UNIT.template"'), inst)
         install = (REPO / "install.sh").read_text()
-        self.assertLess(install.index('install -m 755 "$REPO_DIR/engine-preflight.sh"'),
+        self.assertLess(install.index('put_whole "$REPO_DIR/engine-preflight.sh"'),
                         install.index("qwen38-sglang.service.template"))
 
     def test_it_is_a_bash_script_that_says_what_it_does_on_one_line(self):

@@ -90,7 +90,8 @@ class Fits(Base):
             with self.subTest(lane=lane):
                 self.assertTrue(boxmem.fits(lane, "128"))
 
-    def test_the_64_gb_class_takes_the_27b_bolt_and_speech_only(self):
+    def test_the_64_gb_class_takes_the_27b_bolt_and_the_speech_lanes(self):
+        # not the embed lane: no run of it was measured on a 64 GB box, the rule of the lanes refused there
         got = {lane for lane in boxmem.LANES if boxmem.fits(lane, "64")}
         self.assertEqual(got, {"27b", "nemotron", "speech"})
 
@@ -109,7 +110,7 @@ class Fits(Base):
 
     def test_a_64_gb_box_takes_the_27b_in_nvfp4_only(self):
         got = {t for t in boxmem.TARGETS if boxmem.target_fits(t, "64")}
-        self.assertEqual(got, {"stock", "uncensored", "nemotron"})
+        self.assertEqual(got, {"stock", "uncensored", "arete", "daisyrose", "nemotron"})
         self.assertTrue(all(boxmem.target_fits(t, "128") for t in boxmem.TARGETS))
         with self.assertRaises(ValueError):
             boxmem.target_fits("27b", "128")

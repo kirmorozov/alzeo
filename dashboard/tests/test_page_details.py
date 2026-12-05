@@ -196,6 +196,69 @@ class AFinishedJobsLogIsReadToItsEnd(unittest.TestCase):
         self.assertTrue(r["shown"])
 
 
+class ADownloadCanBeStoppedFromTheDock(unittest.TestCase):
+    """A download is no longer ended for taking long (2026-11-30), so the dock offers to stop one: while the job says it can
+    be (the server's word: a switch past its download goes to its end)."""
+
+    JOB = """const job = (status, extra) => Object.assign({id: 'j4', action: 'fetch', params: {target: 'flash'}, status,
+            argv: ['bash', '/r/switch-model.sh', 'flash', '--fetch'], lines: ['downloading'], started: Date.now() / 1000 - 9, elapsed: 9}, extra || {});"""
+
+    def test_stop_shows_for_a_job_that_can_be_and_sends_its_id_once(self):
+        r = run(self, self.JOB + r"""
+        const sent = [];
+        let answer = __response(202, {ok: true});
+        __fetch = async (url, init) => { if (url === '/api/csrf') return __response(200, {token: 't'});
+          if (url === '/api/job/stop'){ sent.push(JSON.parse(init.body)); return answer; } return __response(200, {}); };
+        feed({job: {current: job('running', {stoppable: false}), recent: []}});
+        const hidden = $('dock-stop').hidden;
+        feed({job: {current: job('running', {stoppable: true}), recent: []}});
+        const shown = !$('dock-stop').hidden;
+        $('dock-stop').click();
+        const asked = $('dock-stop').disabled;
+        $('dock-stop').click();
+        await __settle();
+        feed({job: {current: job('running', {stoppable: true}), recent: []}});
+        const still = $('dock-stop').disabled;
+        feed({job: {current: null, recent: [job('failed', {rc: -15, ended: Date.now() / 1000, result: {ok: false, stopped: true}, stoppable: false})]}});
+        report({hidden, shown, asked, still, sent, after: $('dock-stop').hidden, last: txt('dock-last')});
+        """)
+        self.assertEqual((r["hidden"], r["shown"], r["asked"], r["still"], r["after"]), (True, True, True, True, True))
+        self.assertEqual([s["id"] for s in r["sent"]], ["j4"])
+        self.assertEqual(r["last"], "stopped: what came is kept, and starting it again goes on from there")
+
+    def test_a_refusal_is_said_and_the_button_comes_back(self):
+        r = run(self, self.JOB + r"""
+        __fetch = async url => url === '/api/csrf' ? __response(200, {token: 't'})
+          : url === '/api/job/stop' ? __response(409, {error: 'its download is done'}) : __response(200, {});
+        feed({job: {current: job('running', {stoppable: true}), recent: []}});
+        $('dock-stop').click();
+        await __settle();
+        report({disabled: $('dock-stop').disabled, said: document.body.textContent.includes('its download is done')});
+        """)
+        self.assertEqual((r["disabled"], r["said"]), (False, True))
+
+
+class WhatASwitchSaysItRewrites(unittest.TestCase):
+    def test_it_names_no_proxy_ceiling_which_follows_the_lane_by_itself(self):
+        # the switch has not written one since v1.18.7: the proxy follows the lane that serves
+        r = run(self, r"""report(['stock', 'fp8', 'flash', 'flash-nvda'].map(t => EXPLAIN.switch({target: t})));""")
+        for said in r:
+            self.assertIn("rewrites its unit", said)
+            self.assertNotIn("ceiling", said)
+
+
+class ASituationTooLongIsSaidBeforeItIsSent(unittest.TestCase):
+    def test_the_page_and_the_cockpit_hold_one_limit_in_characters(self):
+        cap = int(re.search(r"^SYSTEMONE_MAX_STATE = ([0-9_]+)", (pathlib.Path(__file__).resolve().parents[1] / "cockpit.py").read_text(), re.M).group(1))
+        r = run(self, r"""
+        s1Questions = [{id: 'q', type: 'noul', instructions: 'x'}];
+        const at = (ch, n) => { $('s1-state').value = ch.repeat(n); return s1Problem(); };
+        report({max: S1_MAX_STATE, ok: at('\u6f22', S1_MAX_STATE), astral: at('\u{1f600}', S1_MAX_STATE), over: at('\u6f22', S1_MAX_STATE + 1)});
+        """)
+        self.assertEqual((r["max"], r["ok"], r["astral"]), (cap, "", ""))
+        self.assertIn("48,001 characters", r["over"])
+
+
 class AStopSaysItStops(unittest.TestCase):
     """Issue #64 (2026-11-08, a user's capture on a wide screen): a Stop said "starting…" in the dock at the bottom
     right while systemctl stopped the lane, its toast "started", and its log "(no output yet)" after it had ended with
@@ -286,9 +349,11 @@ class ThePageFitsEveryScreen(unittest.TestCase):
 
     def test_its_lists_take_more_columns_on_a_wide_screen(self):
         cols = lambda n: f"grid-template-columns:repeat({n},minmax(0,1fr))"
-        self.assertIn(cols(4), self.rules(".rack", "@media (min-width:1900px)")[0])
+        # the rack shares its row with the column of Activity since 2026-11-30: its columns wait for a wider screen
+        self.assertIn(cols(4), self.rules(".rack", "@media (min-width:2300px)")[0])
+        self.assertIn(cols(2), self.rules("#lanes-list", "@media (min-width:1700px)")[0])
         self.assertIn(cols(2), self.rules("#lanes-list", "@media (min-width:2300px)")[0])
-        self.assertIn(cols(5), self.rules(".rack", "@media (min-width:2600px)")[0])
+        self.assertIn(cols(5), self.rules(".rack", "@media (min-width:2800px)")[0])
         self.assertIn(cols(4), self.rules(".wide4", "@media (min-width:3000px)")[0])
         self.assertIn('<div class="grid g2 wide4">', (pagejs.STATIC / "index.html").read_text(), "the Machine view's four panels")
 
@@ -390,7 +455,7 @@ class SwitchPhrasesNameTheLane(unittest.TestCase):
 
     def test_every_target_reads_differently(self):
         r = run(self, r"""
-        const ts = ['stock', 'uncensored', 'fp8', 'uncensored-fp8', 'flash', 'flash-uncensored', 'flash-nvda', 'image', 'video', 'image-turbo'];
+        const ts = ['stock', 'uncensored', 'fp8', 'uncensored-fp8', 'flash', 'flash-uncensored', 'flash-nvda', 'image', 'video', 'image-turbo', 'arete', 'daisyrose'];
         report(ts.map(t => actionPhrase('switch', {target: t})));
         """)
         self.assertEqual(len(set(r)), len(r), r)
@@ -398,6 +463,8 @@ class SwitchPhrasesNameTheLane(unittest.TestCase):
         self.assertIn("Flash-Next abliterated", r[5])
         self.assertIn("MiniMax-H3", r[8])
         self.assertIn("Turbo", r[9])
+        self.assertIn("Arete 27B NVFP4 · atakans", r[10])
+        self.assertIn("DaisyRose 27B NVFP4 · RadixArk", r[11])
 
 
 class GibibytesAreSaidAsSuch(unittest.TestCase):
@@ -484,7 +551,7 @@ class TheRailsButtonsHaveNames(unittest.TestCase):
 
     def test_every_nav_button_is_labelled(self):
         navs = re.findall(r'<button class="nav" ([^>]*)>.*?<span class="lab">([^<]+)</span>', PAGE)
-        self.assertEqual(len(navs), 12)
+        self.assertEqual(len(navs), 14)   # the Experts view's, and the Transcribe and OCR views' since v1.62.0
         for attrs, lab in navs:
             with self.subTest(lab=lab):
                 self.assertIn(f'aria-label="{lab}"', attrs)
@@ -498,6 +565,59 @@ class RestartKeepsItsTooltip(unittest.TestCase):
         r = run(self, "const before = $('ag-restart').title; applyBusy(); feed({config: CONFIG}); report([before, $('ag-restart').title]);")
         self.assertTrue(r[0])
         self.assertEqual(r[1], r[0])
+
+
+class TheRecipesPanelSaysWhatItCovers(unittest.TestCase):
+    """The Recipes panel said "No lane matches a recipe." on a box whose lane has none, reading as
+    a defect of the box where it is the panel's perimeter: the built-in recipes cover the 27B and
+    flash lanes only (recipes.py builtin(); review of v1.53.0, 2026-11-19)."""
+
+    def test_the_panel_text_names_the_two_lanes(self):
+        self.assertIn("The built-in recipes are the 27B and flash lanes'", PAGE)
+
+    def test_the_empty_line_says_the_perimeter_not_a_defect(self):
+        r = run(self, r"""
+        __fetch = async url => url.startsWith('/api/recipes') ? __response(200, {builtin: [], custom: [], custom_dir: ''}) : new Promise(() => {});
+        feed({config: CONFIG, units: UNITS, lifecycle: life({})});
+        loadRecipes(); await __settle(); await __settle(); await __settle();
+        report(txt('rcp-line'));
+        """)
+        self.assertIn("No installed lane has a recipe", r)
+        self.assertIn("27B and flash", r)
+
+
+
+class TheDefaultModelsLimitsAreShown(unittest.TestCase):
+    """The opencode panel showed only the 27B's and flash's limits, so after a Load of Kolibri,
+    LFM2.5 or LFM3 the two rows named lanes that do not serve (review of v1.53.0, 2026-11-19,
+    finding 5): the default model's limits now get their own first row."""
+
+    OC = r"""
+    const oc = {enabled: true, real: {present: true, default: %s, limits: %s},
+                launcher: {present: true, ours: true, cap: 200000}, follows: true, why: '', fit: null};
+    feed({config: CONFIG, units: UNITS, opencode: oc});
+    report({hidden: $('oc-limdef').hidden, key: txt('oc-limdef-k'), lim: txt('oc-limdef'),
+            lim27: txt('oc-lim27'), limflash: txt('oc-limflash')});
+    """
+
+    def test_a_kolibri_default_gets_its_own_row(self):
+        r = run(self, self.OC % ("'kolibri/kolibri-1'",
+                "{'kolibri/kolibri-1': {context: 262144, output: 8192}, 'qwen38/qwen3.8-27b': {context: 1000000, output: 32000}}"))
+        self.assertFalse(r["hidden"], r)
+        self.assertEqual(r["key"], "Limits, kolibri-1")
+        self.assertEqual(r["lim"], "262,144 context, 8,192 out")
+        self.assertEqual(r["lim27"], "1,000,000 context, 32,000 out")
+
+    def test_the_27b_default_keeps_the_two_rows_alone(self):
+        r = run(self, self.OC % ("'qwen38/qwen3.8-27b'",
+                "{'qwen38/qwen3.8-27b': {context: 1000000, output: 32000}}"))
+        self.assertTrue(r["hidden"], r)
+        self.assertEqual(r["lim27"], "1,000,000 context, 32,000 out")
+
+    def test_no_default_no_row(self):
+        r = run(self, self.OC % ("null", "{}"))
+        self.assertTrue(r["hidden"], r)
+
 
 
 class AnUnreadableOpencodeConfigSaysSo(unittest.TestCase):
@@ -787,6 +907,25 @@ class TheUpdateCommandsNameThisCheckout(unittest.TestCase):
         report(copied);
         """ % self.UPDATE)
         self.assertEqual(r, self.UPDATE)
+
+    def test_the_copy_icon_turns_into_a_green_check_and_back(self):
+        r = run(self, r"""
+        feed({config: Object.assign({}, CONFIG, {repo_dir: '/opt/qwen', terminal_only: {update_stack: 'cd /opt/qwen && ./install.sh', update: '%s'}})});
+        let copied = null; navigator.clipboard.writeText = async t => { copied = t; };
+        const b = $('st-copy');
+        const before = {label: b.getAttribute('aria-label'), copy: !!b.querySelector('.g-copy'), check: !!b.querySelector('.g-check'),
+                        copied: b.classList.contains('copied'), svg: !!b.querySelector('svg')};
+        b.click(); await __settle();
+        const during = {label: b.getAttribute('aria-label'), copied: b.classList.contains('copied')};
+        await __advance(1700); await __settle();
+        const after = {label: b.getAttribute('aria-label'), copied: b.classList.contains('copied')};
+        report({before, during, after, copied});
+        """ % self.UPDATE)
+        self.assertEqual(r["before"], {"label": "Copy the update command", "copy": True, "check": True,
+                                       "copied": False, "svg": True})
+        self.assertEqual(r["during"], {"label": "Copied", "copied": True})
+        self.assertEqual(r["after"], {"label": "Copy the update command", "copied": False})
+        self.assertEqual(r["copied"], self.UPDATE)
 
     def test_a_server_that_sends_none_gets_the_same_from_the_page(self):
         # a page newer than the process that serves it builds the commands itself: the same
@@ -1082,7 +1221,9 @@ class AClientIsToldWhereToSendItsRequests(unittest.TestCase):
           engine_info: {served_target: 'stock', info: {served_model_name: 'qwen3.8-27b'}},
           api: {known: true, port: 30001, bind: %s, tls: %s, client_keys: false, key_file: '/home/u/.config/qwen38/api-key',
                 addresses: [{iface: 'tailscale0', addr: '100.101.102.103'}, {iface: 'enP7s7', addr: '192.168.1.20'}]}});
-    report({facts: txt('api-facts'), aside: txt('api-aside'), buttons: [...$('api-copy').children].map(b => b.textContent)});
+    report({facts: txt('api-facts'), aside: txt('api-aside'),
+            copies: [...document.querySelectorAll('#api-facts .copy-icon')].map(b => b.getAttribute('aria-label')),
+            links: [...$('api-copy').children].map(b => b.textContent)});
     """
 
     def test_the_address_the_page_was_reached_by_the_model_and_where_the_key_is(self):
@@ -1092,8 +1233,9 @@ class AClientIsToldWhereToSendItsRequests(unittest.TestCase):
         self.assertIn("Modelqwen3.8-27b", r["facts"])
         self.assertIn("/home/u/.config/qwen38/api-key on the box", r["facts"])
         self.assertNotIn("Other machines", r["facts"])
-        self.assertEqual(r["buttons"], ["Copy the address", "Copy for Claude Code, on the box", "Copy a test",
-                                        "Every client, step by step"])
+        self.assertEqual(r["copies"], ["Copy the OpenAI API address", "Copy the Anthropic API address",
+                                       "Copy the Claude Code launcher", "Copy a test call"])
+        self.assertEqual(r["links"], ["Every client, step by step"])
 
     def test_a_proxy_on_the_box_alone_says_so_and_tls_is_https(self):
         r = run(self, self.BODY % ("'100.101.102.103'", "'127.0.0.1'", "false"))
@@ -1115,7 +1257,7 @@ class AClientIsToldWhereToSendItsRequests(unittest.TestCase):
         feed({config: CONFIG, units: UNITS, lifecycle: life({'qwen38-sglang.service': eng('ready')}),
               engine_info: {served_target: 'stock', info: {served_model_name: 'qwen3.8-27b'}}, api: api({client_keys: true})});
         const v6 = txt('api-facts');
-        [...$('api-copy').children].find(b => b.textContent === 'Copy a test').click();
+        document.querySelector('#api-facts .copy-icon[aria-label="Copy a test call"]').click();
         const test = copied;
         const dd = $('api-facts').querySelector('dd');
         feed({lifecycle: life({'qwen38-sglang.service': eng('ready', {elapsed: 602})})});
@@ -1128,6 +1270,8 @@ class AClientIsToldWhereToSendItsRequests(unittest.TestCase):
         self.assertIn("OpenAI APIhttp://[fd7a:115c::1]:30001/v1", r["v6"])
         self.assertIn("a client key of yours", r["v6"])
         self.assertIn("the cockpit's login included", r["v6"])
+        self.assertIn("with your client key in $YOUR_CLIENT_KEY", r["v6"])
+        self.assertNotIn("with the key read from its file", r["v6"])
         self.assertIn("-H @<(printf 'Authorization: Bearer %s\\n' \"$YOUR_CLIENT_KEY\")", r["test"])
         self.assertNotIn("api-key", r["test"])
         self.assertNotIn('-H "Authorization', r["test"], "the key in curl's arguments, read by any local user")
@@ -1165,6 +1309,22 @@ class ALaneSaysTheWindowItsUnitRuns(unittest.TestCase):
         self.assertEqual(r["native"], "Text and images, 262K tokens of context")
         self.assertEqual(r["wide"], "Text and images, 1M tokens of context")
 
+    def test_the_unsloth_lane_says_262k_by_default_and_1m_in_its_1m_mode(self):
+        # FLASH_UNSLOTH_CONTEXT=1m (decisions 1316 and 1318, 2026-11-12): one request at 1,048,576 tokens, where each of
+        # the two requests of its default has 262,144
+        r = run(self, r"""
+        const row = (window) => ({engine: 'llama.cpp', version: 'b12316', label: 'llama.cpp b12316', pin: 'p',
+                                  reports: 'x', pinned: true, window});
+        const U = JSON.parse(JSON.stringify(UNITS)); U.units['qwen38-flash-unsloth.service'] = {active: 'inactive', enabled: 'disabled'};
+        feed({config: CONFIG, units: U, lifecycle: life({'qwen38-sglang.service': eng('ready')}),
+              engine_table: {table: {'qwen38-flash-unsloth.service': row(262144)}}});
+        const native = BAYS.get('qwen38-flash-unsloth.service').kind.textContent;
+        feed({engine_table: {table: {'qwen38-flash-unsloth.service': row(1048576)}}, lifecycle: life({'qwen38-sglang.service': eng('ready')})});
+        report({native, wide: BAYS.get('qwen38-flash-unsloth.service').kind.textContent});
+        """)
+        self.assertEqual(r["native"], "Text, 262K tokens of context")
+        self.assertEqual(r["wide"], "Text, 1M tokens of context")
+
     def test_the_lane_that_serves_says_its_engines_window(self):
         # a unit staged again while its lane serves names a window its engine does not run yet: the page said "1M" of
         # an engine serving 262,144 (code review of v1.45.2). The lane that serves says its engine's, the unit the others
@@ -1193,7 +1353,7 @@ class TheNowViewSaysThePortTheImageLaneListensOn(unittest.TestCase):
     def test_the_port_the_cockpit_reads_in_the_unit(self):
         r = run(self, r"""
         __fetch = async url => url === '/api/image' ? __response(200, {installed: true, available: true, state: 'ready',
-            port: 30120, host: '127.0.0.1', progress: {}}) : new Promise(() => {});
+            port: 30120, host: '127.0.0.1', unit: 'qwen38-image.service', progress: {}}) : new Promise(() => {});
         const U = JSON.parse(JSON.stringify(UNITS));
         U.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
         U.units['qwen38-image.service'] = {active: 'active', enabled: 'enabled'};
@@ -1206,6 +1366,70 @@ class TheNowViewSaysThePortTheImageLaneListensOn(unittest.TestCase):
         """)
         self.assertIn("127.0.0.1:30020, behind this cockpit", r["before"], "until the cockpit says it, the default")
         self.assertIn("127.0.0.1:30120, behind this cockpit", r["after"])
+
+    def test_an_answer_for_the_other_lane_is_not_kept_and_is_asked_again(self):
+        # mid-switch the route answers for the lane going: not this one's port, and the next render asks again (review of
+        # v1.50: it never asked again, and said the default for good)
+        r = run(self, r"""
+        let calls = 0;
+        __fetch = async url => { calls++; return __response(200, calls === 1 ? {port: 30120, unit: 'qwen38-image.service'}
+                                                                       : {port: 30126, unit: 'qwen38-image-h3.service'}); };
+        const settle = async () => { for (let i = 0; i < 20; i++) await null; };
+        imgPortAsk('qwen38-image-h3.service'); await settle();
+        const first = imgNowPort('qwen38-image-h3.service');
+        imgPortAsk('qwen38-image-h3.service'); await settle();
+        report({first, then: imgNowPort('qwen38-image-h3.service'), calls});
+        """)
+        self.assertEqual((r["first"], r["then"], r["calls"]), (30026, 30126, 2))
+
+    def test_the_other_image_lane_says_its_own_default_then_its_own_port(self):
+        # MiniMax-H3-Image (30026): neither Qwen-Image's default nor the port the cockpit read for that other lane
+        r = run(self, r"""
+        __fetch = async url => url === '/api/image' ? __response(200, {installed: true, available: true, state: 'ready',
+            port: 30126, host: '127.0.0.1', unit: 'qwen38-image-h3.service', progress: {}}) : new Promise(() => {});
+        Object.assign(IMG_NOW, {port: 30120, unit: 'qwen38-image.service'});
+        const U = JSON.parse(JSON.stringify(UNITS));
+        U.units['qwen38-sglang.service'] = {active: 'inactive', enabled: 'disabled'};
+        U.units['qwen38-image-h3.service'] = {active: 'active', enabled: 'enabled'};
+        feed({config: CONFIG, units: U, lifecycle: life({'qwen38-sglang.service': eng('stopped'),
+                                                         'qwen38-image-h3.service': eng('ready', {target: 'image-h3'})})});
+        const before = txt('act-facts');
+        await imgLane();
+        renderActivity();
+        report({before, after: txt('act-facts')});
+        """)
+        self.assertIn("127.0.0.1:30026, behind this cockpit", r["before"], "its own default, not the other lane's port")
+        self.assertIn("127.0.0.1:30126, behind this cockpit", r["after"])
+
+class TheSettingsPanelNamesTheChannel(unittest.TestCase):
+    """M3 of the review of feat/canal-stable (2026-11-20): the config payload has named
+    the update channel since the branch's second commit, and its message promised the
+    page would say which one this box is on. Nothing read it. The Repo panel, beside the
+    version and the update, is where the operator looks before running one."""
+
+    def test_both_channels_with_their_switch(self):
+        for ch, said, switch in (("stable", "stable (the latest published release)",
+                                  "Follow main instead: curl -fsSL https://get.alzeo.ai | bash -s -- --edge"),
+                                 ("edge", "edge (main)",
+                                  "Back to the published releases: curl -fsSL https://get.alzeo.ai | bash -s -- --stable")):
+            with self.subTest(channel=ch):
+                r = run(self, r"""
+                feed({config: Object.assign({}, CONFIG, {channel: '%s'}),
+                      repo: {tag: 'v1.54.0', branch: 'stable', head: 'abc def', dirty: false}});
+                report({line: txt('rp-channel'), title: $('rp-channel') ? $('rp-channel').title : null});
+                """ % ch)
+                self.assertEqual(r["line"], said)
+                self.assertEqual(r["title"], switch)
+
+    def test_a_config_without_the_channel_says_stable(self):
+        # a cockpit older than the channel, or a payload the page does not know: the default,
+        # which is also what get.sh installs with no channel file
+        r = run(self, r"""
+        feed({config: CONFIG, repo: {tag: 'v1.54.0', branch: 'stable', head: 'abc def', dirty: false}});
+        report(txt('rp-channel'));
+        """)
+        self.assertEqual(r, "stable (the latest published release)")
+
 
 if __name__ == "__main__":
     unittest.main()

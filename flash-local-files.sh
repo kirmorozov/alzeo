@@ -63,6 +63,14 @@ EOF
         # would read missing there, which it is
         if [[ "${f##*/}" =~ ^[0-9a-f]{64}$ ]]; then
           orig="$blobs/${f##*/}"
+          # a copy can be another repository's file than the checkpoint's (the retrained MTP head, served
+          # over the checkpoint's blob): its original is the blob of that name in whichever repository of
+          # the cache holds it
+          if [ -n "$blobs" ] && [ ! -f "$orig" ]; then
+            for o in "${blobs%/models--*}"/models--*/blobs/"${f##*/}"; do
+              [ -f "$o" ] && { orig="$o"; break; }
+            done
+          fi
           if [ -n "$blobs" ] && { [ ! -f "$orig" ] || [ "$(stat -c %s "$f")" != "$(stat -L -c %s "$orig")" ]; }; then
             echo "$f"; return
           fi

@@ -102,6 +102,15 @@ class TwoBoxesServeOneModel(PairFixture, unittest.TestCase):
             time.sleep(0.05)
         return threads
 
+    def until_running(self, n, within=10.0):
+        """Until this box says it runs n generations, as the other box reads it on its pair list: what the entry weighs
+        at its next decision. A request's client has its answer before the entry's handler ends and counts it no more:
+        a turn sent at once was weighed with one more here than the test had set, the last request of the test before
+        or the turn before (CI, 2026-11-13: "two idle boxes" served by spark2)."""
+        said = lambda: json.loads(self.tls_call(self.pport1, "/v1/models", method="GET")[1]).get("x_alzeo_running")
+        if not _until(lambda: said() == n, within):
+            self.fail(f"this box says it runs {said()} generations, not the {n} of the test")
+
     def test_a_conversation_stays_on_the_box_that_served_it(self):
         a, b = self.turns("conv-a", 2), self.turns("conv-b", 1)
         # spark1 runs 2, spark2 none: a new conversation goes to spark2
@@ -265,12 +274,14 @@ class TwoBoxesServeOneModel(PairFixture, unittest.TestCase):
 
     def test_boxes_far_apart_share_even_a_conversation(self):
         a = self.turns("conv-c", 3)
+        self.until_running(0)
         st, out, _ = self.call("/v1/chat/completions", a[0])
         self.assertEqual(st, 200, out[:300])
         self.assertIn(b"from spark1", out, "two idle boxes: the entry serves it, no hop")
         # the edge, pinned (review, 2026-11-03): spark1 runs 4, spark2 none: 4 apart is not more than 4, the turn stays
         # on the box that holds its prefix
         held = self.busy(self.E1, self.port1, KEY_1, "local-only", 4, 4.0)
+        self.until_running(4)
         st, out, _ = self.call("/v1/chat/completions", a[1])
         self.assertEqual(st, 200, out[:300])
         self.assertIn(b"from spark1", out, "4 apart moved a conversation off the box that holds its prefix")
@@ -279,6 +290,7 @@ class TwoBoxesServeOneModel(PairFixture, unittest.TestCase):
         self.E1.users.clear()
         # spark1 runs 5, spark2 none: more than 4 apart and more than 1.5 times as many, the turn goes to spark2
         self.busy(self.E1, self.port1, KEY_1, "local-only", 5, 3.0)
+        self.until_running(5)
         st, out, _ = self.call("/v1/chat/completions", a[2])
         self.assertEqual(st, 200, out[:300])
         self.assertIn(b"from spark2", out, "5 apart kept a conversation on the busier box")
@@ -292,10 +304,12 @@ class TwoBoxesServeOneModel(PairFixture, unittest.TestCase):
         self.mod.unit_slots = lambda: 16
         self.addCleanup(setattr, self.mod, "unit_slots", saved)
         a = self.turns("conv-s16", 2)
+        self.until_running(0)
         st, out, _ = self.call("/v1/chat/completions", a[0])
         self.assertEqual(st, 200, out[:300])
         self.assertIn(b"from spark1", out, "two idle boxes: the entry serves it, no hop")
         held = self.busy(self.E1, self.port1, KEY_1, "local-only", 5, 4.0)
+        self.until_running(5)
         st, out, _ = self.call("/v1/chat/completions", a[1])
         self.assertEqual(st, 200, out[:300])
         self.assertIn(b"from spark1", out, "5 ahead on a lane of 16 moved a conversation off a box with room to spare")
@@ -652,7 +666,21 @@ class TwoBoxesServeOneModel(PairFixture, unittest.TestCase):
         self.assertEqual(st, 200, out[:300])
         self.assertIn(b"from spark1", out, "a request the other box's TLS refused was said lost")
         self.assertEqual(Peer.seen, [])
-        self.assert_said("spark1-tls", "refused this box's certificate")
+        # what this box says of it: the alert read ("refused this box's certificate"), or, when that box had closed the
+        # connection before this box's request went out, the end of the connection ("does not answer (EOF occurred in
+        # violation of protocol", or the reset or the broken pipe of a connection closed there): under TLS 1.3 the refusal comes after this box's side of the handshake, and which
+        # of the two this box meets first is a race (the second on GitHub, main, 2026-11-11). Never a box that "had
+        # the request": that one is bound there, and this request ran here
+        said = ("refused this box's certificate",
+                "pair: spark2 does not answer (EOF occurred in violation of protocol",
+                "pair: spark2 does not answer ([Errno 104] Connection reset by peer",
+                "pair: spark2 does not answer ([Errno 32] Broken pipe")
+        by = time.monotonic() + 8
+        while not any(s in self.journal_of("spark1-tls") for s in said) and time.monotonic() < by:
+            time.sleep(0.1)
+        journal = self.journal_of("spark1-tls")
+        self.assertTrue(any(s in journal for s in said), f"neither of {said} in the journal: ...{journal[-1200:]}")
+        self.assertNotIn("had the request and closed the connection", journal)
         for th in held:
             th.join(30)
 
@@ -1648,6 +1676,13 @@ class TwoBoxesServeOneModel(PairFixture, unittest.TestCase):
             with self.subTest(read=which):
                 m._FLOOR.clear(); m._FLOOR.update(floor)                        # no episode of the read before
                 reads, stops = [], []
+                # nor a generation of it still counted here: its handler leaves the pair's count a moment after its
+                # client read the last byte, and a request sent in that moment went to the other box, whose answer has
+                # no death in it (a run on GitHub, 2026-11-11: read=2 was answered "spark2-0 spark2-1 spark2-2")
+                free_by = time.monotonic() + 10
+                while m.busy_here() and time.monotonic() < free_by:
+                    time.sleep(0.02)
+                self.assertEqual(m.busy_here(), 0, "this box still counts a generation of the read before")
 
                 def a_stop_meanwhile():
                     reads.append(1)

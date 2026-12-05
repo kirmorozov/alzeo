@@ -1,0 +1,111 @@
+[Unit]
+Description=OCR lane (__OCR_TITLE__), documents read on the GPU beside the lane that serves, Mistral's /v1/ocr :__OCR_PORT__
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+# No Conflicts=, like the embeddings lanes: it runs beside whichever lane serves. Unlike them it holds GPU memory, a share of
+# its own fixed here (its weights, a KV cache of __OCR_TOKENS__ tokens): what a text lane loaded after it does not get, and
+# what it takes from the box beside a lane loaded first (docs/ocr-lane.md). Its front, this repo's ocr-server.py on the host,
+# answers /v1/ocr on 127.0.0.1 and draws each document's pages in a container of their own, with no network.
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=-/usr/bin/docker rm -f qwen38-ocr
+# A drawing container of a front that ended hard (SIGKILL, the box's power) holds 3 GiB and four cores each: they come
+# back before this one starts. The front ends its own drawings on SIGTERM; this takes what is left.
+ExecStartPre=-/bin/bash -c '/usr/bin/docker ps -aq --filter name=qwen38-ocr-pages- | xargs -r /usr/bin/docker rm -f'
+# The memory a dead engine held has to be back before this one starts, beside the lane that serves: the guard's "beside" lets
+# the live engines through and refuses what the driver keeps for a process gone or for nobody (see engine-preflight.sh).
+ExecStartPre=/bin/bash __HOME__/.config/qwen38/engine-preflight.sh qwen38-ocr.service beside
+# What the lane reads has to be there before it runs: the head of ExecStart checks it, as the unit's main process, whose 78
+# RestartPreventExitStatus holds (an ExecStartPre's it does not). The unit then stays failed with the line in its journal, and
+# the lane's card says what to do: its Load fetches the model and the PDF reader. A cache on a disk mounted late at boot gets
+# 90 s to come.
+# (Each refusal waits a second after its line: the journal does not know whose the last words of a process are that ends at once.)
+# Then the memory it takes has to be there (OCR_ROOM_GIB): the lane that serves may leave the box too little. Four lanes leave
+# it 6.9 to 13.5 GiB at their lowest, under their longest prompts, and more at rest, which is what MemAvailable says: beside
+# one of them it does not start, nor while the box boots one whose share of the memory is fixed (vLLM's two and the Qwen4
+# 35B-A3B lane, enabled at boot and not yet up since; the flash lane sizes itself by what is left), as the Clipstral lane does.
+# The Qwen4 lane's share of 0.72 left 13.5 GiB under 24 agents, less than the 16 this lane starts with (2026-12-04). One stopped since the box
+# booted is no longer on its way: the cockpit's Load of this lane stops it first when the two do not fit (decision 1662), and
+# its Load stops this lane first in turn. What a lane that stops hands back gets 30 s to come. A start of systemd's own,
+# after a death, asks for what it holds and the 3 GiB alone (OCR_AGAIN_GIB).
+# Then the two halves, each in the background of this shell, which waits for the first to end: the front (ocr-server.py) and
+# the engine (SGLang, in the image named below, by its digest). When either ends, the other is stopped and the unit fails, and
+# systemd starts both again; a stop of the unit stops both.
+#   the front: --model-id, the model's folder at its pinned revision in the Hugging Face cache, where it reads the prompts the
+#     model was trained with; --render-image and --pdf-lib, the image its drawing containers run (this one) and the folder of
+#     pypdfium2 unpacked from its pinned wheel, which they mount read-only. Where that cache is, for the readers of this unit
+#     (lanes.sh's unit_hf_cache, the cockpit's), in the words of the other units: -v __HF_CACHE__:/root/.cache/huggingface
+#   the engine: the model's own folder of the cache alone, read-only (the cache's root holds the account's token); its compiled
+#     kernels kept in ~/.config/qwen38/ocr-cache; --mem-fraction-static and --max-total-tokens, its share of the memory: on a
+#     GB10, SGLang sizes its pool by what is free when it starts, and the cap holds it to its own beside a lane that left more.
+#     --disable-radix-cache: no page shares a prefix with another (its picture comes first), and without it SGLang 1.0.0 fits
+#     the model's linear-attention states to about half of the memory left (kv_cache_configurator.py, _handle_max_mamba_cache):
+#     tens of GiB on a box where nothing else runs. With it, one state for each page read at once.
+#   --host 127.0.0.1 on both: no key, so never beyond this box: the only door to them is the proxy, with the box's key.
+# SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=0: GET /health answers from the server's state, 503 while it
+# starts and 200 once it serves, instead of generating a token whenever the engine is idle. The front polls
+# the engine's /health to say it is up (ocr-server.py, every 2 s), so with the generation on, one ran at every
+# poll. /health takes no key, and the proxy relayed it from the network once (D02 of the 2026-10-24 security
+# review); /health_generate still generates, and the proxy asks the key for it.
+# SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE: the rendezvous of the engine's one process goes through a file
+# in the container, which --rm makes new at each start. torch's TCPStore, the default, listened on every
+# interface whatever address it was given (*:23906 on the reference box, 2026-10-30, no key, no firewall),
+# and this container is on the host's network: with the file no port opens for it. GLOO_SOCKET_IFNAME and
+# NCCL_SOCKET_IFNAME keep gloo's and NCCL's bootstrap on lo.
+ExecStart=/bin/bash -c 'for t in {0..30}; do lacks=""; \
+  snap="__HF_CACHE__/hub/models--__OCR_MODEL_DASH__/snapshots/__OCR_REV__"; for f in __OCR_FILES__; do [ -f "$snap/$f" ] || { lacks="$f"; break; }; done; \
+  [ -n "$lacks" ] || break; [ "$t" = 30 ] || sleep 3; done; \
+  [ -z "$lacks" ] || { echo "preflight: qwen38-ocr.service lacks its model: $snap/$lacks (its disk is not mounted, or the model was never fetched: Load the lane from the cockpit, or ./install-ocr.sh --prepare)" >&2; sleep 1; exit 78; }; \
+  [ -f "__OCR_PDF_LIB__/pypdfium2/__init__.py" ] || { echo "preflight: qwen38-ocr.service lacks its files: its PDF reader, __OCR_PDF_LIB__ (Load the lane from the cockpit, or ./install-ocr.sh --prepare)" >&2; sleep 1; exit 78; }; \
+  case "$(systemctl show -p NRestarts --value qwen38-ocr.service 2>/dev/null)" in ""|0) g=__OCR_ROOM_GIB__; \
+  for u in qwen38-flash qwen38-nemotron-super qwen38-kolibri qwen38-qwen4-35b; do \
+  [ "$u" != qwen38-kolibri ] || grep -qsF -- "--gpu-memory-utilization 0.80" /etc/systemd/system/qwen38-kolibri.service || continue; \
+  case "$(systemctl show -p ActiveState --value "$u.service" 2>/dev/null)" in active) ;; \
+  activating|reloading) [ "$u" != qwen38-flash ] || continue ;; \
+  inactive) [ "$u" != qwen38-flash ] && systemctl -q is-enabled "$u.service" 2>/dev/null \
+  && [ "$(systemctl show -p ActiveEnterTimestampMonotonic --value "$u.service" 2>/dev/null)" = 0 ] || continue ;; \
+  *) continue ;; esac; \
+  echo "preflight: qwen38-ocr.service lacks room: $u.service leaves the box 6.9 to 13.5 GiB at its lowest, and this lane holds __OCR_HOLDS_GIB__: load another lane, or load this one from the cockpit, which stops that lane first" >&2; sleep 1; exit 78; done ;; \
+  *) g=__OCR_AGAIN_GIB__ ;; esac; \
+  for t in {0..10}; do while read -r k v _; do [ "$k" = MemAvailable: ] && break; done < /proc/meminfo; \
+  [ -z "$v" ] || [ "$v" -ge $((g * 1048576)) ] && break; [ "$t" = 10 ] || sleep 3; done; \
+  [ -z "$v" ] || [ "$v" -ge $((g * 1048576)) ] || { echo "preflight: qwen38-ocr.service lacks room: the box had $((v / 1048576)) GiB of memory available and this lane starts with $g GiB at least, the 3 GiB under which generations are stopped among them: stop the lane that serves or load one that leaves the box more, then start this one again" >&2; sleep 1; exit 78; }; \
+  /usr/bin/python3 -I -B __OCR_CODE__/ocr-server.py --host 127.0.0.1 --port __OCR_PORT__ --engine http://127.0.0.1:__OCR_ENGINE_PORT__ \
+  --model-id __HF_CACHE__/hub/models--__OCR_MODEL_DASH__/snapshots/__OCR_REV__ --revision __OCR_REV__ \
+  --recipe __OCR_RECIPE__ --served-name __OCR_SERVED__ --parallel __OCR_PARALLEL__ \
+  --render-image __IMAGE__ --pdf-lib __OCR_PDF_LIB__ --render-cpus __OCR_CPUS__ & front=$!; \
+  /usr/bin/docker run --rm --name qwen38-ocr --gpus all \
+  --memory __OCR_MEMORY__ --memory-swap __OCR_MEMORY__ --shm-size 2g --network host --ipc=host --pids-limit 4096 \
+  -e HF_HUB_OFFLINE=1 -e TORCHINDUCTOR_CACHE_DIR=/cache/inductor -e XDG_CACHE_HOME=/cache/xdg \
+  -e SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=0 \
+  -e SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE=file:///tmp/sglang-rdv \
+  -e GLOO_SOCKET_IFNAME=lo -e NCCL_SOCKET_IFNAME=lo \
+  -v __HOME__/.config/qwen38/ocr-cache:/cache \
+  --mount type=bind,source=__HF_CACHE__/hub/models--__OCR_MODEL_DASH__,target=/root/.cache/huggingface/hub/models--__OCR_MODEL_DASH__,readonly \
+  --entrypoint python3 __IMAGE__ -m sglang.launch_server \
+  --model-path /root/.cache/huggingface/hub/models--__OCR_MODEL_DASH__/snapshots/__OCR_REV__ --served-model-name __OCR_SERVED__ \
+  --mem-fraction-static __OCR_FRACTION__ --max-total-tokens __OCR_TOKENS__ --context-length __OCR_CONTEXT__ \
+  --max-running-requests __OCR_PARALLEL__ --disable-radix-cache --enable-multimodal --sleep-on-idle \
+  --host 127.0.0.1 --port __OCR_ENGINE_PORT__ & engine=$!; \
+  wait -n "$front" "$engine"; rc=$?; kill "$front" 2>/dev/null; /usr/bin/docker stop -t 10 qwen38-ocr >/dev/null 2>&1; \
+  echo "ocr: the front or the engine ended (status $rc): the lane stops, and systemd starts both again" >&2; sleep 1; exit 1'
+ExecStopPost=-/usr/bin/docker stop -t 15 qwen38-ocr
+# Same for the drawing containers still there when the unit stops (the front ends them on SIGTERM, before this).
+ExecStopPost=-/bin/bash -c '/usr/bin/docker ps -aq --filter name=qwen38-ocr-pages- | xargs -r /usr/bin/docker rm -f'
+Restart=on-failure
+# A stop ends the engine's container with SIGTERM, which SGLang may not answer in docker's wait: its docker run then ends in
+# 137 (143 once it does), which is no failure of the lane.
+SuccessExitStatus=137 143
+# 78: the model, the PDF reader or the memory its start takes is missing (the head of ExecStart), which no new start brings
+# back by itself; the unit stays failed with the reason in its journal
+RestartPreventExitStatus=78
+RestartSec=10
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

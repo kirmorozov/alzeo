@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Keepalive proxy in front of SGLang or vLLM (v6.54). No content logging, and the only
-rewriting is the tool-schema guard (role 4); two routes, POST /v1/systemone (role 5) and the
+"""Keepalive proxy in front of SGLang, vLLM or llama.cpp (v6.70). No content logging, and the only
+rewriting is of what an engine would refuse (role 4, and the translations below); two routes, POST /v1/systemone (role 5) and the
 operator's POST /proxy/stop (role 7), are answered here instead of relayed.
 
 Ten roles, nothing else:
@@ -10,8 +10,8 @@ Ten roles, nothing else:
    Anthropic dialect (an SSE comment ": keepalive" KILLS Claude-family parsers:
    measured 2026-08-23, client death 10-20 s after the first comment) and an
    authentic empty chunk on the OpenAI dialect (opencode/AI SDK stall detectors
-   ignore comments and drop the stream after ~140-180 s without a real chunk). It
-   starts before the engine answers: SGLang sends a stream's headers with its first
+   ignore comments and drop the stream after ~140-180 s without a real chunk), in
+   the shape of the route it is written to (keepalive_for, v6.63). It starts before the engine answers: SGLang sends a stream's headers with its first
    chunk, after the queue and the prefill, so past KEEPALIVE_S without them the proxy
    opens the stream itself (v6.31);
 2. never leave a generation running for a client that is gone: the proxy names every
@@ -22,13 +22,15 @@ Ten roles, nothing else:
    caller of a stream until the engine answers (v6.31): a request queued behind a full KV
    pool otherwise stayed in the engine's queue after its caller had gone;
 3. never lull a client on a dead upstream: past MAX_SILENCE_S an EXPLICIT SSE
-   error event is sent, then the stream is closed. MAX_SILENCE_S must stay
+   error event is sent, then the stream is closed, cut on the OpenAI routes (v6.63). MAX_SILENCE_S must stay
    ABOVE the worst legitimate prefill (40 min measured for 690K tokens on a
    cold cache), hence the 3600 s default;
-4. keep one tool schema from killing a whole session: the 'pattern' values that
+4. keep one tool schema, or one file, from killing a whole session: the 'pattern' values that
    Python's re cannot compile are dropped from tool parameter schemas, because the
-   engine validates them with a Python regex and 400s the request otherwise. Nothing
-   else in the body is ever touched;
+   engine validates them with a Python regex and 400s the request otherwise, a schema of
+   another draft is written in the words of the one it checks (mend_tool_schemas, v6.63), and
+   a document or an image the served model does not read is said to it in words, on the
+   Anthropic routes (unread_media, v6.63). Nothing else in the body is ever touched;
 5. answer typed decisions on POST /v1/systemone (the wire contract of TypeSafe's Jev)
    from the lane behind it: one single-token completion per question, the option
    labels read off top_logprobs, so a pipeline or an agent gets choice, score and
@@ -60,9 +62,124 @@ Ten roles, nothing else:
    shared: a conversation stays on the box that holds its prefix, a new one goes to the box with the
    fewest requests in flight (v6.52, docs/pair.md).
 
+v6.70: the Qwen4 35B-A3B lane, on SGLang under the name qwen4-35b-a3b, is a lane of the pair's routes, and on a lane
+whose served name starts qwen4- a reasoning effort reaches Qwen's tokenizer as one of the four levels it takes (xhigh, high,
+low, off; it raises on any other, medium included, which most clients send): none becomes off, minimal low, medium high,
+max and ultra xhigh, as SGLang's cookbook maps them, written in chat_template_kwargs, an off level with enable_thinking false
+beside it (qwen4_effort). POST /v1/systemone is refused on a Qwen4 lane (400, the lanes it serves on named): it is not
+measured there, and its two levers write Qwen3.8's chat format (decision 1713). A chat request on a Qwen4 lane that turns
+the reasoning off and sets none of its sampling gets the card's set for that mode, temperature 0.7, top_p 0.80 and
+presence_penalty 1.5, where the checkpoint's own is the set with the reasoning (qwen4_sampling, decision 1714).
+
+v6.69: POST /v1/ocr, Mistral's route, goes to the OCR lane's front while its unit is active, its answer relayed as it comes, pages
+streamed one by one; with the lane stopped it is a 404 that says how to load it (ocr_upstream, _ocr_relay).
+
+v6.68: a request of Claude Code's session reaches SGLang as Claude Code asks it once refused. Its thinking.display
+"updates" was a 400 there, on the generation and on the count of its prompt (thinking_display).
+
+v6.67: what a pair's tile says of this box is asked of its cockpit on the box's own loopback, where it answers
+whatever address it was given besides: asked at the tailnet address of its unit, the tile was mute while
+Tailscale was down.
+
+v6.66: POST /v1/embeddings has two lanes behind it, told apart by the model a request names. A
+request that names Mistral's Multimodal Embed (CLIPSTRAL_NAMES) goes to the Clipstral lane's
+server while qwen38-clipstral.service is active, on the --port of its own unit, and is a 404
+model_not_found while it is not: never another model's vectors, which are of another space and
+compare with nothing. Every other request goes as it did, to the embeddings lane while it serves,
+to the text engine otherwise. A client of either lane that leaves before its answer ends its request
+there: the lane, whose own client is this proxy, computed it to its end for nobody, and the one sent
+again behind it. The Clipstral lane starting, stopping or between two starts is a 503 to try again;
+the bodies of the route in flight hold 128 MiB at most, so that an indexing job leaves the others' room.
+
+v6.65: with EMBED_UPSTREAM unset the embeddings relay aims at the --port of the lane's own
+unit (EMBED_UNIT_FILE, the installed unit by default), read again every few seconds, so an
+EMBED_PORT the installer took is followed and a lane installed after the proxy is too: with
+EMBED_PORT=30128 the relay kept aiming at 30028, a 503 as long as the lane served (the blind
+review of 2026-11-20).
+
+v6.64: POST /v1/embeddings goes to the embeddings lane's engine (TEI, on 127.0.0.1:30028,
+EMBED_UPSTREAM) while qwen38-embed.service is active, and to the text engine as before
+otherwise: a box without the lane keeps the 400 it always had. The route keeps the identity
+wall and its key (TEI has no authentication of its own and never listens beyond loopback), and
+it alone is relayed there: the size guard and the served-name rewrite are the text engine's,
+TEI has its own tokenizer and its own bounds, and the text engine may be absent. /v1/models
+does not change (decision of the review of the embeddings lane's conception, 2026-11-19). A
+POST there with no body read (a Content-Length of 0, or chunked with no length) is a 400 in
+JSON, where the relay raised and cut the connection with no answer (code review of v1.60.0).
+
+v6.63: what the audit of 2026-11-30 found with the clients themselves (openai-python 2.54.0 and 3.60.0, anthropic
+1.12.1 and 2.14.0, the AI SDK 6.0.174, Codex 0.144.4, Claude Code 2.1.326, opencode 2.3.2, pi 1.2.0, curl, ab), closed.
+A keepalive has the shape of its route (a chat chunk with a choice to read, a comment then a typed event on
+/v1/responses). A silent engine's OpenAI stream ends with its error and a cut. Durations are counted on the monotonic
+clock. A body sent in chunks is read; an HTTP/1.0 client gets no chunks; HEAD is its GET; another method is a 405. A key
+in x-api-key is read as the bearer it stands for, a 401 says what is wrong with the key and where the right one is, a
+404 that a base URL set wrong explains says the right one. With no engine, a client is told which lane is on its way or
+that none serves, in the engine's own words when it has some, and never the engine's address. A PDF or an image the
+served model does not read, and a tool schema of another draft, no longer end a session. A /v1/responses prompt is
+counted by the engine, as a chat's is. With no descriptor left, accept() waits and says so, and a connection past a
+ceiling is told so.
+
+v6.62: the Inkling 2 Mini lane, on SGLang under the name inkling-2-mini, is a lane of the pair's routes, its template
+reads a reasoning effort itself, none included (its lowest, 0.0), so a request's "none" reaches it as it came instead of
+becoming the Qwen templates' enable_thinking false, which it does not read (it reasoned at its default, high), and POST
+/v1/systemone is refused while it serves: its card says its lowest effort does not turn the reasoning off, so the first
+token, the one System One reads its options' labels off, is its thought's. And an image costs, while it serves, what its
+processor counts (INKLING_VISION_NAMES): one token per 40-pixel cell, each side rounded up, plus 3, with no size clamp,
+where the Qwen-VL sizing the guard charged stopped at 16,386 tokens and an 8000x6000 photo costs 30,003 (code review of
+v1.59.0, measured on the reference box, 2026-11-24).
+
+v6.61: the Liquid AI LFM3 lane, on vLLM under the name lfm3-1.7b, is a lane of the pair's routes, and its template, which
+reads enable_thinking alone as Ornith's does, gets a request's reasoning effort the way Ornith's gets it (ornith_effort):
+none and minimal turn the reasoning off, every other level keeps it. pi and opencode send it none and high, the two
+states it holds. System One stays refused there, as on every vLLM lane.
+
+v6.60: the Liquid AI LFM2.5 24B-A2B lane, on SGLang under the name lfm2.5-24b-a2b, is a lane of the pair's
+routes, and POST /v1/systemone is refused while it serves (400, the lanes it serves on named): its chat template opens a
+thought at every answer and reads no switch (enable_thinking, reasoning_effort), so the first token, the one System One
+reads its options' labels off, is its thought's, and those labels were measured on the Qwen tokenizer alone.
+
+v6.59: a client is told the box transcribes speech while the NVIDIA Nemotron Transcribe lane serves (v1.51): llama.cpp's
+server on a port of its own, which holds the GPU instead of a text engine the way the image and video lanes do, and a
+text request then read "It is stopped, restarting or still loading (about 9 minutes)" of an engine that comes back only
+by a switch. Nothing reaches that lane through this proxy: it answers its own audio routes on its own port.
+
+v6.58: a client is told the box serves images while either image lane serves: the MiniMax-H3-Image lane, a second
+one beside Qwen-Image 2.1, holds the GPU instead of a text engine the same way, and a text request then read "It is
+stopped, restarting or still loading (about 9 minutes)" of an engine that comes back only by a switch. The message
+names the image lane's unit that serves.
+
+v6.57: a GGUF lane's checkpoint is its file. One revision of Unsloth's repository holds every quantization of the
+model, and the Unsloth lane serves two of them under one name (v1.49.0): read as the revision alone, a box on
+UD-Q4_K_XL and one on UD-IQ3_XXS shared their requests as one checkpoint (decision 1018), and a Load from one to the
+other was no change of checkpoint (decision 1041). llama-server's -m names a file of the snapshot: its checkpoint is
+the SHA-1 of the revision and that file's path, 40 hexadecimal characters as the pair carries a revision. A box on
+v6.56 or older serving that lane says the revision alone, and shares nothing with this one: two boxes of one pair
+update together. The other engines' --revision is read as before.
+
+v6.56: a client's bearer reaches every engine spelled the way the engine spells it. The door reads the scheme in any
+case, as SGLang's own check does (measured 2026-10-08: "bearer <key>" admitted) and v6.38 only stripped the whitespace
+around the value, but llama.cpp compares the "Bearer " prefix exactly: the same well-formed key sent lowercase came
+back 401 "Invalid API Key" on the Unsloth lane (measured 2026-11-12) while every SGLang and vLLM lane served it. The
+door has already compared the key byte for byte (engine_admits), so the relay normalizes the scheme alone, and only
+when the value is exactly what the door admits: one space, the key after it. And X-Conversation-Id stays at the door:
+llama-server attaches a request carrying it to a resumable stream that stops when the stream is cancelled, never when
+its connection closes (server-stream.cpp, b12291; found in review of v1.48.0), so closing, the abort of the llama.cpp
+lanes (CLOSE_ABORTS), and the memory floor's stop left it running to its end.
+
+v6.55: the Qwen3.8 Flash-Next Unsloth GGUF lane (v1.48), served by llama.cpp's llama-server, which names itself
+"llamacpp" on /v1/models. Like vLLM it has none of SGLang's info, load or abort routes, and it stops a request whose
+connection closes, streamed or not (its server-context.cpp and server-queue.cpp, b12291): closing is its abort there too
+(CLOSE_ABORTS). Its window is the context of a slot, which its /v1/models row says (meta.n_ctx), and its pool the
+windows of all its slots (/props total_slots); a prompt is counted by its own routes (its chat count route, its
+/tokenize's content, /v1/messages/count_tokens); its names are one more flash model's (the flash ceiling holds, but
+past a window of 262,144, as on the FP4-Local lane: wide_flash), and System One says which lanes it serves on, as on
+vLLM. A reasoning effort of "none" becomes enable_thinking false, as on the other Qwen lanes (qwen_effort_none). The
+pair reads its unit's command as it reads the others': its name by --alias, its checkpoint by the snapshot its -m
+names, its requests at once by -np (names_in, revision_in, slots_in).
+
 v6.54: the Qwen3.8 Flash-Next FP4-Local lane at its 1M window (FLASH_LOCAL_CONTEXT=1m, v1.45.2) has no flash ceiling:
 its engine's window, read on /v1/models with the names it serves (served_window), says so, and its prompts are bounded
-by the pool's share (wide_fp4_local).
+by the pool's share (wide_flash).
 
 v6.53: an SSE answer's end is read as its engine sends it, whatever its client's pace (v1.44.0, decisions 1106 to
 1109). The thread that reads the engine never waits for the one that writes the client: the answer waits in a spool
@@ -388,7 +505,8 @@ v6.22: an engine that is gone because the box switched to its image lane says so
 text engine is stopped on purpose by that switch and nothing brings it back until someone
 switches back, so "stopped, restarting or still loading (about 9 minutes)" sent clients
 to wait for an engine that was not coming. The error path, and only it, asks systemd
-whether qwen38-image.service is active (at most every 5 s) and names the way back.
+whether an image lane is active (at most every 5 s) and names the way back (v6.58: the two of them,
+qwen38-image and qwen38-image-h3).
 
 v6.21: PROXY_BIND chooses the interface this proxy answers on, and it answered on every
 one of them before. Seven days of journal on the reference box: 8,288 requests, all from
@@ -502,7 +620,7 @@ before relaying them at once: measured 2026-08-23, median inter-event gap 0 ms
 / max 1307 ms through the proxy vs a steady 118 ms direct. read1() returns as
 soon as bytes are available, so the stream stays token by token.
 """
-import base64, collections, concurrent.futures, hashlib, hmac, http.client, io, ipaddress, json, math, os, queue, re, select, socket, ssl, string, subprocess, sys, threading, time, urllib.parse, urllib.request, urllib.error, uuid
+import base64, collections, concurrent.futures, errno, hashlib, hmac, http.client, io, ipaddress, json, math, os, queue, re, select, socket, ssl, string, subprocess, sys, threading, time, urllib.parse, urllib.request, urllib.error, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -513,11 +631,28 @@ class EngineUnreachable(Exception):
 # The image and video lanes hold the GPU instead of a text engine once the box is
 # switched to one of them, and a text engine does not come back from that by itself.
 # Asked only on the error path, where the answer changes what the client is told,
-# and at most every 5 s per lane.
-IMAGE_UNIT = "qwen38-image.service"
-_IMAGE_SEEN = {"ts": -1e9, "active": False}
+# and at most every 5 s per lane. Two image lanes (v6.58): Qwen-Image 2.1 and MiniMax-H3-Image.
+IMAGE_UNITS = ("qwen38-image.service", "qwen38-image-h3.service")
+_IMAGE_SEEN = {u: {"ts": -1e9, "active": False} for u in IMAGE_UNITS}
 VIDEO_UNIT = "qwen38-video.service"
 _VIDEO_SEEN = {"ts": -1e9, "active": False}
+# and the NVIDIA Nemotron Transcribe lane (v6.59), a speech recognizer on a port of its own
+TRANSCRIBE_UNIT = "qwen38-transcribe.service"
+_TRANSCRIBE_SEEN = {"ts": -1e9, "active": False}
+# and the embeddings lane (v6.64), on the CPU beside every lane, on a port of its own
+EMBED_UNIT = "qwen38-embed.service"
+_EMBED_SEEN = {"ts": -1e9, "active": False}
+# and the Clipstral lane (v6.66), Mistral's embeddings of texts and images beside it, asked by its model's name
+CLIPSTRAL_UNIT = "qwen38-clipstral.service"
+_CLIPSTRAL_SEEN = {"ts": -1e9, "state": ""}
+CLIPSTRAL_NAMES = frozenset({"mistral-multimodal-embed-1b", "mistralai/mistral-multimodal-embed-1b",
+                             "mistral-multimodal-embed", "clipstral"})
+_MODEL_FIELD = re.compile(rb'"model"\s*:\s*"((?:[^"\\]|\\.){1,200})"')
+# The bodies of /v1/embeddings in flight, both lanes': one is 64 MiB at most, as the Clipstral lane takes, and an indexing job
+# may hold a third of what every body shares (BODY_BUDGET_BYTES) while a lane on the CPU computes, never all of it.
+EMBED_BODY_MAX = int(os.environ.get("EMBED_BODY_MAX", str(64 * 1024 * 1024)))
+EMBED_BODIES_MAX = int(os.environ.get("EMBED_BODIES_MAX", str(128 * 1024 * 1024)))
+_EMBED_BODIES, _EMBED_BODIES_LOCK = {"used": 0}, threading.Lock()
 
 
 def _lane_active(unit: str, seen: dict) -> bool:
@@ -527,17 +662,57 @@ def _lane_active(unit: str, seen: dict) -> bool:
             seen["active"] = subprocess.run(["systemctl", "is-active", "--quiet", unit],
                                             timeout=2).returncode == 0
         except Exception:
-            seen["active"] = False
+            pass            # its 2 s can pass on a box at work: what it said last stands (review of v1.60.0)
         seen["ts"] = now
     return seen["active"]
 
 
 def image_lane_serving():
-    return _lane_active(IMAGE_UNIT, _IMAGE_SEEN)
+    """The unit of the image lane that serves, or None."""
+    return next((u for u in IMAGE_UNITS if _lane_active(u, _IMAGE_SEEN[u])), None)
 
 
 def video_lane_serving():
     return _lane_active(VIDEO_UNIT, _VIDEO_SEEN)
+
+
+def transcribe_lane_serving():
+    return _lane_active(TRANSCRIBE_UNIT, _TRANSCRIBE_SEEN)
+
+
+def embed_lane_serving():
+    """True while the embeddings lane's unit is active: its engine answers /v1/embeddings on
+    embed_upstream(), and the route is relayed to it (v6.64)."""
+    return _lane_active(EMBED_UNIT, _EMBED_SEEN)
+
+
+def lane_state(unit: str, seen: dict) -> str:
+    """systemd's word for a lane: active, activating (a start, or the wait for the next one), deactivating, inactive,
+    failed, "" when it did not say. Asked at most every 5 s while it is active, every second while it is not, so that
+    a Load is seen as it ends. What it said last stands while it does not answer: on a box at work its 2 s can pass,
+    and a lane that serves was said to be starting (review of v1.60.0)."""
+    now = time.monotonic()
+    if now - seen["ts"] > (5 if seen["state"] == "active" else 1):
+        try:
+            said = subprocess.run(["systemctl", "is-active", unit], timeout=2, text=True,
+                                  capture_output=True).stdout.strip()
+        except Exception:
+            said = ""
+        seen.update(state=said or seen["state"], ts=now)
+    return seen["state"]
+
+
+def clipstral_lane() -> str:
+    """systemd's word for the Clipstral lane (v6.66), as lane_state reads it."""
+    return lane_state(CLIPSTRAL_UNIT, _CLIPSTRAL_SEEN)
+
+
+def names_clipstral(body) -> bool:
+    """Whether a request of /v1/embeddings names the Clipstral lane's model. Its JSON is not read: it is an indexing job's, tens
+    of MiB of images, and json.loads of it took up to 27 times its size. In JSON a quote inside a string is escaped, so
+    this field is never a text's; one deeper than the request's own means nothing to either lane."""
+    return any(m.group(1).replace(b"\\/", b"/").decode("utf-8", "replace").strip().lower() in CLIPSTRAL_NAMES
+               for m in _MODEL_FIELD.finditer(body or b""))
 
 
 # ── Holding a request while its engine comes back (v6.28, role 6) ──────────
@@ -551,7 +726,7 @@ HOLD_POLL_S = float(os.environ.get("PROXY_HOLD_POLL_S", "2") or 2)
 # pause. Without the bound and the pause, the request went back to it in a loop with no
 # sleep until PROXY_HOLD_MAX_S (found in review before v6.28 shipped).
 HOLD_ROUNDS_MAX = 10
-_HOLD_SEEN = {"ts": -1e9, "coming": False}
+_HOLD_SEEN = {"ts": -1e9, "coming": False, "units": None}     # units: those coming, None when systemd did not say
 _HOLD_LOCK = threading.Lock()
 
 
@@ -583,11 +758,13 @@ def text_lane_coming():
                 out = subprocess.run(["systemctl", "show", *HOLD_UNITS, "-p", "ActiveState", "--value"],
                                      capture_output=True, text=True, timeout=3).stdout.split()
                 coming = any(st in ("active", "activating", "reloading") for st in out)
+                units = [u for u, st in zip(HOLD_UNITS, out) if st in ("active", "activating", "reloading")]
                 if not coming:
-                    coming = any(kind in _BACK_JOBS for _, kind in unit_jobs())
-                _HOLD_SEEN["coming"] = coming
+                    units = [u for u, kind in unit_jobs() if kind in _BACK_JOBS]
+                    coming = bool(units)
+                _HOLD_SEEN.update(coming=coming, units=units if len(out) == len(HOLD_UNITS) else None)
             except Exception:
-                _HOLD_SEEN["coming"] = False
+                _HOLD_SEEN.update(coming=False, units=None)
             _HOLD_SEEN["ts"] = now
         return _HOLD_SEEN["coming"]
 
@@ -729,17 +906,64 @@ def unit_start_texts(unit):
     return with_scripts(out)
 
 
-def engine_gone_reason():
-    """What an unanswering engine means on this box, and what brings it back."""
-    if image_lane_serving():
-        return ("This box is serving images right now (qwen38-image.service), and a text engine "
+def engine_gone():
+    """(what an unanswering engine means on this box and what brings it back, when to ask again: the
+    Retry-After of a lane on its way back, None for what no wait brings back)."""
+    image = image_lane_serving()
+    if image:
+        return (f"This box is serving images right now ({image}), and a text engine "
                 "does not come back by itself: switch back to a text lane from the cockpit's "
-                "switcher, or run ./switch-model.sh with a text target")
+                "switcher, or run ./switch-model.sh with a text target"), None
     if video_lane_serving():
         return ("This box is serving video right now (qwen38-video.service), and a text engine "
                 "does not come back by itself: switch back to a text lane from the cockpit's "
-                "switcher, or run ./switch-model.sh with a text target")
-    return "It is stopped, restarting or still loading (a restart takes minutes, about 9 on a DGX Spark)"
+                "switcher, or run ./switch-model.sh with a text target"), None
+    if transcribe_lane_serving():
+        return ("This box is transcribing speech right now (qwen38-transcribe.service), and a text engine "
+                "does not come back by itself: switch back to a text lane from the cockpit's "
+                "switcher, or run ./switch-model.sh with a text target"), None
+    text_lane_coming()
+    units = _HOLD_SEEN["units"] if HOLD_UNITS else None
+    if units:
+        return (f"{', '.join(units)} is starting, loading or restarting, which takes minutes "
+                "(under one to 17 on a DGX Spark, by the lane)"), "30"
+    if units is not None:
+        # v6.63: no lane at all, and it read "stopped, restarting or still loading", with a Retry-After
+        # for what comes back by nobody's doing but the operator's: opencode wrote it again every 30 s
+        # (2.3.2), and the OpenAI SDK waited 60 s before it showed it (3.60.0, 2026-11-30)
+        return ("No lane serves on this box: start one in the cockpit, Lanes, or on the box with sudo systemctl "
+                "start and the lane's unit (qwen38-sglang for the 27B)"), None
+    return "It is stopped, restarting or still loading (a restart takes minutes, about 9 on a DGX Spark)", "30"
+
+
+def why_unreachable(why):
+    """What an engine that does not answer is said by, in words: an exception's, without Python's dressing,
+    or what a caller of this wrote, a secret masked."""
+    why = getattr(why, "reason", None) or why
+    # an error of a file names it: a path of the box is no client's
+    cause = why.__cause__ if isinstance(why, EngineUnreachable) and why.__cause__ is not None else why
+    text = cause.strerror if isinstance(cause, OSError) and cause.filename and cause.strerror else str(why)
+    text = re.sub(r"<urlopen error (.*)>", r"\1", text)
+    return mask_text(re.sub(r"\[Errno -?\d+\] ", "", text))[:400]
+
+
+def answered_status(code, raw):
+    """Why a 502, 503 or 504 of the engine's leaves a request unanswered, in its own words when it has
+    some ("Loading model", "The request queue is full."): they were dropped until v6.62, its answer and
+    the journal's line saying it was starting or shutting down, whatever it had said (2026-11-30)."""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    err = doc.get("error") if isinstance(doc, dict) else None
+    words = err.get("message") if isinstance(err, dict) else err
+    if not isinstance(words, str) or not words.strip():
+        words = next((doc[k] for k in ("message", "detail") if isinstance(doc.get(k), str)), "") if isinstance(doc, dict) else ""
+        if doc is None and not re.match(rb"\s*<", raw or b""):       # a page of HTML says nothing of the engine
+            words = raw.decode("utf-8", "replace")
+    words = mask_text(" ".join(words.split()))[:300]
+    return f'it answered HTTP {code}: "{words}"' if words else \
+           f"it answered HTTP {code}, as it does while starting or shutting down"
 
 # The interface this proxy listens on. It answered on every one of them until v6.21, and
 # on the reference box seven days of journal showed 8,288 requests, every last one from
@@ -749,6 +973,88 @@ def engine_gone_reason():
 # may legitimately point at this port.
 BIND          = os.environ.get("PROXY_BIND", "0.0.0.0").strip() or "0.0.0.0"
 UPSTREAM      = os.environ.get("UPSTREAM", "http://127.0.0.1:30000")
+# the embeddings lane's engine, on the port of its own: /v1/embeddings is relayed there
+# while the lane is active (embed_lane_serving), and nowhere else goes to it. EMBED_UPSTREAM
+# names it outright (a proxy run by hand, a test); otherwise the port is read where the lane
+# poses it, the --port of its own unit (EMBED_UNIT_FILE, the installed unit by default), so an
+# EMBED_PORT the installer took is followed without anyone telling the proxy (v6.65: with
+# EMBED_PORT=30128 the relay kept aiming at 30028, a 503 as long as the lane served; the blind
+# review of 2026-11-20). Read again every few seconds, so a lane installed after the proxy
+# is followed too; a unit not there yet leaves the default, the lane's own port.
+EMBED_UPSTREAM = os.environ.get("EMBED_UPSTREAM", "").strip()
+EMBED_UNIT_FILE = os.environ.get("EMBED_UNIT_FILE", "/etc/systemd/system/qwen38-embed.service")
+_EMBED_UPSTREAM_SEEN = {"ts": -1e9, "url": ""}
+# the Clipstral lane's, read the same way (v6.66)
+CLIPSTRAL_UPSTREAM = os.environ.get("CLIPSTRAL_UPSTREAM", "").strip()
+CLIPSTRAL_UNIT_FILE = os.environ.get("CLIPSTRAL_UNIT_FILE", "/etc/systemd/system/qwen38-clipstral.service")
+_CLIPSTRAL_UPSTREAM_SEEN = {"ts": -1e9, "url": ""}
+
+
+def _lane_upstream(given: str, unit_file: str, port: int, seen: dict) -> str:
+    if given:
+        return given
+    now = time.monotonic()
+    if not seen["url"] or now - seen["ts"] > 5:
+        url = f"http://127.0.0.1:{port}"
+        try:
+            with open(unit_file) as f:
+                ports = re.findall(r"--port (\d+)", f.read())
+            if ports:
+                url = f"http://127.0.0.1:{ports[-1]}"
+        except OSError:
+            pass
+        seen.update(ts=now, url=url)
+    return seen["url"]
+
+
+def embed_upstream() -> str:
+    return _lane_upstream(EMBED_UPSTREAM, EMBED_UNIT_FILE, 30028, _EMBED_UPSTREAM_SEEN)
+
+
+def clipstral_upstream() -> str:
+    return _lane_upstream(CLIPSTRAL_UPSTREAM, CLIPSTRAL_UNIT_FILE, 30030, _CLIPSTRAL_UPSTREAM_SEEN)
+
+
+# v6.69: POST /v1/ocr, Mistral's route, goes to the OCR lane's front (ocr-server.py, its --port in its unit, 30032 by default)
+# while its unit is active, and only there: no engine of the text lanes reads documents. Its answer may be a stream of pages
+# (server-sent events), relayed as it comes. The wall has checked the request's key, as on every client route.
+OCR_UNIT = "qwen38-ocr.service"
+_OCR_SEEN = {"ts": -1e9, "state": ""}
+OCR_UPSTREAM = os.environ.get("OCR_UPSTREAM", "").strip()
+OCR_UNIT_FILE = os.environ.get("OCR_UNIT_FILE", "/etc/systemd/system/qwen38-ocr.service")
+_OCR_UPSTREAM_SEEN = {"ts": -1e9, "url": ""}
+OCR_BODY_MAX = int(os.environ.get("OCR_BODY_MAX", str(90 * 1024 * 1024)))      # a document of 64 MiB in base64, and its fields
+# How long the proxy waits for the front's answer to any /v1/ocr, streamed or not. The front reads a non-streamed
+# document whole and answers its own 504 that says to stream past NONSTREAM_S = 7200 s (ocr-server.py, v1.62), so the
+# proxy waits NONSTREAM_S + 120 s = 7320 s, for every /v1/ocr: a streamed one receives its pages, and ": still
+# reading", every 15 s meanwhile. (MAX_PAGES * PAGE_S bounded nothing: PAGE_S bounds the drawing of one page, the
+# engine's read of a page goes to 600 s.)
+OCR_ANSWER_S = float(os.environ.get("OCR_ANSWER_S", str(7200 + 120)))
+
+
+def ocr_lane() -> str:
+    """systemd's word for the OCR lane (v6.69), as lane_state reads it."""
+    return lane_state(OCR_UNIT, _OCR_SEEN)
+
+
+def ocr_upstream() -> str:
+    """The front's --port, written after ocr-server.py in the lane's unit (the engine beside it has a --port of its own)."""
+    if OCR_UPSTREAM:
+        return OCR_UPSTREAM
+    now = time.monotonic()
+    if not _OCR_UPSTREAM_SEEN["url"] or now - _OCR_UPSTREAM_SEEN["ts"] > 5:
+        url = "http://127.0.0.1:30032"
+        try:
+            with open(OCR_UNIT_FILE) as f:
+                ports = re.findall(r"ocr-server\.py\b[^']*?--port\s+(\d+)", f.read())
+            if ports:
+                url = f"http://127.0.0.1:{ports[-1]}"
+        except OSError:
+            pass
+        _OCR_UPSTREAM_SEEN.update(ts=now, url=url)
+    return _OCR_UPSTREAM_SEEN["url"]
+
+
 KEEPALIVE_S   = float(os.environ.get("KEEPALIVE_S", "10"))
 MAX_SILENCE_S = float(os.environ.get("MAX_SILENCE_S", "3600"))
 CLIENT_IO_S   = float(os.environ.get("CLIENT_IO_S", "900"))   # write blocked toward a frozen client
@@ -790,11 +1096,19 @@ PROMPT_CEILING_TOKENS = int(os.environ.get("PROMPT_CEILING_TOKENS", "0") or 0)
 # 250,000 until the next boot, and the restart cut every stream in flight (found in review,
 # 2026-09-24). PROMPT_CEILING_TOKENS stays, as a ceiling on any lane.
 FLASH_PROMPT_CEILING_TOKENS = int(os.environ.get("FLASH_PROMPT_CEILING_TOKENS", "0") or 0)
-FLASH_SERVED_NAMES = frozenset({"qwen3.8-flash-next", "qwen3.8-flash-next-fp4"})
+FLASH_SERVED_NAMES = frozenset({"qwen3.8-flash-next", "qwen3.8-flash-next-fp4", "qwen3.8-flash-next-unsloth"})
 # The Qwen lanes vLLM serves (v6.43): the Flash FP4-Local lane, the flash model in NVIDIA's FP4
 # build, with the flash lane's chat template. Named one by one: a lane vLLM serves under another
 # name (Kolibri, the Nemotron lanes) has a template of its own, and its bodies go as they came.
 QWEN_VLLM_NAMES = frozenset({"qwen3.8-flash-next-fp4"})
+# The Qwen lanes llama.cpp serves (v6.55): the Unsloth GGUF lane, whose template is the GGUF's with the Qwen lanes' fixes
+# (patch-template.py --gguf), named one by one as above.
+QWEN_LLAMACPP_NAMES = frozenset({"qwen3.8-flash-next-unsloth"})
+# The engines that stop a request whose connection closes, and have none of SGLang's abort routes (v6.55): vLLM
+# (measured 2026-10-14) and llama.cpp's llama-server, whose wait for an answer, streamed or not, ends with its HTTP
+# client and cancels its task (read in its server-context.cpp and server-queue.cpp, b12291, 2026-11-12). Closing is
+# their abort, and draining would keep a generation going for nobody.
+CLOSE_ABORTS = frozenset({"vllm", "llamacpp"})
 # Hard ceiling on one request body, in bytes (0 = none). The oversize guard
 # below measures prompt bodies once they are read; without a cap a lying or broken
 # Content-Length in the gigabytes is allocated before anything is counted,
@@ -849,19 +1163,25 @@ def lane_ceiling():
             served = set(served_models())
         except EngineUnreachable:
             served = set()
-        if not served or (served & FLASH_SERVED_NAMES and not wide_fp4_local(served)):
+        if not served or (served & FLASH_SERVED_NAMES and not wide_flash(served)):
             ceiling = FLASH_PROMPT_CEILING_TOKENS if ceiling <= 0 else min(ceiling, FLASH_PROMPT_CEILING_TOKENS)
     return ceiling
 
 
-def wide_fp4_local(served):
-    """True when what serves is the FP4-Local lane at its 1M window (FLASH_LOCAL_CONTEXT=1m, v1.45.2), which its
-    engine says on /v1/models with the names just read (max_model_len past the native 262,144, served_window), as the
-    cockpit and oc-fit-limits.py read it: measured to 1,036,576 tokens with 15.1 GiB of memory left (2026-11-09), its
-    prompts are bounded by the pool's share, not by the flash ceiling, which kept a long prefill of the SGLang flash
-    lane off the memory edge. The flash ceiling refused every prompt past 250,000 at that window (code review of
-    v1.45.2)."""
-    if not served & QWEN_VLLM_NAMES or served & (FLASH_SERVED_NAMES - QWEN_VLLM_NAMES):
+# The flash lanes that serve past the model's own window by YaRN: the FP4-Local lane (FLASH_LOCAL_CONTEXT=1m, v1.45.2)
+# and the Unsloth GGUF lane (its installer's CTX and YARN, 2026-11-12).
+WIDE_FLASH_NAMES = QWEN_VLLM_NAMES | frozenset({"qwen3.8-flash-next-unsloth"})
+
+
+def wide_flash(served):
+    """True when what serves is one of those lanes at a window past the native 262,144, which its engine says on
+    /v1/models with the names just read (served_window: vLLM's max_model_len, llama.cpp's meta.n_ctx), as the cockpit
+    reads it (and oc-fit-limits.py, the FP4-Local lane's). Measured, the FP4-Local lane to 1,036,576 tokens with 15.1
+    GiB of memory left (2026-11-09), the Unsloth GGUF lane to 985,296 with 12 GiB left (one request, YaRN at four
+    times, its KV cache in q8_0, 2026-11-12): their prompts are bounded by the pool's share, not by the flash ceiling,
+    which kept a long prefill of the SGLang flash lane off the memory edge. The flash ceiling refused every prompt past
+    250,000 at that window (code review of v1.45.2; the Unsloth GGUF lane's, code review of v1.48.0)."""
+    if not served & WIDE_FLASH_NAMES or served & (FLASH_SERVED_NAMES - WIDE_FLASH_NAMES):
         return False
     return (_SERVED.get("window") or 0) > 262144
 
@@ -1183,6 +1503,19 @@ if CLIENT_KEYS_FILE:
         sys.exit(1)
 
 
+def presented_key(headers):
+    """The Authorization value a request brings: its header, or, when it has none, its x-api-key, where
+    Anthropic clients send a key, read as the bearer it stands for (v6.63: the engines read Authorization
+    alone, so such a client got a 401 with the right key: anthropic 1.12.1, the AI SDK's provider, Claude
+    Code with ANTHROPIC_API_KEY; anthropic 2.14.0 sends Authorization; 2026-11-30). The door, the wall and
+    the engine get the same value."""
+    value = headers.get("Authorization")
+    if value and value.strip(" \t"):
+        return value
+    key = (headers.get("x-api-key") or "").strip(" \t")
+    return "Bearer " + key if key else value
+
+
 def _upstream_auth(handler):
     """The Authorization value the engine must see on a forwarded request.
 
@@ -1200,10 +1533,20 @@ def _upstream_auth(handler):
         return "Bearer " + key if key else None
     if CLIENT_KEYS and UPSTREAM_API_KEY:
         return "Bearer " + UPSTREAM_API_KEY
-    value = handler.headers.get("Authorization")
+    value = presented_key(handler.headers)
     # v6.38: without the whitespace around it, which is not part of a header's value (RFC 9110,
     # 5.5): SGLang reads it so, vLLM compares the value as it comes
-    return value.strip(" \t") if value else value
+    if not value:
+        return value
+    value = value.strip(" \t")
+    # v6.56: llama.cpp compares the "Bearer " prefix exactly (measured on the Unsloth lane,
+    # 2026-11-12), where the door's rule, SGLang's, admits the scheme in any case. The door has
+    # already compared the key byte for byte (engine_admits: one space, the key after it), so
+    # the scheme's spelling is the one thing still free here: name it as the engine spells it.
+    head, sep, rest = value.partition(" ")
+    if sep and rest and " " not in rest and head != "Bearer" and head.lower() == "bearer":
+        value = "Bearer " + rest
+    return value
 
 
 # The one route the identity wall leaves open: monitoring. Every other route needs a
@@ -1229,7 +1572,8 @@ CLIENT_ROUTE_PREFIXES = ("/v1/", "/health", "/ready", "/metrics")
 CLIENT_ROUTES = SERVER_INFO_ROUTES | frozenset({
     "/generate", "/invocations", "/vertex_generate", "/api/chat", "/api/generate",
     "/tokenize", "/detokenize", "/get_model_info", "/model_info",
-    "/api/tags", "/api/show", "/ping", "/"})
+    "/api/tags", "/api/show", "/ping", "/",
+    "/ocr"})    # the OCR lane's route in LiteLLM's shape (no /v1), relayed like /v1/ocr (v6.69)
 # Without the identity wall, the engine's key is this port's one gate (README), and since
 # v6.34 the proxy applies it before reading a body. The rule is the engine's own, from
 # SGLang's srt/utils/auth.py (decide_request_auth, _check_bearer_token; the same in both
@@ -1246,8 +1590,68 @@ CLIENT_ROUTES = SERVER_INFO_ROUTES | frozenset({
 # generation on an idle engine and was relayed from the network with no key (D02 of the
 # 2026-10-24 security review).
 ENGINE_OPEN_ROUTES = frozenset({"/health", "/ready", "/metrics"})
-# The engine's own refusal, byte for byte, so a client gets the answer it always got.
-ENGINE_401_BODY = b'{"error":"Unauthorized"}'
+# Where the person reading a refusal finds the key. The refusal was the engine's own until v6.62,
+# {"error":"Unauthorized"}, whatever was wrong: Claude Code showed "Failed to authenticate. API Error:
+# 401 {"error":"Unauthorized"}" and opencode "Error: Unauthorized" for a key of another box, one sent
+# with quotes and one sent in x-api-key alike (2026-11-30).
+KEY_WHERE = "The key is on the box, in ~/.config/qwen38/api-key."
+
+
+def key_refusal(headers, key):
+    """Why the key a request carries is refused, and what to send instead. Never a byte of the key, nor
+    of what was sent: that a header holds the right key spelled wrong is said to whoever sent it only,
+    who has it."""
+    value = (headers.get("Authorization") or "").strip(" \t") or (headers.get("x-api-key") or "").strip(" \t")
+    if not value:
+        return ("this port needs the box's API key, and the request carries none. Send it as Authorization: "
+                f"Bearer <key>, or as x-api-key: <key>. {KEY_WHERE}")
+    bare = value[6:] if value[:6].lower() == "bearer" else value
+    # no longer than the key in what a person wraps it in: the pattern's cost is the square of what it reads, and a header
+    # goes to 64 KiB (8.7 s with the interpreter's lock held, every stream still, found in review, 2026-11-30)
+    if len(bare) <= len(key) + 64:
+        bare = re.sub(r"(?:\\[nrt])+$", "", bare.strip(" \t\"'`<>")).strip(" \t\"'`<>")
+    else:
+        bare = ""
+    if hmac.compare_digest(bare.encode("utf-8", "replace"), key.encode("utf-8", "replace")):
+        return ("the key is this box's, but the header around it is not. Send exactly Authorization: Bearer <key>: "
+                "one space, no quotes, nothing after it")
+    if headers.get("Authorization") and not re.match(r"(?i)bearer [^ ]+$", value):
+        return (f"the Authorization header is not of the form Bearer <key>. {KEY_WHERE}")
+    return f"the key sent is not this box's (another box's, or one from before a new installation?). {KEY_WHERE}"
+
+
+# The routes a client adds to the base URL it was given, by what it adds: a 404 whose path is one of them
+# at the wrong place shows a base URL set wrong (v6.63). The engines answer it {"detail":"Not Found"}, and
+# Claude Code, given an address with /v1, "There's an issue with the selected model" (2.1.326, 2026-11-30).
+BASE_ROUTES = frozenset({"chat/completions", "completions", "models", "responses", "embeddings", "messages",
+                         "messages/count_tokens", "ocr"})
+
+
+def base_url_hint(path, host, tls=False):
+    """What to say of a request to this path, when a base URL set wrong explains it: /v1 left out, twice
+    or misplaced, two slashes, the whole route given as the base. None for any other path."""
+    route = path.split("?", 1)[0]
+    parts = [p for p in route.split("/") if p and p != "v1"]
+    tail = "/".join(parts)
+    half = len(parts) // 2
+    if tail not in BASE_ROUTES and len(parts) % 2 == 0 and parts[:half] == parts[half:]:
+        tail = "/".join(parts[:half])           # the route given as the base: the client added it once more
+    if tail not in BASE_ROUTES or route == "/v1/" + tail:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9._:\[\]-]{1,100}", host or ""):
+        host = "<box>:30001"
+    at = f"{'https' if tls else 'http'}://{host}"
+    return (f"there is no {route[:120]} here, but there is /v1/{tail}: the base URL given to this client is not the one it "
+            f"takes. An OpenAI client takes {at}/v1, an Anthropic one (Claude Code) {at}, and each adds its own route to it")
+
+
+def key_error(route, msg):
+    """A 401's body in its route's dialect."""
+    msg = "keepalive-proxy: " + msg
+    if route.startswith("/v1/messages"):
+        return json.dumps({"type": "error", "error": {"type": "authentication_error", "message": msg}}).encode()
+    return json.dumps({"error": {"message": msg, "type": "invalid_request_error", "param": None,
+                                 "code": "invalid_api_key"}}).encode()
 
 
 def engine_admits(authorization, key):
@@ -1290,6 +1694,13 @@ def mask_secrets(node):
         if len(UPSTREAM_API_KEY) >= 8:
             node = node.replace(UPSTREAM_API_KEY, "<masked>")
     return node
+
+
+def mask_text(text):
+    """A text of the engine's as mask_secrets leaves it, and without the key this proxy signs its calls with."""
+    text = mask_secrets(text)
+    key = _door_key() or ""
+    return text.replace(key, "<masked>") if len(key) >= 8 else text
 
 
 def strip_key_fields(data):
@@ -1356,6 +1767,9 @@ _pattern_drop_logged = _LoggedOnce()
 _effort_move_logged = _LoggedOnce()
 _model_rename_logged = _LoggedOnce()
 _effort_off_logged = _LoggedOnce()
+_display_logged = _LoggedOnce()
+_unread_logged = _LoggedOnce()
+_schema_mend_logged = _LoggedOnce()
 
 
 def _prune_patterns(node, dropped, depth=0, abandoned=None):
@@ -1469,6 +1883,43 @@ def route_reasoning_effort(body, path):
         return body, None, None
 
 
+# v6.62: the SGLang lanes whose template reads the reasoning effort itself, "none" included, by the name each serves
+# under: the Inkling 2 Mini lane (its chat_template.jinja at the pinned revision: none is 0.0, its lowest level, and no
+# enable_thinking anywhere). Its "none" made enable_thinking false lost the level, and the lane reasoned at its default.
+EFFORT_NONE_NAMES = frozenset({"inkling-2-mini"})
+
+
+# v6.68: the display a Messages request asks of its thinking. SGLang names two values up to 0.5.23 ("summarized",
+# "omitted": AnthropicThinkingParam, its protocol.py) and answers 400 to a third. Claude Code in a session asks "updates"
+# (2.1.330, captured on 2026-12-01; claude -p asks "omitted"), takes the 400, asks again without it and remembers: two
+# requests of every session were refused, and so was this proxy's own count of their prompts. SGLang 1.0.0 takes it and
+# changes nothing for it: every SGLang sends its reasoning whichever is asked (serving.py).
+MESSAGES_AND_COUNT = ("/v1/messages", "/v1/messages/count_tokens")
+
+
+def thinking_display(body, path):
+    """(the body to forward, True when changed). v6.68: on an SGLang lane, a Messages request whose thinking asks to be
+    displayed as "updates" asks no display, which is what Claude Code sends once it was refused. vLLM takes the value
+    (0.34) or does not read the field (0.30 and before), and llama.cpp does not read it: there, and on any doubt, the
+    body goes as it came."""
+    if not body or path.split("?", 1)[0] not in MESSAGES_AND_COUNT or _SERVED["engine"] in ("vllm", "llamacpp"):
+        return body, False
+    if b'"updates"' not in body or b'"display"' not in body:
+        return body, False              # hot path: two substring scans, no parse
+    try:
+        j = json.loads(body)
+    except Exception:
+        return body, False
+    think = j.get("thinking") if isinstance(j, dict) else None
+    if not isinstance(think, dict) or think.get("display") != "updates":
+        return body, False
+    del think["display"]
+    try:
+        return rewritten(j), True
+    except Exception:
+        return body, False
+
+
 def qwen_effort_none(body, path):
     """(the body to forward, True when changed). v6.37: on a Qwen lane (SGLang serves it), a
     reasoning effort of "none" becomes enable_thinking false, which is how the Qwen chat
@@ -1477,13 +1928,20 @@ def qwen_effort_none(body, path):
     variant, omp's minimal), so a client left on kolibri-1 broke on the next Qwen lane (found
     in review, 2026-10-14). Kolibri's template takes "none": on vLLM, and on any doubt, the
     body goes as it came, but for the Qwen lanes vLLM serves (QWEN_VLLM_NAMES, v6.43), whose
-    template is the flash lane's."""
+    template is the flash lane's, and those llama.cpp serves (QWEN_LLAMACPP_NAMES, v6.55):
+    llama-server turns a top-level "none" into enable_thinking false itself, but hands one in
+    chat_template_kwargs to the template, which refused it (server-common.cpp, b12291; code
+    review of v1.48.0, 2026-11-12), and opencode's Kolibri entry sends it there. v6.62: not on an SGLang
+    lane whose template takes "none" itself (EFFORT_NONE_NAMES, the Inkling 2 Mini lane): the body goes as
+    it came."""
     if not body or not path.split("?", 1)[0] == "/v1/chat/completions":
         return body, False
     if b'"none"' not in body or b'"reasoning_effort"' not in body:
         return body, False
-    if _SERVED["engine"] != "sglang" and not (_SERVED["engine"] == "vllm"
-                                             and set(_SERVED["names"] or ()) & QWEN_VLLM_NAMES):
+    qwen = {"vllm": QWEN_VLLM_NAMES, "llamacpp": QWEN_LLAMACPP_NAMES}.get(_SERVED["engine"], frozenset())
+    if _SERVED["engine"] != "sglang" and not set(_SERVED["names"] or ()) & qwen:
+        return body, False
+    if set(_SERVED["names"] or ()) & EFFORT_NONE_NAMES:
         return body, False
     try:
         j = json.loads(body)
@@ -1563,20 +2021,35 @@ def nemotron_effort(body, path):
 # every other level its full reasoning, its default.
 ORNITH_EFFORTS = {"none": "off", "minimal": "off", "low": "full", "medium": "full",
                   "high": "full", "xhigh": "full", "max": "full"}
+# v6.61: the other lanes whose template reads enable_thinking alone, by the name each serves under, translated the same
+# way: the Liquid AI LFM3 lane (its chat_template.jinja at the pinned revision, read 2026-11-16: enable_thinking, true
+# by default, and no reasoning effort).
+SWITCH_ONLY_NAMES = frozenset({"lfm3-1.7b"})
+
+
+def switch_only_lane(names) -> str | None:
+    """The template family of a lane that reads enable_thinking alone ("Ornith", "LFM3"), by its served names, or None."""
+    for n in names or ():
+        if str(n).startswith("ornith-"):
+            return "Ornith"
+        if n in SWITCH_ONLY_NAMES:
+            return "LFM3"
+    return None
 
 
 def ornith_effort(body, path):
     """(the body to forward, the level translated or None). v6.45: on the Ornith lane (vLLM, a served
-    name starting ornith-), a reasoning effort, top-level or in chat_template_kwargs, becomes what its
-    template reads: enable_thinking false for none and minimal, true for the others. The effort fields
-    go, as on the Nemotron lane. none and minimal win over the request's own enable_thinking, as on
-    the Qwen lanes (qwen_effort_none): omp, as pi-gen.py writes its config, sends enable_thinking true
-    beside its level, and its minimal reasoned in full (found in review, 2026-10-22). With a level that
-    keeps the reasoning, a request that names enable_thinking itself keeps its choice. Any other level,
-    any other lane, any doubt: the body goes as it came."""
+    name starting ornith-), and since v6.61 on the Liquid AI LFM3 lane (SWITCH_ONLY_NAMES), a reasoning
+    effort, top-level or in chat_template_kwargs, becomes what its template reads: enable_thinking false
+    for none and minimal, true for the others. The effort fields go, as on the Nemotron lane. none and
+    minimal win over the request's own enable_thinking, as on the Qwen lanes (qwen_effort_none): omp, as
+    pi-gen.py writes its config, sends enable_thinking true beside its level, and its minimal reasoned in
+    full (found in review, 2026-10-22). With a level that keeps the reasoning, a request that names
+    enable_thinking itself keeps its choice. Any other level, any other lane, any doubt: the body goes as
+    it came."""
     if not body or path.split("?", 1)[0] != "/v1/chat/completions" or b'"reasoning_effort"' not in body:
         return body, None
-    if _SERVED["engine"] != "vllm" or not any(str(n).startswith("ornith-") for n in _SERVED["names"]):
+    if _SERVED["engine"] != "vllm" or not switch_only_lane(_SERVED["names"]):
         return body, None
     try:
         j = json.loads(body)
@@ -1603,6 +2076,104 @@ def ornith_effort(body, path):
         return rewritten(j), level
     except Exception:
         return body, None
+
+
+# The Qwen4 35B-A3B lane (decisions 1703 and 1707, 2026-12-04): Qwen's tokenizer for Qwen4 (its encoding_qwen4.py, which
+# the lane serves with, read at the pinned revision) reads reasoning_effort and takes xhigh, high, low and off alone: any
+# other level raises ("unsupported reasoning_effort value"), medium included, which most clients send by default, as the
+# family's Jinja template did on SGLang 1.0.0 (a 400, "Unexpected reasoning effort medium. Supported efforts are xhigh,
+# high, low and off.", measured 2026-12-04). The box maps the levels clients send onto those four as SGLang's cookbook for
+# Qwen4 does (its table of levels, read 2026-12-04): none off, minimal and low low, medium and high high (the tokenizer's
+# own level when none is named), xhigh, max and ultra xhigh. SGLang's qwen4 image maps them the same way itself; the
+# proxy's translation also settles a request whose enable_thinking disagrees with its level, which the tokenizer refuses.
+QWEN4_EFFORTS = {"none": "off", "off": "off", "minimal": "low", "low": "low", "medium": "high", "high": "high",
+                 "xhigh": "xhigh", "max": "xhigh", "ultra": "xhigh"}
+
+
+def qwen4_lane(names) -> bool:
+    """Whether the lane that serves is Qwen4's, by its served names (qwen4-35b-a3b)."""
+    return any(str(n).startswith("qwen4-") for n in names or ())
+
+
+def qwen4_effort(body, path):
+    """(the body to forward, the level translated or None). On the Qwen4 lane (a served name starting qwen4-), a reasoning
+    effort, top-level or in chat_template_kwargs, becomes the level its tokenizer takes, written in chat_template_kwargs:
+    SGLang's own enum has no "off" and would refuse it at the top, and its copy in chat_template_kwargs is the one the
+    tokenizer reads. enable_thinking and the level must agree, or the tokenizer raises ("conflict thinking settings"): an
+    off level wins over the request's own enable_thinking, which becomes false (SGLang's reasoning parser reads it), as
+    none wins on the Ornith lane; with a level that keeps the reasoning, a request that sends enable_thinking
+    false keeps its choice and the level goes. Any other lane, route, level or shape, any doubt: the body goes as it came."""
+    if not body or path.split("?", 1)[0] != "/v1/chat/completions" or b'"reasoning_effort"' not in body:
+        return body, None
+    if not qwen4_lane(_SERVED["names"]):
+        return body, None
+    try:
+        j = json.loads(body)
+    except Exception:
+        return body, None
+    if not isinstance(j, dict):
+        return body, None
+    kw = j.get("chat_template_kwargs")
+    if kw is None:
+        kw = {}
+    elif not isinstance(kw, dict):
+        return body, None
+    level = kw["reasoning_effort"] if kw.get("reasoning_effort") is not None else j.get("reasoning_effort")
+    if not isinstance(level, str) or level not in QWEN4_EFFORTS:
+        return body, None
+    j.pop("reasoning_effort", None)
+    if QWEN4_EFFORTS[level] == "off":
+        # enable_thinking false beside it, which the tokenizer takes with off: SGLang's reasoning parser reads
+        # enable_thinking, and without it took the whole answer for reasoning (the real Qwen4-35B-A3B, 2026-12-04)
+        kw["enable_thinking"] = False
+        kw["reasoning_effort"] = "off"
+    elif kw.get("enable_thinking") is False:
+        kw.pop("reasoning_effort", None)
+    else:
+        kw["reasoning_effort"] = QWEN4_EFFORTS[level]
+    j["chat_template_kwargs"] = kw
+    try:
+        return rewritten(j), level
+    except Exception:
+        return body, None
+
+# v6.70 (decision 1714): Qwen's card for Qwen4 gives two sampling sets, one with the reasoning (temperature 1.0, top_p 0.95,
+# top_k 20, min_p 0, presence_penalty 0, repetition_penalty 1.0: the checkpoint's generation_config.json holds the first
+# three, which SGLang applies to a request that sets none, and SGLang's own defaults the rest) and one without it
+# (temperature 0.7, top_p 0.80, top_k 20, min_p 0, presence_penalty 1.5, repetition_penalty 1.0). SGLang takes a request's
+# value first, then the checkpoint's, then its own, field by field (ChatCompletionRequest.to_sampling_params, read in the
+# lane's image on 2026-12-04), and has no fallback for presence_penalty: the three values that differ, written in a request
+# that turns the reasoning off, give the second set whole. On the chat route only: SGLang's Anthropic route carries
+# temperature, top_p and top_k alone into the request it builds, never a presence_penalty.
+QWEN4_NO_THINK_SAMPLING = {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}
+QWEN4_SAMPLING_FIELDS = ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty",
+                         "repetition_penalty")
+
+
+def qwen4_sampling(body, path):
+    """(the body to forward, whether it was filled). On the Qwen4 lane, a /v1/chat/completions request whose
+    chat_template_kwargs turn the reasoning off (enable_thinking false, which qwen4_effort writes beside an off level, run
+    before it) and which sets none of QWEN4_SAMPLING_FIELDS (a null is none) gets QWEN4_NO_THINK_SAMPLING. A request that
+    sets any of them chose its sampling and goes as it came, as any other lane, route, shape or doubt does."""
+    if not body or path.split("?", 1)[0] != "/v1/chat/completions" or b'"enable_thinking"' not in body:
+        return body, False
+    if not qwen4_lane(_SERVED["names"]):
+        return body, False
+    try:
+        j = json.loads(body)
+    except Exception:
+        return body, False
+    if not isinstance(j, dict) or not isinstance(j.get("chat_template_kwargs"), dict):
+        return body, False
+    if j["chat_template_kwargs"].get("enable_thinking") is not False:
+        return body, False
+    if any(j.get(k) is not None for k in QWEN4_SAMPLING_FIELDS):
+        return body, False
+    j.update(QWEN4_NO_THINK_SAMPLING)
+    try:
+        return rewritten(j), True
+    except Exception:
+        return body, False
 
 # OpenAI documents top_logprobs as "an integer between 0 and 20". SGLang declares it
 # Optional[int] with no constraint at all (checked in the served image: both
@@ -1876,6 +2447,87 @@ def sanitize_tool_schemas(body, path):
     return rewritten(j), dropped
 
 
+# And what its check_schema (Draft 2020-12, whatever draft a schema names) refuses of the schemas that other
+# drafts and other languages write, each a 400 to every request of the session (v6.63): an array of schemas
+# under items (draft 7's tuple, what zod writes of z.tuple), a boolean exclusiveMinimum or exclusiveMaximum
+# (OpenAPI 3.0), a null required or properties (a nil slice or map of Go's), a required on the property
+# itself (draft 3). Each is written in 2020-12's words, its meaning kept; a schema 2020-12 takes is never
+# touched, and its body goes on byte for byte (the prefix cache reads the tools first).
+SCHEMA_MARKS = re.compile(rb'"items"\s*:\s*\[|"exclusiveM(?:in|ax)imum"\s*:\s*(?:true|false)'
+                          rb'|"required"\s*:\s*(?:null|true|false)|"properties"\s*:\s*null')
+SCHEMA_MAPS = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
+SCHEMA_LISTS = ("prefixItems", "anyOf", "oneOf", "allOf")
+SCHEMA_ONES = ("items", "additionalItems", "additionalProperties", "not", "if", "then", "else", "contains",
+               "propertyNames", "unevaluatedItems", "unevaluatedProperties")
+
+
+def _mend_schema(node, mended, depth=0):
+    """Write one schema, and those inside it, in 2020-12's words, in place. Only where a schema stands: a
+    property may be named items or required, and a default or an enum holds data."""
+    if not isinstance(node, dict) or depth > 48:
+        return
+    if isinstance(node.get("items"), list) and "prefixItems" not in node:
+        new = {}
+        for k, v in node.items():
+            if k == "items":
+                if v:
+                    new["prefixItems"] = v
+            elif k == "additionalItems":
+                new["items"] = v            # what follows the tuple, whose word is items there
+            else:
+                new[k] = v
+        node.clear()
+        node.update(new)
+        mended.add("items")
+    for word, bound in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+        if isinstance(node.get(word), bool):
+            limit = node.get(bound)
+            if node[word] and isinstance(limit, (int, float)) and not isinstance(limit, bool):
+                node[word] = node.pop(bound)
+            else:
+                del node[word]              # false, or true of no bound: no limit of its own
+            mended.add(word)
+    if "required" in node and (node["required"] is None or isinstance(node["required"], bool)):
+        del node["required"]                # a property's own, true, was read by the schema that holds it
+        mended.add("required")
+    if "properties" in node and node["properties"] is None:
+        node["properties"] = {}
+        mended.add("properties")
+    props = node.get("properties")
+    if isinstance(props, dict):
+        named = [name for name, sub in props.items() if isinstance(sub, dict) and sub.get("required") is True]
+        have = node.get("required", [])
+        if named and isinstance(have, list):
+            node["required"] = have + [name for name in named if name not in have]
+    for key in SCHEMA_MAPS:
+        if isinstance(node.get(key), dict):
+            for sub in node[key].values():
+                _mend_schema(sub, mended, depth + 1)
+    for key in SCHEMA_LISTS:
+        if isinstance(node.get(key), list):
+            for sub in node[key]:
+                _mend_schema(sub, mended, depth + 1)
+    for key in SCHEMA_ONES:
+        _mend_schema(node.get(key), mended, depth + 1)
+
+
+def mend_tool_schemas(body, path):
+    """(the body to forward, the words mended in its tools' schemas). The same bytes for a body with none
+    of the marks, unparsed, and for one whose schemas need none of it."""
+    if not body or not path.startswith("/v1/") or not SCHEMA_MARKS.search(body):
+        return body, ()
+    try:
+        j = json.loads(body)
+    except Exception:
+        return body, ()
+    if not isinstance(j, dict):
+        return body, ()
+    mended = set()
+    for schema in _tool_param_schemas(j):
+        _mend_schema(schema, mended)
+    return (rewritten(j), tuple(sorted(mended))) if mended else (body, ())
+
+
 def _image_dims(raw):
     """(width, height) from the first bytes of an image, or None.
 
@@ -1938,9 +2590,11 @@ def _image_tokens(w, h):
     2026-09-12). Every oversize refusal this box has ever logged happened in a
     session with images in context.
     """
-    f = MEDIA_PATCH_PX
     if w <= 0 or h <= 0:
         return None
+    if set(_SERVED.get("names") or ()) & INKLING_VISION_NAMES:
+        return -(-w // INKLING_PATCH_PX) * -(-h // INKLING_PATCH_PX) + INKLING_WRAP_TOKENS
+    f = MEDIA_PATCH_PX
     wb = max(f, int(round(w / f)) * f)
     hb = max(f, int(round(h / f)) * f)
     if wb * hb > MEDIA_MAX_PIXELS:
@@ -1969,6 +2623,19 @@ def _media_payload(block):
         data = src.get("data")
         return data if isinstance(data, str) else None
     return None
+
+
+# v6.62: the Inkling 2 Mini lane's vision geometry, its own (SGLang's multimodal/inkling2/image_processing.py in the image
+# the lane pins: count_tokens_for_image, a patch of 40 pixels, no rescale, no longest edge). One token per 40-pixel cell,
+# each side rounded up, plus 3 around it, and nothing clamps the size: measured through the proxy on the reference box
+# (2026-11-24), the prompt tokens with and without a plain PNG of 64x64, 1000x1000, 1280x720, 4096x4096, 6000x6000 and
+# 8000x6000 were 7, 628, 579, 10,612, 22,503 and 30,003, the formula's to the token. The Qwen-VL sizing charged it
+# 16,386 at most: past about 26 megapixels it undercounted, the case the wedge guard exists for (code review of v1.59.0).
+# An image whose header the parser does not read is still charged _image_ceiling() there, which bounds nothing on this
+# lane; the four formats clients send (JPEG, PNG, GIF, WebP) are all read, and measured exactly.
+INKLING_VISION_NAMES = frozenset({"inkling-2-mini"})
+INKLING_PATCH_PX = 40
+INKLING_WRAP_TOKENS = 3
 
 
 def _image_ceiling():
@@ -2115,6 +2782,52 @@ RESPONSES_MEDIA_PARTS = {"input_image": ("image_url", "image_url"), "input_file"
                          "input_audio": ("input_audio", "input_audio")}
 
 
+# A /v1/responses prompt is counted as its JSON text (v6.63): the engine's count routes take no input items,
+# and judged by its size it was a token a byte where a wedge is possible. On the 27B's 1M window a Codex
+# session of 820 kB, about 200,000 tokens, read "about ~820044 tokens" and was refused, where 2.5 MB of the
+# same text passed on /v1/chat/completions (Codex 0.144.4 and a fake engine, 2026-11-30). The text is an
+# upper count of the prompt: JSON writes a newline and a quote in two characters and names every field,
+# the template writes a few marks around an item; what it writes around the tools, more than their JSON
+# holds, is counted by their JSON twice, and what it adds by itself by these.
+RESPONSES_OVERHEAD = 1024               # the template's own words: the tools' instructions, the turn it opens
+RESPONSES_ITEM = 8                      # its marks around one item
+
+
+def _responses_media_tokens(kind, payload):
+    """What a /v1/responses media part costs, as _media_tokens prices a block of its kind."""
+    if isinstance(payload, dict):
+        payload = payload.get("url") or payload.get("data")
+    if kind != "image_url" or not isinstance(payload, str):
+        return _media_tokens({"type": kind})
+    # SGLang takes a bare base64 string as an image too: its header is read the same way
+    url = payload if payload.startswith("data:") or "://" in payload else "data:;base64," + payload
+    return _media_tokens({"type": kind, "image_url": {"url": url}})
+
+
+def responses_text(j, media):
+    """A /v1/responses request's prompt as one text for the engine to count, its media priced into media[0]
+    and left out, with what the template adds; None when the engine holds a part of it (an earlier
+    response, an item by its id)."""
+    items = j.get("input")
+    if items is None or j.get("previous_response_id") or j.get("conversation") \
+            or any(isinstance(i, dict) and i.get("type") == "item_reference" for i in (items if isinstance(items, list) else ())):
+        return None
+
+    def strip(v):
+        if isinstance(v, list):
+            return [strip(x) for x in v]
+        if not isinstance(v, dict):
+            return v
+        kind, field = RESPONSES_MEDIA_PARTS.get(v["type"], (None, None)) if isinstance(v.get("type"), str) else (None, None)
+        if kind:
+            media[0] += _responses_media_tokens(kind, v.get(field))
+            return {"type": v["type"]}
+        return {k: strip(x) for k, x in v.items()}
+    media[0] += RESPONSES_OVERHEAD + RESPONSES_ITEM * (len(items) if isinstance(items, list) else 1)
+    parts = [strip(j[k]) for k in ("instructions", "input", "tools", "tools") if j.get(k) is not None]
+    return json.dumps(parts, ensure_ascii=False)
+
+
 def uncountable_media(body, path):
     """(tokens, bytes): what the media of a /v1/responses or /generate body cost, by
     _media_tokens, and how many bytes of the body their payloads are. (0, 0) for any other."""
@@ -2219,7 +2932,8 @@ def warmup_hold(est, pool):
 def tokenize_count(body, path):
     """Exact prompt length from the engine's own count: /v1/messages/count_tokens for
     the Anthropic dialect (see _anthropic_for_count), /tokenize for the others (chat
-    template applied to messages and tools), media priced from their headers on both.
+    template applied to messages and tools; on llama.cpp, its own chat count route, or
+    its /tokenize's content for a prompt), media priced from their headers on both.
     None when nothing exact is possible for THIS body (malformed, unknown shape,
     rejected by the engine with a 4xx): the caller then judges it by its size
     (NOCOUNT_CHARS_PER_TOKEN). Raises
@@ -2242,6 +2956,10 @@ def tokenize_count(body, path):
                 req["tools"] = j["tools"]
         elif isinstance(j.get("prompt"), (str, list)):
             req["prompt"] = j["prompt"]
+        elif path.split("?")[0] == "/v1/responses":
+            req["prompt"] = responses_text(j, media)
+            if req["prompt"] is None:
+                return None
         elif (path.split("?")[0] == "/generate"
               and not any(j.get(k) for k in ("image_data", "video_data", "audio_data"))):
             # The native shape (2026-10-16): judged by its size alone, a body of digits went
@@ -2253,6 +2971,18 @@ def tokenize_count(body, path):
             req["prompt"] = j["text"]
         else:
             return None
+        if _SERVED["engine"] == "llamacpp" and route == "/tokenize":
+            # v6.55: llama-server's /tokenize reads "content" alone and answers {"tokens": [...]}: asked with messages
+            # or a prompt it answered an empty list, so no body was counted on that lane and its size decided, a token
+            # a byte past 241,172 bytes (code review of v1.48.0, 2026-11-12). A chat body has its own count route there,
+            # which applies the chat template and tokenizes as a generation does (handle_count_tokens,
+            # server-context.cpp, b12291 and b12316); a prompt is its /tokenize content, with the special tokens a
+            # completion adds.
+            if "messages" in req:
+                route, field = "/v1/chat/completions/input_tokens", "input_tokens"
+            else:
+                route, field = "/tokenize", "tokens"
+                req = {"content": req["prompt"], "add_special": True}
         payload = rewritten(req)
         key = _api_key()
     except Exception:
@@ -2273,13 +3003,21 @@ def tokenize_count(body, path):
     except Exception:
         return None
     try:
-        n = int(json.loads(raw.decode()).get(field, -1))
+        got = json.loads(raw.decode()).get(field, -1)
+        # llama-server's /tokenize gives the tokens themselves, the others their count
+        n = len(got) if field == "tokens" and isinstance(got, list) else int(got)
     except Exception:
         return None
     return n + media[0] if n >= 0 else None
 
 
 _POOL = {"tokens": None, "window": None, "ts": 0.0}
+
+
+def fresh(ts, ttl):
+    """Whether what was read at ts (time.time()) is younger than ttl. An age below zero, after a clock
+    set back, is none: what it dates is read again instead of kept for the length of the jump."""
+    return 0 <= time.time() - ts < ttl
 
 
 def invalidate_pool():
@@ -2421,17 +3159,35 @@ def _vllm_facts(key, timeout):
         names = tuple(m["id"] for m in rows)
         note_engine(names, owner)
         _SERVED.update(names=names, engine=owner, window=served_window(rows), ts=time.time())
+    if rows and owner == "llamacpp":
+        # v6.55: llama.cpp publishes no KV cache gauge. Its window is one request's, the context of a slot, which
+        # /v1/models says (meta.n_ctx) and past which the engine refuses a prompt itself ("exceeds the available
+        # context size", server-context.cpp, b12291 and b12316): no prompt wedges it. Its pool is what it holds for
+        # all its requests, the windows of its slots (/props total_slots), as SGLang's pool is the cache its requests
+        # share. Read as one slot's window, a prompt got 92 % of that window (241,172 of 262,144), under the flash
+        # ceiling the other flash lanes keep, and a wedge looked possible where none is: every body past 241,172 bytes
+        # was then judged by its bytes (code review of v1.48.0, 2026-11-12). Slots that share one window (-kvu) say
+        # nothing else on /props, so their pool reads as large; the engine still refuses past its window. No /props,
+        # one slot.
+        w = served_window(rows)
+        try:
+            req = urllib.request.Request(UPSTREAM + "/props", headers={"Authorization": f"Bearer {key}"})
+            slots = json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode()).get("total_slots")
+        except Exception:
+            slots = None
+        slots = slots if isinstance(slots, int) and not isinstance(slots, bool) and 0 < slots <= 4096 else 1
+        return w * slots, w
     return vllm_pool_facts(text, models)
 
 
 def pool_tokens():
     follow_engine_restarts()
-    if _POOL["tokens"] and time.time() - _POOL["ts"] < 600:
+    if _POOL["tokens"] and fresh(_POOL["ts"], 600):
         return _POOL["tokens"]
     try:
         try:
-            if _INFO_ROUTE["path"] is None and _SERVED["engine"] == "vllm":
-                # v6.39: this engine has neither of SGLang's info routes (vLLM): its own facts
+            if _INFO_ROUTE["path"] is None and _SERVED["engine"] in CLOSE_ABORTS:
+                # v6.39: this engine has neither of SGLang's info routes (vLLM, llama.cpp): its own facts
                 raise urllib.error.HTTPError(UPSTREAM, 404, "no SGLang info route", None, None)
             info = _server_info(_api_key(), POOL_READ_TIMEOUT_S)
         except urllib.error.HTTPError as e:
@@ -2440,7 +3196,7 @@ def pool_tokens():
             # v6.37: no SGLang info route at all, as on vLLM (the Kolibri lane), which says
             # both on /metrics and /v1/models; an engine with neither stays unmeasured.
             n, w = _vllm_facts(_api_key(), POOL_READ_TIMEOUT_S)
-            if _SERVED["engine"] != "vllm":
+            if _SERVED["engine"] not in CLOSE_ABORTS:
                 # not the vLLM engine the route was noted on: one that took the port with no unit
                 # start seen (a proxy that names none) kept the pool unread, then this read gave
                 # the vLLM engine's pool for it. Its facts are dropped and its routes asked again
@@ -2483,7 +3239,7 @@ def served_vocab():
     engine turns every request carrying one of these fields into another 8-second probe,
     and a guard against a denial of service becomes one."""
     follow_engine_restarts()            # v6.37: a lane switch drops the last engine's vocabulary
-    if time.time() - _VOCAB["ts"] < (3600 if _VOCAB["size"] else 60):
+    if fresh(_VOCAB["ts"], 3600 if _VOCAB["size"] else 60):
         return _VOCAB["size"]
     _VOCAB["ts"] = time.time()          # claimed before the probe, so a failure counts
     # The served name: vLLM refuses any other with a 404 before it looks at logit_bias (SGLang
@@ -2538,8 +3294,9 @@ def served_vocab():
 # probe above worked; an id at or past the vocabulary is refused only once it is known.
 TOKEN_ID_FIELDS = ("stop_token_ids", "input_ids")
 # The smallest vocabulary of a lane this proxy fronts: Kolibri's 128,000 (the Qwen lanes have
-# 248,320, the Nemotron ones 131,072; config.json of each checkpoint, 2026-10-16). An id under
-# it is in every one of them. Until the served vocabulary is learned (served_vocab, which a busy,
+# 248,320, the Nemotron ones 131,072; config.json of each checkpoint, 2026-10-16), LFM2.5 24B-A2B's
+# 128,000 too (its config.json at the pinned revision, 2026-11-16), Inkling 2 Mini's 201,024 above it
+# (its config.json at the pinned revision, 2026-11-24). An id under it is in every one of them. Until the served vocabulary is learned (served_vocab, which a busy,
 # paused or restarting engine leaves at 0), an id at or past it waits for a retry (503) instead
 # of being relayed on trust: the guard stood down there, and one such id takes the scheduler
 # down (found in review, 2026-10-16).
@@ -3354,7 +4111,7 @@ def served_models():
     The whole list, because a lane that advertises an alias next to its path should
     answer to both, and the first one is the name the answers carry."""
     follow_engine_restarts()
-    if _SERVED["names"] and time.time() - _SERVED["ts"] < 600:
+    if _SERVED["names"] and fresh(_SERVED["ts"], 600):
         return _SERVED["names"]
     try:
         key = _api_key()
@@ -3381,12 +4138,16 @@ def served_models():
 
 
 def served_window(rows) -> int:
-    """The window the engine says on /v1/models (max_model_len, which vLLM gives): the first row that says one, 0 when
-    none does. Read with the names, so the one-prompt ceiling decides on the list it was read with (v6.54), and the one
-    reader of it here (vllm_pool_facts reads the window through it too)."""
+    """The window the engine says on /v1/models (max_model_len, which vLLM gives, or the context of a llama.cpp slot,
+    meta.n_ctx, v6.55): the first row that says one, 0 when none does. Read with the names, so the one-prompt ceiling
+    decides on the list it was read with (v6.54), and the one reader of it here (vllm_pool_facts reads the window
+    through it too)."""
     for row in rows or []:
         if isinstance(row, dict) and isinstance(row.get("max_model_len"), int):
             return max(0, row["max_model_len"])
+        meta = row.get("meta") if isinstance(row, dict) and row.get("owned_by") == "llamacpp" else None
+        if isinstance(meta, dict) and isinstance(meta.get("n_ctx"), int):
+            return max(0, meta["n_ctx"])
     return 0
 
 
@@ -3492,6 +4253,87 @@ def strip_rid(body, path=""):
     except Exception as e:
         raise RidUnreadable(type(e).__name__) from e
 
+# The media a lane's model does not read, in an Anthropic conversation (v6.63). Claude Code reads a PDF as
+# a document block in the tool's result, for any model whose name it does not know (2.1.326). No engine of
+# this repo reads one: SGLang refuses the request (its union of blocks has none: v0.5.21, the flash and
+# Inkling nightlies, main on 2026-11-30), vLLM and llama.cpp drop it and the model answers of a file it never
+# saw. The block stays in the conversation, so on SGLang every turn after it was refused, /compact too: the
+# session was over. An image is the same on a lane whose model reads text only: "Model only supports text
+# input" (SGLang's LFM2.5 lane), "is not a multimodal model" (vLLM), a 500 (llama.cpp), each turn again.
+# The engine's refusal cannot be told by its words: SGLang's is cut before it names the block. So what the
+# model cannot read is said to it in a block's place, the same words each time (the prefix cache reads them).
+TEXT_ONLY_NAMES = frozenset({"kolibri-1", "lfm2.5-24b-a2b", "lfm3-1.7b", "qwen3.8-flash-next-unsloth"})
+UNREAD = {
+    "document": "[A document ({type}) was here. It was left out: the model this box serves cannot read that format. To "
+                "read the file, convert it to text first, for example with `pdftotext -layout FILE -`.]",
+    "image": "[An image ({type}) was here. It was left out: the model this box serves now reads text only, so what the "
+             "image shows is not known.]"}
+
+
+def _unread_block(block):
+    """A media block as the text said in its place; a document that is text already, as that text."""
+    source = block.get("source") if isinstance(block.get("source"), dict) else {}
+    kind = source.get("media_type")
+    text = source.get("data") if source.get("type") == "text" else None
+    if not isinstance(text, str) or block.get("type") != "document":
+        kind = kind if isinstance(kind, str) and re.fullmatch(r"[\w.+-]{1,40}/[\w.+-]{1,80}", kind) else "a file"
+        text = UNREAD[block["type"]].format(type=kind)
+    return {"type": "text", "text": text, **({"cache_control": block["cache_control"]} if "cache_control" in block else {})}
+
+
+def _prompted_again(content, at):
+    """Whether the person wrote again after the media block at this place of their last message. Claude
+    Code sends what they write after a refused turn in the same message, so a media that was refused
+    stays in the last one: two texts after it, its own turn's reminders aside, are a later turn's."""
+    return sum(1 for b in content[at + 1:] if isinstance(b, dict) and b.get("type") == "text"
+               and isinstance(b.get("text"), str) and b["text"].strip()
+               and not b["text"].lstrip().startswith("<system-reminder>")) >= 2
+
+
+def unread_media(body, path):
+    """(the body to forward, the kinds of media said in words). On the Anthropic routes: what a tool
+    gave back at once, what the person sent once their turn is over. What they send now is the engine's
+    to refuse, in its own words, so that they know it was not read."""
+    if not body or path.split("?", 1)[0] not in ("/v1/messages", "/v1/messages/count_tokens"):
+        return body, ()
+    kinds = {"document"} if b'"document"' in body else set()
+    if b'"image"' in body:
+        try:
+            names = served_models()
+        except EngineUnreachable:
+            names = ()                  # asked again once the engine is back (_served_name)
+        if names and set(names) <= TEXT_ONLY_NAMES:
+            kinds.add("image")
+    if not kinds:
+        return body, ()
+    try:
+        j = json.loads(body)
+    except Exception:
+        return body, ()
+    messages = j.get("messages") if isinstance(j, dict) else None
+    if not isinstance(messages, list):
+        return body, ()
+    said = set()
+
+    def unread(block):
+        return isinstance(block, dict) and isinstance(block.get("type"), str) and block["type"] in kinds
+
+    def swap(block):
+        said.add(block["type"])
+        return _unread_block(block)
+    last = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"), default=-1)
+    for i, m in enumerate(messages):
+        content = m.get("content") if isinstance(m, dict) else None
+        if not isinstance(content, list):
+            continue
+        for at, block in enumerate(content):
+            if isinstance(block, dict) and block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+                block["content"] = [swap(b) if unread(b) else b for b in block["content"]]
+            elif unread(block) and (i < last or _prompted_again(content, at)):
+                content[at] = swap(block)
+    return (rewritten(j), tuple(sorted(said))) if said else (body, ())
+
+
 def route_model_name(body, path):
     """(the body to forward, the name it replaced or None). On vLLM only, which answers 404
     to a model it does not serve where SGLang answers any name: a body naming another model
@@ -3548,7 +4390,8 @@ def route_model_name(body, path):
 # key it once carried as a second lock is also the cockpit's login, which is root on a box, SECURITY.md):
 # the pair port takes the pair's routes only, and this box's own key admits them to its engine.
 LANE_NAMES = frozenset({"qwen3.8-27b", "qwen3.8-flash-next", "qwen3.8-flash-next-fp4", "ornith-1.5-122b",
-                        "nemotron-3.5-bolt", "nemotron-3.5-super-vl", "kolibri-1"})
+                        "nemotron-3.5-bolt", "nemotron-3.5-super-vl", "kolibri-1", "qwen3.8-flash-next-unsloth",
+                        "lfm2.5-24b-a2b", "lfm3-1.7b", "inkling-2-mini", "qwen4-35b-a3b"})
 PAIR_FILE = os.path.expanduser(os.environ.get("QWEN38_PAIR_FILE") or "~/.config/qwen38/pair.json")
 PAIR_DIR = os.path.join(os.path.dirname(PAIR_FILE), "pair")
 # made by pair.py, a directory renamed into place whole: a certificate never meets another key
@@ -3940,25 +4783,22 @@ def _pair_read_whole(r, cap):
 
 
 def _cockpit_base():
-    """Where this box's cockpit answers: its unit's COCKPIT_BIND and COCKPIT_PORT, 127.0.0.1 for a bind on every
-    interface (QWEN38_COCKPIT_URL names it outright, the tests)."""
+    """Where this box's cockpit answers: on the box's own loopback, whatever address it was given besides (since v1.59.1),
+    at its unit's COCKPIT_PORT (QWEN38_COCKPIT_URL names it outright, the tests). Asked at the tailnet address it was given,
+    a pair's tile was mute while Tailscale was down (2026-12-01)."""
     url = os.environ.get("QWEN38_COCKPIT_URL")
     if url:
         return url.rstrip("/")
-    bind, port = "127.0.0.1", "30090"
+    port = "30090"
     try:
         with open(COCKPIT_UNIT_FILE, encoding="utf-8") as f:
             for line in f:
-                m = re.match(r'\s*Environment="?COCKPIT_(BIND|PORT)=([^"\s]+)', line)
-                if m and m.group(1) == "BIND":
-                    bind = m.group(2)
-                elif m:
-                    port = m.group(2)
+                m = re.match(r'\s*Environment="?COCKPIT_PORT=([^"\s]+)', line)
+                if m:
+                    port = m.group(1)
     except OSError:
         pass
-    if bind in ("0.0.0.0", "::", "*", ""):
-        bind = "127.0.0.1"
-    return f"http://{'[' + bind + ']' if ':' in bind else bind}:{port}"
+    return f"http://127.0.0.1:{port}"
 
 
 _COCKPIT = {"cookie": None}
@@ -3982,6 +4822,13 @@ def _cockpit_get(path):
             key = _door_key()
             if not key:
                 raise OSError("this box cannot read its own key")
+            # it proves first that it holds this box's key: what answers on the loopback may be a tunnel to another box's
+            # cockpit, and this key would have gone there (review of v1.60.0)
+            nonce = os.urandom(16).hex()
+            with _cockpit_opener().open(urllib.request.Request(base + "/api/health", headers={"X-Alzeo-Prove": nonce}), timeout=5) as r:
+                proof = json.loads(r.read(1 << 16).decode()).get("proof")
+            if not hmac.compare_digest(str(proof).encode(), hmac.new(key.encode(), b"alzeo cockpit " + nonce.encode(), "sha256").hexdigest().encode()):
+                raise OSError("what answers on its port does not prove it is this box's cockpit")
             req = urllib.request.Request(base + "/api/login", data=json.dumps({"key": key}).encode(),
                                          headers={"Content-Type": "application/json"}, method="POST")
             with _cockpit_opener().open(req, timeout=5) as r:
@@ -4340,6 +5187,18 @@ def pair_spread_of(peer):
 
 
 SYSTEMONE_ALIASES = ("jev-latest", "jev-preview", "jev-1.13.0")
+# v6.60: the SGLang lanes System One does not serve on, by the name each serves under: the Liquid AI LFM2.5 24B-A2B
+# lane, whose chat template ends every generation prompt with "<think>" and reads neither enable_thinking nor a
+# reasoning effort (its chat_template.jinja at the pinned revision, read 2026-11-16). The one token System One reads
+# is then the first of a thought, never an option's label, whatever it asks: the answers would be noise said as a
+# decision.
+# v6.62: the Inkling 2 Mini lane, whose card says that its lowest reasoning effort does not turn the reasoning off
+# (Thinking Machines' model card at the pinned revision): the same.
+SYSTEMONE_REFUSED_NAMES = frozenset({"lfm2.5-24b-a2b", "inkling-2-mini"})
+# v6.70: a Qwen4 lane (its served name starts qwen4-, decision 1713). Its first token after an empty thought could be a
+# label (Qwen's encoder ends a prompt with the reasoning off on "<think></think>", the answer right after it), but nothing
+# of System One is measured on it, and its two levers write Qwen3.8's format, where Qwen4's encoder writes a client's
+# text as text: the answer prefix after "\n</think>\n\n", the thought closed by it. Refused until a study measures it.
 
 
 def systemone_model(requested):
@@ -4358,6 +5217,11 @@ def systemone_model(requested):
         # name its model is worse than a wait.
         raise SystemOneHold("this lane has not named itself yet: GET /v1/models did not answer, so no "
                             "answer here could say which model produced it; retry in a few seconds")
+    if _SERVED["engine"] == "llamacpp":
+        # v6.55: its option labels are read off top_logprobs as SGLang gives them, which llama.cpp gives otherwise, and
+        # nothing here was measured on it: the lanes it serves on are named, as on vLLM
+        raise SystemOneUsage(f"System One serves on the 27B and the flash lanes (SGLang): this box serves "
+                             f"{names[0]} on llama.cpp now. Load one of those lanes from the cockpit.", plain=False)
     if _SERVED["engine"] == "vllm":
         # v6.37: its option labels are measured on the Qwen tokenizer, and the Kolibri lane's
         # engine caps top_logprobs far below the fan-out's (it failed as a 502 there). vLLM caps
@@ -4365,6 +5229,14 @@ def systemone_model(requested):
         # the lanes it does serve on, not "a Qwen lane", which the Flash FP4-Local lane is.
         raise SystemOneUsage(f"System One serves on the 27B and the flash lanes (SGLang): this box serves "
                              f"{names[0]} on vLLM now. Load one of those lanes from the cockpit.", plain=False)
+    if qwen4_lane(names):
+        raise SystemOneUsage(f"System One serves on the 27B and the flash lanes (SGLang): this box serves "
+                             f"{names[0]} now, a Qwen4 lane on which it is not measured yet. Load one of those lanes "
+                             f"from the cockpit.", plain=False)
+    if set(names) & SYSTEMONE_REFUSED_NAMES:
+        raise SystemOneUsage(f"System One serves on the 27B and the flash lanes (SGLang): this box serves "
+                             f"{names[0]} now, whose chat template begins every answer with its reasoning, so its first "
+                             f"token is never an option's label. Load one of those lanes from the cockpit.", plain=False)
     if requested in SYSTEMONE_ALIASES or requested in names:
         return names[0] if requested in SYSTEMONE_ALIASES else requested
     raise SystemOneUsage(f"Unknown model: {requested}", plain=False)
@@ -4957,7 +5829,7 @@ def _stop_engines(targets):
     # A vLLM request still waiting for its first byte closes now: closing is its abort, with no round
     # trip, and it waited for abort_all's 404 before, up to ABORT_TIMEOUT_S of prefill more on an engine
     # under the very pressure the floor fights (code review, 2026-10-26).
-    vllm = [h for h in targets if (getattr(h, "_upstream_engine", "") or _SERVED["engine"]) == "vllm"
+    vllm = [h for h in targets if (getattr(h, "_upstream_engine", "") or _SERVED["engine"]) in CLOSE_ABORTS
             and h._upstream_sock() is not None]
     for h in vllm:
         h._stop_waiting()
@@ -5149,8 +6021,15 @@ def unit_sets_rid_override():
 
 _UNIT_FACTS = {"ts": -1e9, "texts": None}
 _UNIT_FACTS_LOCK = threading.Lock()
-_SLOTS_FLAG = re.compile(r"(?<![\w-])--max-(?:running-requests|num-seqs)(?:=|[ \t]+)(\d+)(?![\w.])")
+# v6.55: a llama.cpp lane's command says each otherwise, llama-server having none of these flags: its requests at once
+# with -np, and its checkpoint in the path of its model (-m, a GGUF of the Hugging Face cache's snapshot of the pinned
+# revision; its draft's, -md, is another flag)
+_SLOTS_FLAG = re.compile(r"(?<![\w-])(?:--max-(?:running-requests|num-seqs)|-np)(?:=|[ \t]+)(\d+)(?![\w.])")
 _REVISION_FLAG = re.compile(r"(?<![\w-])--revision(?:=|[ \t]+)([0-9a-f]{40})(?![0-9A-Za-z])")
+# v6.57: one revision of a GGUF repository holds every quantization of the model, and the Unsloth lane serves two of
+# them under one name (v1.49.0): the checkpoint of llama-server's -m is the file in the snapshot, said as the 40
+# hexadecimal characters the pair carries, the SHA-1 of the revision and the file's path in it
+_GGUF_FLAG = re.compile(r"(?<![\w-])-m[ \t]+\S*?/snapshots/([0-9a-f]{40})/([^\s'\"]+)")
 # What this box says it serves when no unit says it (a proxy run by hand, the tests): a checkpoint's revision, 40
 # hexadecimal characters, or nothing, and a box that says nothing shares no model with the other (decision 1018).
 PAIR_CHECKPOINT = (os.environ.get("PAIR_CHECKPOINT") or "").strip().lower()
@@ -5235,17 +6114,20 @@ def unit_slots():
 
 
 def revision_in(texts):
-    """The checkpoint's revision an engine's command names (--revision, 40 hexadecimal characters; a draft model's
-    --speculative-draft-model-revision is another flag), or None when it names none, or two."""
+    """The checkpoint's revision an engine's command names (--revision, 40 hexadecimal characters, or for llama-server's
+    -m the SHA-1 of its snapshot's revision and the file's path in it, v6.57; a draft model's
+    --speculative-draft-model-revision and llama-server's -md are other flags), or None when it names none, or two."""
     found = {m.group(1) for x in texts for m in _REVISION_FLAG.finditer(x)}
+    found |= {hashlib.sha1(f"{m.group(1)}/{m.group(2)}".encode()).hexdigest() for x in texts for m in _GGUF_FLAG.finditer(x)}
     return found.pop() if len(found) == 1 else None
 
 
-_SERVED_FLAG = re.compile(r"(?<![\w-])--served-model-name(?:=|[ \t]+)([A-Za-z0-9][\w.:/+-]*)")
+_SERVED_FLAG = re.compile(r"(?<![\w-])--(?:served-model-name|alias)(?:=|[ \t]+)([A-Za-z0-9][\w.:/+-]*)")
 
 
 def names_in(texts):
-    """The names an engine's command serves its model under (--served-model-name)."""
+    """The names an engine's command serves its model under (--served-model-name; --alias on llama-server, which has
+    no --served-model-name, v6.55)."""
     return frozenset(m.group(1) for x in texts for m in _SERVED_FLAG.finditer(x))
 
 
@@ -5442,11 +6324,62 @@ def sse_error_openai(msg, kind="corrupted_output", code=None):
     return b"data: " + data.encode() + b"\n\n"
 
 
-# Role 1's keepalives. Anthropic dialect: the official ping event. OpenAI dialect: an
-# AUTHENTIC empty chunk (choices: []), because client stall detectors (opencode/AI SDK,
-# deaths measured at ~140-180 s) ignore comments.
+# Role 1's keepalives, one for each route's dialect (v6.63). Anthropic: the official ping event.
+# Chat: an AUTHENTIC chunk, because client stall detectors (opencode/AI SDK, deaths measured at
+# ~140-180 s) ignore comments, with one empty delta: until v6.62 its choices were [], and the
+# commonest loop there is, chunk.choices[0].delta.content, raised an IndexError on the first one
+# (openai-python 3.60.0 and 2.54.0, 2026-11-30). Completions: the same in that route's shape.
 KA_ANTHROPIC = b'event: ping\ndata: {"type": "ping"}\n\n'
-KA_OPENAI = b'data: {"id":"keepalive","object":"chat.completion.chunk","created":0,"model":"keepalive","choices":[]}\n\n'
+KA_COMMENT = b": keepalive\n\n"
+KA_RESPONSES = b'event: keepalive\ndata: {"type":"keepalive"}\n\n'
+KA_CHAT_ROUTES = ("/v1/chat/completions", "/chat/completions", "/invocations")      # the second, llama-server's own
+
+
+def ka_openai(model="keepalive", text=False):
+    """The keepalive chunk of a chat stream, or of a /v1/completions one (text), under the model its
+    request named: the first chunk names the whole answer in a client that puts the chunks together."""
+    choice = {"index": 0, "text": "", "finish_reason": None, "logprobs": None} if text else \
+             {"index": 0, "delta": {}, "finish_reason": None}
+    return b"data: " + json.dumps({"id": "keepalive", "object": "text_completion" if text else "chat.completion.chunk",
+                                   "created": 0, "model": model, "choices": [choice]},
+                                  separators=(",", ":")).encode() + b"\n\n"
+
+
+KA_OPENAI = ka_openai()
+# The model a body names, read on its raw bytes (a body can be megabytes): in JSON a quote inside a
+# string is escaped, so this is a key of the body's, the top one's as clients write it, first.
+MODEL_KEY = re.compile(rb'"model"\s*:\s*("(?:[^"\\]|\\.){0,200}")')
+
+
+def asked_model(body):
+    """The model a request's body names, for its keepalives ("keepalive" when it names none)."""
+    m = MODEL_KEY.search(body or b"")
+    try:
+        return str(json.loads(m.group(1))) if m else "keepalive"
+    except ValueError:
+        return "keepalive"
+
+
+def keepalive_for(route, model="keepalive", begun=False, agent=""):
+    """Role 1's keepalive for a stream of this route. /v1/responses has no empty event its clients
+    take before response.created: openai-python's .stream() raised "Expected to have received
+    `response.created`" on any event there, and the AI SDK called a chat chunk an error at any time
+    (3.60.0 and 6.0.174, 2026-11-30). So a comment until the engine's first event went out (begun),
+    which every SSE parser skips, and after it the typed event OpenAI's own server sends. Codex reads
+    its streams with an idle timer (300 s) that only an event resets, and skips a type it does not
+    know (0.144.4): it gets the event from the start. A route with a shape of its own (/generate)
+    gets the comment."""
+    if route.startswith("/v1/messages"):
+        return KA_ANTHROPIC
+    if route in KA_CHAT_ROUTES:
+        return ka_openai(model)
+    if route == "/v1/completions":
+        return ka_openai(model, text=True)
+    if route == "/v1/responses":
+        return KA_RESPONSES if begun or (agent or "").lower().startswith("codex") else KA_COMMENT
+    return KA_COMMENT
+
+
 # Decision 1031 (2026-11-04): a request the other box of a pair sent on, ended here by order (this box's Abort all, its
 # memory floor, a stop of its lane's unit), is said so to that box before the cut, and it binds nothing (decision
 # 1019): a 503 with PAIR_ENDED when no byte of an answer went out, else, in a stream already open, that stream's own
@@ -5494,6 +6427,12 @@ MAX_REMOTE_CONN = int(os.environ.get("PROXY_MAX_REMOTE_CONN", "256") or 0)
 CLIENT_HEADER_S = float(os.environ.get("CLIENT_HEADER_S", "30") or 0)
 
 
+# How long a connection past a ceiling stays open after its 503, and how many at once do: one
+# descriptor each, and no thread.
+TURNED_AWAY_S = 1.0
+TURNED_AWAY_MAX = 32
+
+
 def _peek(sock):
     """The next byte a client sent, left in place, b"" once it ended its side. Under TLS (the pair port,
     QWEN38_TLS_CERT) the socket under TLS is peeked at: a box whose client left ends its connection to the
@@ -5530,6 +6469,10 @@ def _counted_peer(addr):
 # 2026-10-24, was 952 bytes (Claude Code, 21 headers): 64 KiB is 69 times that. Past it the peer
 # gets 431 and its connection ends. Loopback is not counted.
 HEADER_BYTES_MAX = int(os.environ.get("HEADER_BYTES_MAX", str(64 * 1024)) or 0)
+
+
+class _BadBody(Exception):
+    """A chunked body that cannot be taken: the status to answer and why, 0 when its caller left."""
 
 
 class _HeadersOverBudget(Exception):
@@ -5596,8 +6539,25 @@ class Server(ThreadingHTTPServer):
         self._conn_lock = threading.Lock()
         self._conn_open = {}            # address -> connections open from it, network peers only
         self._conn_counted = set()      # the connections counted there, released once they end
-        self._conn_refusal_logged = 0.0
+        self._conn_refusal_logged = None
+        self._turned_away = collections.deque()     # (when to close it, the connection), the oldest first
         super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        return self._accept()
+
+    def _accept(self):
+        """The next connection. With no descriptor left, accept() fails at once and the connection stays
+        in the queue: serve_forever came back to it in a loop with no pause, a core at 100 % and not a
+        line in the journal (measured, 2026-11-30). A pause, and a line a minute."""
+        try:
+            return self.socket.accept()
+        except OSError as e:
+            if e.errno in (errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM):
+                _say_once_a_minute("no descriptor", f"a connection waits: {e.strerror} (the connections open here reached the "
+                                                    f"limit of the proxy's descriptors, LimitNOFILE in its unit)")
+                time.sleep(0.2)
+            raise
 
     def _conn_release(self, addr):
         with self._conn_lock:
@@ -5618,17 +6578,60 @@ class Server(ThreadingHTTPServer):
                     self._conn_open[addr] = self._conn_open.get(addr, 0) + 1
                     self._conn_counted.add(request)
             if full:
-                if time.time() - self._conn_refusal_logged >= 60:    # one line a minute, not one a connection
-                    self._conn_refusal_logged = time.time()
+                now = time.monotonic()
+                if self._conn_refusal_logged is None or now - self._conn_refusal_logged >= 60:    # one line a minute
+                    self._conn_refusal_logged = now
                     log(f"{addr} REFUSED a connection: past {MAX_CONN_PER_ADDRESS} open from one address "
                         f"or {MAX_REMOTE_CONN} from the network (PROXY_MAX_CONN_PER_ADDRESS, PROXY_MAX_REMOTE_CONN)")
-                self.shutdown_request(request)
+                self._turn_away(request)
                 return
         try:
             super().process_request(request, client_address)
         except BaseException:
             self._conn_end(request, addr)
             raise
+
+    def _turn_away(self, request):
+        """A connection past a ceiling, told so by the accept loop, with no thread and no wait (v6.63): a
+        503 its client can read, where it found the connection closed on it ("Empty reply from server",
+        curl, 2026-11-30). Closed a little later: closed at once, a request on its way would be answered
+        with a reset, and the reset would take the 503 back. Under TLS nothing is said: its handshake is
+        another thread's."""
+        try:
+            request.setblocking(False)
+            if not isinstance(request, ssl.SSLSocket):
+                body = json.dumps({"error": {"type": "overloaded", "code": "too_many_connections", "message":
+                                             f"keepalive-proxy: too many connections are open here from this address "
+                                             f"(at most {MAX_CONN_PER_ADDRESS}) or from the network (at most {MAX_REMOTE_CONN}): "
+                                             f"try again once some have ended, or raise PROXY_MAX_CONN_PER_ADDRESS or "
+                                             f"PROXY_MAX_REMOTE_CONN on the box (docs/clients.md)"}}).encode()
+                request.send(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 2\r\n"
+                             b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                request.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        self._turned_away.append((time.monotonic() + TURNED_AWAY_S, request))
+        self._close_turned_away(keep=TURNED_AWAY_MAX)
+
+    def _close_turned_away(self, keep=None):
+        """Close those whose time is over, and the oldest past `keep`."""
+        now = time.monotonic()
+        while self._turned_away and (self._turned_away[0][0] <= now
+                                     or (keep is not None and len(self._turned_away) > keep)):
+            _, request = self._turned_away.popleft()
+            try:
+                while request.recv(65536):      # what it sent is dropped, unread bytes being a reset
+                    pass
+            except (OSError, ValueError):
+                pass
+            self.shutdown_request(request)
+
+    def service_actions(self):
+        self._close_turned_away()               # serve_forever's, at each of its turns, 0.5 s apart at most
+
+    def server_close(self):
+        super().server_close()
+        self._close_turned_away(keep=0)
 
     def _conn_end(self, request, addr):
         with self._conn_lock:
@@ -5682,7 +6685,7 @@ class PairServer(Server):
     from_network = True
 
     def get_request(self):
-        conn, addr = self.socket.accept()
+        conn, addr = self._accept()
         tls = (pair_conf() or {}).get("tls")
         if not tls:
             conn.close()
@@ -5889,7 +6892,12 @@ class H(BaseHTTPRequestHandler):
         # route: SGLang aborts by prefix, and their rids "0" to "f" ended every generation here (found in reviews,
         # 2026-11-03); nor vLLM's X-Request-Id
         not_its_own = self._rid_not_its_own()
+        # X-Conversation-Id stays at the door (v6.56): llama-server attaches a request carrying it to a resumable
+        # stream, which stops when the stream is cancelled and never when its connection closes (server-stream.cpp,
+        # b12291), so a client that left, and the memory floor's stop, left it generating to its end. Nothing here
+        # reads it, and SGLang and vLLM ignore it.
         h = {k: v for k, v in self.headers.items() if k.lower() not in HOP and k.lower() != PAIR_HOP.lower()
+             and k.lower() not in ("x-conversation-id", "x-api-key")   # its key goes on as Authorization (presented_key)
              and not (k.lower().startswith("x-override-") and (k.lower() != "x-override-rid" or not_its_own))
              and not (not_its_own and k.lower() == "x-request-id")}
         auth = _upstream_auth(self)
@@ -5903,8 +6911,10 @@ class H(BaseHTTPRequestHandler):
         return h
 
     def _open(self, body):
+        # a HEAD is asked as the GET it is the head of (v6.63): the engines answer 405 to HEAD on most routes
+        method = "GET" if self.command == "HEAD" else self.command
         req = urllib.request.Request(UPSTREAM + self.path, data=body,
-                                     headers=self._hdrs(), method=self.command)
+                                     headers=self._hdrs(), method=method)
         self._upstream_req = req            # _watch_client ends req.upstream
         # v6.37: whose request this is (_abort_upstream). Read again when unknown: a pool read
         # that failed on the way here drops the lane's facts, and an abandoned Kolibri stream
@@ -5918,7 +6928,7 @@ class H(BaseHTTPRequestHandler):
         self._upstream_engine = _SERVED["engine"]
         # GETs are metadata and always fast; a generation may legitimately take
         # tens of minutes before its first byte (cold giant prefill).
-        timeout = UPSTREAM_GET_TIMEOUT_S if self.command == "GET" else None
+        timeout = UPSTREAM_GET_TIMEOUT_S if method == "GET" else None
         try:
             self._upstream_resp = _UPSTREAM_OPENER.open(req, timeout=timeout)
             return self._upstream_resp, None, None
@@ -5936,7 +6946,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
         if self.command in ("POST", "PUT", "PATCH") and not getattr(self, "_body_read", False):
             self._linger()
 
@@ -5950,8 +6961,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.flush()
             self.connection.shutdown(socket.SHUT_WR)
             self.connection.settimeout(idle_s)
-            end = time.time() + total_s
-            while time.time() < end and self.connection.recv(65536):
+            end = time.monotonic() + total_s
+            while time.monotonic() < end and self.connection.recv(65536):
                 pass
         except OSError:
             pass
@@ -5981,17 +6992,24 @@ class H(BaseHTTPRequestHandler):
         """The engine is not there (stopped, crashed, restarting, loading): say exactly that,
         503 with Retry-After, never a size refusal (30/08: a restarting engine made the size
         fallback call a 68k-token request "~409k tokens"). quiet: once a minute in the journal."""
+        why = why_unreachable(exc)
         if quiet:
-            _say_once_a_minute("engine unreachable, pair list", f"engine unreachable: {exc} (the other box's reads of "
+            _say_once_a_minute("engine unreachable, pair list", f"engine unreachable: {why} (the other box's reads of "
                                                                 f"this box's list are written once a minute)")
         else:
-            log(f"engine unreachable: {exc}")
-        msg = (f"keepalive-proxy: the engine behind {UPSTREAM} is not answering ({exc}). "
-               f"{engine_gone_reason()}; this request was NOT refused for its size. Retry it "
-               f"unchanged once GET {UPSTREAM}/health answers 200.")
+            log(f"engine unreachable: {why}")
+        msg, retry = self._gone_words(why)
         body = json.dumps({"type": "error", "error": {"type": "engine_unavailable", "message": msg}}).encode()
-        try: self._answer(503, {"Content-Type": "application/json", "Retry-After": "30"}, body)
+        try: self._answer(503, {"Content-Type": "application/json", **retry}, body)
         except Exception: pass
+
+    def _gone_words(self, why):
+        """(the message, its Retry-After header if any) of an engine that does not answer. Never the engine's
+        own address, which is no client's: one on another machine was told to ask its own 127.0.0.1:30000."""
+        words, retry = engine_gone()
+        return (f"keepalive-proxy: this box's engine is not answering ({why}). {words}. This request was NOT refused "
+                f"for its size: send it again, unchanged, once GET /health on this address answers 200.",
+                {"Retry-After": retry} if retry else {})
 
     def _warming(self):
         """The pool of a restarted engine is not measured yet and this prompt is too big to
@@ -6013,7 +7031,7 @@ class H(BaseHTTPRequestHandler):
             # ...or its lane was stopped by order: the other box is told, and binds nothing (decision 1031)
             died_by_order = bool(self._pair_hop()) and unit_stopping_by_order()
         if herr.code in (502, 503, 504):
-            self._unavailable(f"it answered HTTP {herr.code}, as it does while starting or shutting down", quiet)
+            self._unavailable(answered_status(herr.code, raw), quiet)
             self._done(f"503 engine unreachable (upstream {herr.code})", quiet=quiet); return
         headers = dict(herr.headers)
         if 300 <= herr.code < 400:
@@ -6024,6 +7042,12 @@ class H(BaseHTTPRequestHandler):
             for k in [k for k in headers if k.lower() == "location"]:
                 u = urllib.parse.urlsplit(headers[k])
                 headers[k] = urllib.parse.urlunsplit(("", "", u.path or "/", u.query, ""))
+        hint = base_url_hint(self.path, self.headers.get("Host"), bool(TLS_CERT)) if herr.code == 404 else None
+        if hint:
+            log(f"{self._peer} {self.path.split('?')[0]}: a base URL set wrong, said to its client")
+            code, raw = self._base_url_error(hint)
+            self._answer(code, {"Content-Type": "application/json"}, raw)
+            self._done("404 base url" if code == 404 else "400 base url"); return
         if died_by_order:
             headers[PAIR_ENDED] = "order"
             if getattr(self, "_held_sse", False):
@@ -6033,6 +7057,16 @@ class H(BaseHTTPRequestHandler):
         try: self._answer(herr.code, headers, raw)
         except Exception: pass
         self._done(f"{herr.code} upstream")
+
+    def _base_url_error(self, hint):
+        """(status, body) of base_url_hint's words, in the dialect its path asks for: a 404, but a 400 on the
+        Anthropic one, since Claude Code shows its own words for a 404 ("There's an issue with the selected
+        model"), whatever the answer says, and a 400's message as it is (2.1.326, 2026-11-30)."""
+        msg = "keepalive-proxy: " + hint
+        if "/messages" in self.path.split("?", 1)[0]:
+            return 400, json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": msg}}).encode()
+        return 404, json.dumps({"error": {"message": msg, "type": "invalid_request_error", "param": None,
+                                          "code": "base_url"}}).encode()
 
     def _answer(self, status, headers, body):
         """An answer the proxy writes itself: as it is, or, in a stream the proxy opened while
@@ -6066,24 +7100,62 @@ class H(BaseHTTPRequestHandler):
             if k.lower() not in RESPONSE_DROP: self.send_header(k, v)
         self.send_header("Connection", "close")
         self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Transfer-Encoding", "chunked")
+        # v6.63: an HTTP/1.0 client reads no chunks (RFC 9112, 6.1): it got their sizes as part of the
+        # answer. Its answer ends with the connection.
+        self._plain_out = getattr(self, "request_version", "HTTP/1.1") in ("HTTP/0.9", "HTTP/1.0")
+        if not self._plain_out:
+            self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
 
     def _chunk(self, b):
         if b:
-            self.wfile.write(b"%x\r\n" % len(b) + b + b"\r\n"); self.wfile.flush()
+            self.wfile.write(b if getattr(self, "_plain_out", False) else b"%x\r\n" % len(b) + b + b"\r\n")
+            self.wfile.flush()
+
+    def _end_silent(self, silence):
+        """Role 3: the end of a stream whose engine said nothing for MAX_SILENCE_S, an explicit error
+        event in its route's dialect. On the OpenAI routes the connection is then cut, with no last
+        chunk, as for an engine's cut: until v6.62 they got no event and a clean end, and a client
+        took the part it had, or nothing at all, for the whole answer (2026-11-30)."""
+        msg = f"upstream silent for {silence:.0f}s, request dropped"
+        anthropic = self.path.startswith("/v1/messages")
+        try: self._chunk(sse_error(msg) if anthropic else sse_error_openai(msg, "upstream_silent"))
+        except Exception: pass
+        if anthropic:
+            self._finish()
+            return
+        self._say_ended_by_order()      # to the other box of a pair, which reads a bare cut as its engine's death
+        self.close_connection = True
+        try: self.connection.shutdown(socket.SHUT_RDWR)
+        except Exception: pass
+
+    def _keepalive(self):
+        """Role 1's keepalive for this request's stream, as it stands now (keepalive_for)."""
+        return keepalive_for(self.path.split("?", 1)[0], getattr(self, "_ka_model", "keepalive"),
+                             getattr(self, "_first", None) is not None,
+                             self.headers.get("User-Agent") if getattr(self, "headers", None) else "")
 
     def _finish(self):
-        try: self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
+        try:
+            if not getattr(self, "_plain_out", False):
+                self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
         except Exception: pass
         try: self.connection.shutdown(socket.SHUT_WR)   # clean EOF toward the client
         except Exception: pass
 
     # ---- relay -------------------------------------------------------------
+    def _say_arrow(self, n):
+        """The journal's line of a request that came, once: the cockpit's Traffic reads its size there."""
+        arrow, self._arrow = getattr(self, "_arrow", None), None
+        if arrow:
+            log(f"{arrow}{n}b")
+
     def _done(self, outcome, quiet=False):
         """The request's outcome, and its journal line unless quiet: the tile's reads every 5 s, written on both
         boxes, pushed a paired box's real requests out of the 800 lines the cockpit reads in about 34 minutes
         (found in review, 2026-11-03)."""
+        self._say_arrow(0)
         self._ended = True
         _gen_discard(self)
         with _GEN_LOCK:
@@ -6099,14 +7171,14 @@ class H(BaseHTTPRequestHandler):
             l = f"{self._last:.1f}s" if getattr(self, "_last", None) is not None else "never"
             st = f" [{self._bytes}b relayed, first event at {f}, last at {l}]"
         if not quiet:
-            log(f"{getattr(self, '_peer', '?')} {self.command} {self.path.split('?')[0]} {outcome} in {time.time()-self._t0:.1f}s{st}")
+            log(f"{getattr(self, '_peer', '?')} {self.command} {self.path.split('?')[0]} {outcome} in {time.monotonic()-self._t0:.1f}s{st}")
 
     def _note_gave_up(self, outcome: str) -> None:
         """Role 9: a client that left a long prompt without an answer, kept for RESEND_WINDOW_S."""
         fp = getattr(self, "_prompt_fp", None)
         if not fp or outcome not in GAVE_UP_OUTCOMES or getattr(self, "_first", None) is not None:
             return
-        now = time.time()
+        now = time.monotonic()
         waited = now - self._t0
         if waited < RESEND_MIN_S:
             return
@@ -6120,7 +7192,7 @@ class H(BaseHTTPRequestHandler):
         """Role 9: the same long prompt again, soon after its client left it without an answer."""
         with _GAVE_UP_LOCK:
             g = _GAVE_UP.get(self._prompt_fp)
-            if not g or time.time() - g["t"] > RESEND_WINDOW_S or g.get("resent"):
+            if not g or time.monotonic() - g["t"] > RESEND_WINDOW_S or g.get("resent"):
                 return
             g["resent"] = True
             secs, n = g["secs"], g["n"]
@@ -6149,7 +7221,7 @@ class H(BaseHTTPRequestHandler):
                             _rid_override_honoured = (rid == forced)
                             # v6.37: on vLLM the rid is never used (closing stops it), and the
                             # SGLang advice below was a wrong lead in its journal
-                            if (getattr(self, "_upstream_engine", "") or _SERVED["engine"]) != "vllm":
+                            if (getattr(self, "_upstream_engine", "") or _SERVED["engine"]) not in CLOSE_ABORTS:
                                 log("this engine honours x-override-rid: an abandoned request "
                                     "can be aborted before it produces anything"
                                     if _rid_override_honoured else
@@ -6174,7 +7246,7 @@ class H(BaseHTTPRequestHandler):
         if forced and _rid_override_honoured is True:
             return forced
         if (forced and _rid_override_honoured is None and unit_sets_rid_override()
-                and (getattr(self, "_upstream_engine", "") or _SERVED["engine"]) != "vllm"):
+                and (getattr(self, "_upstream_engine", "") or _SERVED["engine"]) not in CLOSE_ABORTS):
             return forced           # the serving unit sets the override (2026-10-17)
         if observed and self.path.split("?")[0] in RID_PROOF_ROUTES:
             return observed         # engine ignored the override: its own id is the rid
@@ -6315,15 +7387,16 @@ class H(BaseHTTPRequestHandler):
         # v6.37: the engine this request was sent to, noted when it was (_open): the lane's
         # facts can be dropped meanwhile (a pool read that failed), and an abandoned Kolibri
         # stream then took SGLang's way, an /abort_request vLLM answers 404 and a drain.
-        if (getattr(self, "_upstream_engine", "") or _SERVED["engine"]) == "vllm":
+        engine = getattr(self, "_upstream_engine", "") or _SERVED["engine"]
+        if engine in CLOSE_ABORTS:
             # vLLM stops a request whose connection closes, the stream and the plain answer
-            # alike (measured 2026-10-14): closing is the abort, and draining would only keep
-            # its generation going for nobody. The socket is shut down here, before any
-            # close(): close() waits for the pump's read, which on a stream still prefilling
-            # returns with the first token only (48.5 s at 128K), and vLLM saw nothing until.
+            # alike (measured 2026-10-14), and so does llama.cpp (v6.55): closing is the abort, and
+            # draining would only keep its generation going for nobody. The socket is shut down here,
+            # before any close(): close() waits for the pump's read, which on a stream still
+            # prefilling returns with the first token only (48.5 s at 128K), and vLLM saw nothing until.
             self._aborted = True
             self._shut_upstream()
-            log(f"closing the upstream: vLLM stops what it generates for it ({why})")
+            log(f"closing the upstream: {'llama.cpp' if engine == 'llamacpp' else 'vLLM'} stops what it generates for it ({why})")
             return True
         rid = self._abortable_rid()
         if not rid:
@@ -6590,8 +7663,9 @@ class H(BaseHTTPRequestHandler):
         if self._hold_until is None:
             if engine_answers():
                 return False
-            self._hold_until = time.time() + HOLD_MAX_S
-            self._held_from = time.time()
+            self._held_from = time.monotonic()
+            self._hold_until = self._held_from + HOLD_MAX_S
+            self._held_vocab = _VOCAB["ts"]         # what was learned of the lane before: judged again once it is over
             self._hold_rounds = 0
             log(f"{self._peer} holding: the engine does not answer ({why[:120]}) and its unit is on its "
                 f"way back; this request waits for it, at most {HOLD_MAX_S:.0f}s")
@@ -6602,7 +7676,6 @@ class H(BaseHTTPRequestHandler):
                 log(f"{self._peer} the engine answers and failed this request {HOLD_ROUNDS_MAX} more "
                     f"times ({why[:120]}); not waiting any longer")
                 return False
-        anthropic = self.path.startswith("/v1/messages")
         if streamed and not getattr(self, "_held_sse", False):
             # the 200 and the stream's headers now, then role 1's keepalives: a client hears
             # from the proxy at once, as it does during a long prefill
@@ -6612,19 +7685,19 @@ class H(BaseHTTPRequestHandler):
             self._held_sse = True
         next_ka = 0.0
         pause = self._hold_rounds > 0           # a pause before the engine is asked again
-        while time.time() < self._hold_until:
+        while time.monotonic() < self._hold_until:
             if streamed:
-                if time.time() >= next_ka:
-                    try: self._chunk(KA_ANTHROPIC if anthropic else KA_OPENAI)
+                if time.monotonic() >= next_ka:
+                    try: self._chunk(self._keepalive())
                     except Exception:
                         self._caller_left = True; return False
-                    next_ka = time.time() + KEEPALIVE_S
+                    next_ka = time.monotonic() + KEEPALIVE_S
             elif self._client_left():
                 self._caller_left = True; return False
             if pause:
                 pause = False
             elif engine_answers():
-                log(f"{self._peer} the engine answers again after {time.time() - self._held_from:.0f}s held; relaying")
+                log(f"{self._peer} the engine answers again after {time.monotonic() - self._held_from:.0f}s held; relaying")
                 return True
             if not engine_coming():
                 log(f"{self._peer} the engine's unit is no longer on its way back; not waiting for it")
@@ -6736,7 +7809,7 @@ class H(BaseHTTPRequestHandler):
         # already begun could orphan its generation (sglang#35255, in neither image served
         # here), so the watch starts once the engine has kept the stream waiting. The times
         # count from the request going out.
-        start = time.time()
+        start = time.monotonic()
         if done.wait(min(1.0, KEEPALIVE_S)):
             return
         sock = self.connection
@@ -6746,12 +7819,11 @@ class H(BaseHTTPRequestHandler):
             poller.register(sock, select.POLLIN)
         except (OSError, ValueError):
             peek = False                 # its keepalives still go, on done.wait() ticks
-        anthropic = self.path.startswith("/v1/messages")
         next_ka = start + KEEPALIVE_S
         while not done.is_set():
             if self._stopped_while_routed(done):
                 return
-            now = time.time()
+            now = time.monotonic()
             if now - start >= MAX_SILENCE_S:
                 self._silent_before_head = now - start
                 self._end_upstream(done, f"the engine has not answered in {now - start:.0f}s")
@@ -6766,7 +7838,7 @@ class H(BaseHTTPRequestHandler):
                             self._held_sse = True
                             log(f"{self._peer} the engine has not answered in {now - start:.0f}s: stream "
                                 f"opened, keepalives until it does")
-                        self._chunk(KA_ANTHROPIC if anthropic else KA_OPENAI)
+                        self._chunk(self._keepalive())
                     except Exception:
                         self._caller_left = True
                 if getattr(self, "_caller_left", False):
@@ -6775,10 +7847,10 @@ class H(BaseHTTPRequestHandler):
                     return
                 next_ka = now + KEEPALIVE_S
             if not peek:
-                done.wait(min(KEEPER_TICK_S, max(0.0, next_ka - time.time())))
+                done.wait(min(KEEPER_TICK_S, max(0.0, next_ka - time.monotonic())))
                 continue
             try:
-                readable = poller.poll(min(KEEPER_TICK_S, max(0.0, next_ka - time.time())) * 1000)
+                readable = poller.poll(min(KEEPER_TICK_S, max(0.0, next_ka - time.monotonic())) * 1000)
             except OSError:
                 return
             if done.is_set():
@@ -6800,10 +7872,10 @@ class H(BaseHTTPRequestHandler):
 
     def _drain_detached(self, resp):
         """Read an abandoned response to its end in the background: see DRAIN_MAX_S."""
-        t0 = time.time()
+        t0 = time.monotonic()
         def go():
             try:
-                while time.time() - t0 < DRAIN_MAX_S:
+                while time.monotonic() - t0 < DRAIN_MAX_S:
                     if not resp.read1(65536):
                         break
             except Exception:
@@ -6811,7 +7883,7 @@ class H(BaseHTTPRequestHandler):
             finally:
                 try: resp.close()
                 except Exception: pass
-                log(f"drained an abandoned {self.path.split('?')[0]} for {time.time()-t0:.0f}s")
+                log(f"drained an abandoned {self.path.split('?')[0]} for {time.monotonic()-t0:.0f}s")
         threading.Thread(target=go, daemon=True).start()
 
     def _relay_inner(self, resp):
@@ -6947,7 +8019,7 @@ class H(BaseHTTPRequestHandler):
                 try: resp.close()
                 except Exception: pass
             else:
-                drain_t0[0] = time.time()
+                drain_t0[0] = time.monotonic()
                 drain.set()
 
             def unblock():
@@ -7006,7 +8078,7 @@ class H(BaseHTTPRequestHandler):
                         # same as the zombie would have, the log stays clean, and the
                         # slot is released when the generation ends instead of being
                         # held by a request whose state no longer exists.
-                        if time.time() - drain_t0[0] > DRAIN_MAX_S:
+                        if time.monotonic() - drain_t0[0] > DRAIN_MAX_S:
                             log(f"drain ceiling reached after {DRAIN_MAX_S:.0f}s, "
                                 f"dropping the socket for {self.path.split('?')[0]}")
                             break
@@ -7050,7 +8122,7 @@ class H(BaseHTTPRequestHandler):
                 # raising, and Python 3.14 warns of it at compile time (PEP 765)
                 if drain.is_set():
                     log(f"drained an abandoned {self.path.split('?')[0]} for "
-                        f"{time.time() - drain_t0[0]:.0f}s")
+                        f"{time.monotonic() - drain_t0[0]:.0f}s")
                     try: resp.close()
                     except Exception: pass
                 elif not cut and not ours():
@@ -7071,7 +8143,7 @@ class H(BaseHTTPRequestHandler):
                 try: resp.close()
                 except Exception: pass
             else:
-                drain_t0[0] = time.time()
+                drain_t0[0] = time.monotonic()
                 drain.set()
                 spool.clear()               # drained, never written: what waited freed (the 4th review of v1.44.0)
 
@@ -7091,7 +8163,6 @@ class H(BaseHTTPRequestHandler):
             self._done("CLIENT TOO SLOW")
 
         anthropic = self.path.startswith("/v1/messages")
-        ka_bytes = KA_ANTHROPIC if anthropic else KA_OPENAI
         silence = 0.0
         died = False                        # vLLM ended the stream on its engine's death: no "ok" (the delta's review)
         while True:
@@ -7111,11 +8182,8 @@ class H(BaseHTTPRequestHandler):
                 if silence >= MAX_SILENCE_S:
                     log(f"upstream silent for {silence:.0f}s, dropping the request")
                     drop_upstream("upstream silent")
-                    if anthropic:
-                        try: self._chunk(sse_error(f"upstream silent for {silence:.0f}s, request dropped"))
-                        except Exception: pass
-                    self._finish(); self._done("DROPPED upstream silent"); return
-                try: self._chunk(ka_bytes)
+                    self._end_silent(silence); self._done("DROPPED upstream silent"); return
+                try: self._chunk(self._keepalive())
                 except Exception:
                     if spool.over:
                         cut_too_slow(); return  # the upstream is the pump's to end (the 2nd review of v1.44.0)
@@ -7142,7 +8210,7 @@ class H(BaseHTTPRequestHandler):
                 try: resp.close()
                 except Exception: pass
                 self._done("UPSTREAM CUT"); return
-            now = time.time() - self._t0
+            now = time.monotonic() - self._t0
             if self._first is None: self._first = now
             self._last = now; self._bytes += len(val)
             if kind == "x":
@@ -7190,7 +8258,7 @@ class H(BaseHTTPRequestHandler):
 
     # ---- verbs -------------------------------------------------------------
     def _handle_inner(self, with_body):
-        self._t0 = time.time()
+        self._t0 = time.monotonic()
         self._peer = f"{self.client_address[0]}:{self.client_address[1]}"
         self._bytes = 0; self._first = None; self._last = None
         self._tool_calls = {}; self._tool_bytes = 0; self._answer_body = bytearray()   # role 8
@@ -7211,7 +8279,9 @@ class H(BaseHTTPRequestHandler):
                                               "outside printable ASCII, and is refused"}}).encode())
             self._done("400 suspect path"); return
         self._label_peer()
-        log(f"{self._peer} -> {self.command} {self.path.split('?')[0]} body={n0}b")
+        self._arrow = f"{self._peer} -> {self.command} {self.path.split('?')[0]} body="
+        if not with_body or self.headers.get("Transfer-Encoding") is None:
+            self._say_arrow(n0)             # one in chunks says its size once it is read
         # v6.47: a stop is this request's own, on a connection that serves several too
         self._stop_why = None; self._stop_floor = True; self._relay_q = None
         self._relaying_whole = False        # set once a non-streamed answer is relayed whole (stop_generations)
@@ -7221,6 +8291,9 @@ class H(BaseHTTPRequestHandler):
             self._stop_route(with_body); return     # the operator's: its own checks, before the wall and the door
         if self._pair_box is None and (self._wall_refused() or self._door_refused()):
             return
+        if self._framing_refused():
+            return
+        chunked = with_body and self.headers.get("Transfer-Encoding") is not None
         n = parse_body_length(self.headers.get("Content-Length"))
         if n is None:
             self._plain(400, {"Content-Type": "application/json"},
@@ -7242,7 +8315,7 @@ class H(BaseHTTPRequestHandler):
         # review, 2026-10-17): no client of this port compresses its body, and one that does is
         # told so, before the body is read.
         coding = (self.headers.get("Content-Encoding") or "").strip().lower()
-        if with_body and n and coding not in ("", "identity"):
+        if with_body and (n or chunked) and coding not in ("", "identity"):
             log(f"{self._peer} REFUSED a body in Content-Encoding {coding[:40]!r}: the guards read "
                 f"bodies as they come")
             self._plain(415, {"Content-Type": "application/json", "Accept-Encoding": "identity"},
@@ -7262,14 +8335,26 @@ class H(BaseHTTPRequestHandler):
         if with_body and n and not self._body_admitted(n):
             self._over_budget(n); return
         body = None
-        if with_body and n:
+        if with_body and (n or chunked):
             stall = BODY_STALL_S > 0 and (getattr(self.server, "from_network", False)
                                           or _counted_peer(str(self.client_address[0])))
             wait_s = min(BODY_STALL_S, CLIENT_IO_S) if stall else CLIENT_IO_S
             if stall:
                 self.connection.settimeout(wait_s)
             try:
-                body = self._read_body(n)
+                body = self._read_chunked(cap) if chunked else self._read_body(n)
+            except _BadBody as e:
+                self._say_arrow(0)
+                status, why = e.args
+                if not status:
+                    log(f"{self._peer} the caller left before its chunked body arrived whole")
+                    self.close_connection = True
+                    self._done("CLIENT GONE before its body"); return
+                log(f"{self._peer} REFUSED a chunked body: {why}")
+                self._plain(status, {"Content-Type": "application/json"},
+                            json.dumps({"error": {"type": "body_too_large" if status == 413 else "invalid_request",
+                                                  "message": f"keepalive-proxy: {why}"}}).encode())
+                self._done("413 body over cap" if status == 413 else "400 bad body framing"); return
             except (socket.timeout, TimeoutError):
                 log(f"{self._peer} let go: no byte of its body for {wait_s:g} s"
                     f"{' (BODY_STALL_S)' if stall else ''}")
@@ -7279,7 +8364,10 @@ class H(BaseHTTPRequestHandler):
                 if stall:
                     self.connection.settimeout(CLIENT_IO_S)
             if body is None:
-                self._over_budget(n); return
+                self._over_budget(n or getattr(self, "_body_reserved", 0)); return
+            if chunked:
+                n = len(body)
+                self._say_arrow(n)
         self._body_read = True
         if body is not None and len(body) < n:
             # The caller closed before its body arrived whole: what came is no request, and
@@ -7317,6 +8405,62 @@ class H(BaseHTTPRequestHandler):
         self._t_pair = time.monotonic()
         if self._pair_routed(body, route):     # role 10: another box, or a refusal of the pair
             return
+        # v6.64: the embeddings route goes to the embeddings lane's engine while it serves, and
+        # only it: the guards below read the text engine's shapes (its tokenizer, its served
+        # name, its rid), none of which that engine speaks, and the text engine may be absent altogether.
+        # The wall and the door have already checked this request's key, as on every client route.
+        if self.command == "POST" and route == "/v1/embeddings":
+            # v6.66: the model a request names says which of the two lanes it is for
+            if names_clipstral(body):
+                state = clipstral_lane()
+                if state == "active":
+                    self._embed_relay(body, CLIPSTRAL_UNIT, clipstral_upstream())
+                elif state in ("activating", "deactivating", "reloading", ""):
+                    # a restart, or the 10 s after a death: a 404 is final to a client (no SDK asks again)
+                    log(f"{self._peer} REFUSED /v1/embeddings: the Clipstral lane is {state or 'not read'} now")
+                    self._plain(503, {"Content-Type": "application/json", "Retry-After": "10"},
+                                json.dumps({"error": {"type": "engine_unavailable", "message":
+                                                      "keepalive-proxy: " + (
+                                                          "the Mistral Multimodal Embed 1B lane is starting or stopping on "
+                                                          "this box" if state else "systemd does not say whether the "
+                                                          "Mistral Multimodal Embed 1B lane runs on this box")
+                                                      + ": try again"}}).encode())
+                    self._done("503 clipstral lane moving")
+                else:
+                    log(f"{self._peer} REFUSED /v1/embeddings: it names the Clipstral lane's model, and that lane is not running")
+                    self._plain(404, {"Content-Type": "application/json"},
+                                json.dumps({"error": {"type": "model_not_found", "code": "model_not_found", "message":
+                                                      "keepalive-proxy: the Mistral Multimodal Embed 1B lane is not running "
+                                                      "on this box: Load it from the cockpit's Lanes view, or sudo systemctl "
+                                                      f"start {CLIPSTRAL_UNIT}"}}).encode())
+                    self._done("404 clipstral lane not running")
+                return
+            if embed_lane_serving():
+                self._embed_relay(body, EMBED_UNIT, embed_upstream())
+                return
+        if self.command == "POST" and route in ("/v1/ocr", "/ocr"):
+            state = ocr_lane()
+            if state == "active":
+                self._ocr_relay(body)
+            elif state in ("activating", "deactivating", "reloading", ""):
+                # a start (its preflight runs up to 60 s), or the 10 s systemd waits after a death: a 404 is final to a
+                # client, no SDK asks again (the Clipstral lane's rule, v6.66)
+                log(f"{self._peer} REFUSED {route}: the OCR lane is {state or 'not read'} now")
+                self._plain(503, {"Content-Type": "application/json", "Retry-After": "10"},
+                            json.dumps({"error": {"type": "engine_unavailable", "message":
+                                                  "keepalive-proxy: " + (
+                                                      "the OCR lane is starting or stopping on this box" if state else
+                                                      "systemd does not say whether the OCR lane runs on this box")
+                                                  + ": try again"}}).encode())
+                self._done("503 ocr lane moving")
+            else:
+                log(f"{self._peer} REFUSED {route}: the OCR lane is not running")
+                self._plain(404, {"Content-Type": "application/json"},
+                            json.dumps({"error": {"type": "model_not_found", "code": "model_not_found", "message":
+                                                  "keepalive-proxy: the OCR lane is not running on this box: Load it from "
+                                                  f"the cockpit's Lanes view, or sudo systemctl start {OCR_UNIT}"}}).encode())
+                self._done("404 ocr lane not running")
+            return
         self._prompt_fp = prompt_fingerprint(body, route)       # role 9
         if self._prompt_fp:
             self._say_resent()
@@ -7339,6 +8483,11 @@ class H(BaseHTTPRequestHandler):
         if self._sampling_refused(body):
             return
         body, dropped = sanitize_tool_schemas(body, self.path)
+        body, mended = mend_tool_schemas(body, self.path)
+        for word in mended:                 # once per word, not per request
+            if _schema_mend_logged.first(word):
+                log(f"{self._peer} tool schema: '{word}' written as JSON Schema 2020-12 takes it (the engine would 400 the "
+                    f"request otherwise)")
         body, moved_effort, dropped_effort = route_reasoning_effort(body, self.path)
         if moved_effort and _effort_move_logged.first(moved_effort):   # once per level, not per request
             shown = repr(moved_effort[:40]) + ("..." if len(moved_effort) > 40 else "")
@@ -7362,6 +8511,8 @@ class H(BaseHTTPRequestHandler):
         # 2026-09-24).
         count_only = self.path.split("?", 1)[0] in COUNT_ONLY_PATHS
         streamed = held_as_stream(self.path, body)
+        if streamed:
+            self._ka_model = asked_model(asked)     # the name its client knows, whatever this lane serves
         self._hold_until = None
         self._held_sse = False
         while True:
@@ -7414,7 +8565,7 @@ class H(BaseHTTPRequestHandler):
                 # It was judged once, before, and went to the engine that came back as it was:
                 # an id the old lane held and the new one does not took it down (found in
                 # review, 2026-10-16).
-                if _VOCAB["ts"] < getattr(self, "_held_from", 0.0):
+                if _VOCAB["ts"] == getattr(self, "_held_vocab", None):
                     _VOCAB.update(size=0, ts=0.0)
                 if self._sampling_refused(asked):
                     return
@@ -8476,7 +9627,7 @@ class H(BaseHTTPRequestHandler):
                         if cut >= 0:
                             self._watch_tools(lines[:cut + 1], anthropic)
                         tail = lines[cut + 1:][-TOOL_WATCH_MAX:]
-                    t = time.time() - self._t0
+                    t = time.monotonic() - self._t0
                     self._first = t if self._first is None else self._first
                     self._last, self._bytes = t, self._bytes + len(b)
                     try:
@@ -8589,13 +9740,33 @@ class H(BaseHTTPRequestHandler):
         return False
 
     def _served_name(self, body):
-        """The body as the engine that serves now takes it (route_model_name, qwen_effort_none, nemotron_effort,
-        ornith_effort), each change said once."""
+        """The body as the engine that serves now takes it (route_model_name, thinking_display, qwen4_effort,
+        qwen4_sampling, qwen_effort_none, nemotron_effort, ornith_effort), and the media its model does not read said in
+        words (unread_media), each change said once."""
+        body, unread = unread_media(body, self.path)
+        for kind in unread:
+            if _unread_logged.first(kind):
+                log(f"{self._peer} the served model does not read the {kind} blocks of a conversation: a text says so to it "
+                    f"in their place (an engine that refuses one refuses every turn after it)")
         body, renamed = route_model_name(body, self.path)
         if renamed and _model_rename_logged.first(renamed):   # once per name, not per request
             shown = repr(renamed[:60]) + ("..." if len(renamed) > 60 else "")
             log(f"{self._peer} model {shown} is not what this lane serves (vLLM answers 404 to it): "
                 f"relayed as {(_SERVED['names'] or ('?',))[0]}")
+        body, undisplayed = thinking_display(body, self.path)
+        if undisplayed and _display_logged.first("updates"):
+            log(f"{self._peer} thinking.display updates is not a value SGLang takes before 1.0.0: relayed without it (its "
+                f"reasoning is sent whichever is asked)")
+        body, level = qwen4_effort(body, self.path)
+        # said once per level, and only for a level the tokenizer does not take (high, low, xhigh, off go as they are)
+        if level and QWEN4_EFFORTS[level] != level and _effort_off_logged.first("qwen4 " + level):
+            log(f"{self._peer} reasoning_effort {level} is not a level Qwen4's tokenizer takes: relayed as "
+                + ("reasoning_effort off" if QWEN4_EFFORTS[level] == "off"
+                   else f"reasoning_effort {QWEN4_EFFORTS[level]}, unless the request turns thinking off itself"))
+        body, filled = qwen4_sampling(body, self.path)
+        if filled and _effort_off_logged.first("qwen4 sampling"):
+            log(f"{self._peer} a Qwen4 request with its reasoning off and no sampling of its own: relayed with the card's "
+                f"set for that mode (temperature 0.7, top_p 0.80, presence_penalty 1.5)")
         body, off = qwen_effort_none(body, self.path)
         if off and _effort_off_logged.first("none"):
             log(f"{self._peer} reasoning_effort none is not a level the Qwen template takes: "
@@ -8610,10 +9781,205 @@ class H(BaseHTTPRequestHandler):
                 f"relayed as {how}, unless the request names enable_thinking itself")
         body, level = ornith_effort(body, self.path)
         if level and _effort_off_logged.first("ornith " + level):
-            log(f"{self._peer} reasoning_effort {level} is not what the Ornith template reads: relayed as "
+            log(f"{self._peer} reasoning_effort {level} is not what the {switch_only_lane(_SERVED['names']) or 'Ornith'} "
+                "template reads: relayed as "
                 + ("enable_thinking false" if ORNITH_EFFORTS[level] == "off"
                    else "enable_thinking true, unless the request names enable_thinking itself"))
         return body
+
+    def _embed_relay(self, body, unit, upstream):
+        """POST /v1/embeddings to the engine of `unit`, a lane beside, whole (v6.64): it answers one
+        JSON body, no stream, so the answer is read whole and relayed as it came, status and all.
+        No Authorization is sent to it: it has no key, listening on loopback alone, and this
+        request's key has already been checked at the wall. The
+        engine that did not answer is a 503 the client can retry, as the text engine's is."""
+        if not body:
+            # no body read: a Content-Length of 0, or a chunked body with no length, which this proxy does not
+            # read. len(None) raised here, and the client's connection was cut with no answer (code review of
+            # v1.60.0): a 400 it can read instead, and the engine is asked nothing.
+            log(f"{self._peer} REFUSED /v1/embeddings without a body")
+            self._plain(400, {"Content-Type": "application/json"},
+                        json.dumps({"error": {"type": "invalid_request",
+                                              "message": "keepalive-proxy: POST /v1/embeddings takes a JSON body, "
+                                                         "sent with its Content-Length"}}).encode())
+            self._done("400 embeddings without a body")
+            return
+        if len(body) > EMBED_BODY_MAX:
+            log(f"{self._peer} REFUSED /v1/embeddings: a body of {len(body)} bytes")
+            self._plain(413, {"Content-Type": "application/json"},
+                        json.dumps({"error": {"type": "request_too_large", "message":
+                                              f"keepalive-proxy: this request of /v1/embeddings is {len(body)} bytes, over "
+                                              f"{EMBED_BODY_MAX // 2**20} MiB: send fewer inputs in each"}}).encode())
+            self._done("413 embeddings body")
+            return
+        with _EMBED_BODIES_LOCK:
+            room = not _EMBED_BODIES["used"] or _EMBED_BODIES["used"] + len(body) <= EMBED_BODIES_MAX
+            if room:
+                _EMBED_BODIES["used"] += len(body)
+        if not room:
+            log(f"{self._peer} REFUSED /v1/embeddings: {_EMBED_BODIES['used']} bytes of such requests in flight")
+            self._plain(503, {"Content-Type": "application/json", "Retry-After": "5"},
+                        json.dumps({"error": {"type": "engine_unavailable", "message":
+                                              "keepalive-proxy: the embeddings requests in flight on this box hold "
+                                              f"{EMBED_BODIES_MAX // 2**20} MiB already: try again once one is answered"}}).encode())
+            self._done("503 embeddings busy")
+            return
+        try:
+            self._embed_relayed(body, unit, upstream)
+        finally:
+            with _EMBED_BODIES_LOCK:
+                _EMBED_BODIES["used"] -= len(body)
+
+    def _embed_relayed(self, body, unit, upstream):
+        host = urllib.parse.urlsplit(upstream)
+        conn = None
+        try:
+            conn = http.client.HTTPConnection(host.hostname, host.port or 80, timeout=CLIENT_IO_S)
+            conn.request("POST", "/v1/embeddings", body=body,
+                         headers={"Content-Type": "application/json",
+                                  "Content-Length": str(len(body)), "Connection": "close"})
+            if not self._embed_answers(conn.sock):
+                log(f"{self._peer} /v1/embeddings: its client left, and its request is ended at {unit}")
+                self._done("CLIENT GONE during embeddings")
+                return
+            resp = conn.getresponse()
+            out = resp.read()
+            status, ctype = resp.status, (resp.getheader("Content-Type") or "application/json")
+            retry = {"Retry-After": resp.getheader("Retry-After")} if resp.getheader("Retry-After") else {}
+        except (OSError, http.client.HTTPException) as e:
+            log(f"{self._peer} REFUSED /v1/embeddings: the embeddings lane's engine did not answer ({e})")
+            self._plain(503, {"Content-Type": "application/json", "Retry-After": "10"},
+                        json.dumps({"error": {"type": "engine_unavailable",
+                                              "message": f"keepalive-proxy: the embeddings lane's engine did not "
+                                                         f"answer ({unit} on {upstream}): try again"}}).encode())
+            self._done("503 embed engine unreachable")
+            return
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._plain(status, {"Content-Type": ctype, **retry}, out)
+        self._done("ok embeddings" if status < 400 else f"{status} embeddings")
+
+    def _ocr_unreachable(self, conn, e, upstream):
+        """The front did not take the request: a connect or a send failed or timed out. The 503 that says try
+        again, never the 504 of the answer's wait."""
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+        log(f"{self._peer} REFUSED /v1/ocr: the OCR lane did not answer ({e})")
+        self._plain(503, {"Content-Type": "application/json", "Retry-After": "10"},
+                    json.dumps({"error": {"type": "engine_unavailable", "message":
+                                          f"keepalive-proxy: the OCR lane did not answer ({OCR_UNIT} on {upstream}): "
+                                          "try again"}}).encode())
+        self._done("503 ocr lane unreachable")
+
+    def _ocr_relay(self, body):
+        """POST /v1/ocr to the OCR lane's front (v6.69): its answer relayed as it comes, a JSON body or a stream of pages. A
+        client that leaves ends its document there, its connection closed. No key is sent to the front: it has none, on
+        loopback alone. The answer is waited for OCR_ANSWER_S (NONSTREAM_S + 120 s, a little past the bound past which
+        the front answers a 504 that says to stream itself); past that, a 504 from the proxy too, never a try-again."""
+        if not body or len(body) > OCR_BODY_MAX:
+            why = ("takes a body, sent with its Content-Length" if not body else
+                   f"is {len(body)} bytes, over {OCR_BODY_MAX // 2**20} MiB: a document is 64 MiB at most")
+            log(f"{self._peer} REFUSED /v1/ocr: it {why}")
+            self._plain(413 if body else 400, {"Content-Type": "application/json"},
+                        json.dumps({"error": {"type": "request_too_large" if body else "invalid_request",
+                                              "message": f"keepalive-proxy: this request of /v1/ocr {why}"}}).encode())
+            self._done("413 ocr body" if body else "400 ocr without a body")
+            return
+        upstream = ocr_upstream()
+        host = urllib.parse.urlsplit(upstream)
+        # every /v1/ocr gets the same wait, OCR_ANSWER_S: the body is not read for a stream, a regex misses a
+        # multipart form's stream field and takes a "stream": true nested in a fields schema; a streamed answer
+        # receives its pages, and ": still reading", every 15 s meanwhile
+        wait_s = OCR_ANSWER_S
+        conn = None
+        try:
+            conn = http.client.HTTPConnection(host.hostname, host.port or 80, timeout=CLIENT_IO_S)
+            try:
+                conn.request("POST", "/v1/ocr", body=body, headers={"Content-Type": self.headers.get("Content-Type") or "application/json",
+                                                                     "Content-Length": str(len(body)), "Connection": "close"})
+            except (OSError, http.client.HTTPException) as e:
+                # a connect or a send that failed or timed out is the lane unreachable, not an answer that never
+                # came: the 503 to try again, not the 504 of the answer's wait (TimeoutError is an OSError)
+                self._ocr_unreachable(conn, e, upstream)
+                return
+            if not self._embed_answers(conn.sock, wait_s):
+                log(f"{self._peer} /v1/ocr: its client left, and its document is ended at the OCR lane")
+                self._done("CLIENT GONE during ocr")
+                return
+            resp = conn.getresponse()
+        except TimeoutError:
+            # the front reads a document's pages one at a time and answers a non-streamed one only when they are all
+            # read: past the front's own bound (NONSTREAM_S), no answer will come, and a try-again would send the same
+            # document again, forever. A 504, no Retry-After, that says to stream a long document.
+            if conn is not None:
+                conn.close()
+            log(f"{self._peer} REFUSED /v1/ocr: the OCR lane did not begin to answer in {wait_s:.0f} s")
+            self._plain(504, {"Content-Type": "application/json"},
+                        json.dumps({"error": {"type": "gateway_timeout", "message":
+                                              f"keepalive-proxy: the OCR lane did not answer within {wait_s:.0f} s, past its own"
+                                              " bound on a document read without stream: its front looks stuck, and a Load of the"
+                                              " OCR lane from the cockpit starts it again"}}).encode())
+            self._done("504 ocr no answer in time")
+            return
+        except (OSError, http.client.HTTPException) as e:
+            self._ocr_unreachable(conn, e, upstream)
+            return
+        try:
+            ctype = resp.getheader("Content-Type") or "application/json"
+            if not ctype.startswith("text/event-stream"):
+                out = resp.read()
+                retry = {"Retry-After": resp.getheader("Retry-After")} if resp.getheader("Retry-After") else {}
+                self._plain(resp.status, {"Content-Type": ctype, **retry}, out)
+                self._done("ok ocr" if resp.status < 400 else f"{resp.status} ocr")
+                return
+            self.send_response(resp.status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            pages = 0
+            while True:
+                line = resp.readline(OCR_BODY_MAX)
+                if not line:
+                    break
+                self.wfile.write(line)
+                if line == b"\n":
+                    self.wfile.flush()
+                elif line.startswith(b'data: {"type": "page"'):
+                    pages += 1
+            self.wfile.flush()
+            self._done(f"ok ocr stream, {pages} pages")
+        except OSError:
+            log(f"{self._peer} /v1/ocr: its client left during its stream, and its document is ended at the OCR lane")
+            self._done("CLIENT GONE during ocr stream")
+        finally:
+            try:
+                conn.sock and conn.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            conn.close()
+
+    def _embed_answers(self, sock, budget_s=CLIENT_IO_S):
+        """True once the lane's answer begins, False when the client leaves before it (v6.66): one that gives up after
+        a while asks again, and the lane, whose own client is this proxy, computed each job to its end for nobody, the
+        next one behind it. budget_s: how long the lane may take to begin its answer; a /v1/ocr is given
+        OCR_ANSWER_S, the front's own bound (NONSTREAM_S = 7200 s) plus a margin."""
+        poller, end = select.poll(), time.monotonic() + budget_s
+        poller.register(sock, select.POLLIN)
+        while not poller.poll(1000):
+            if self._client_left():
+                return False
+            if time.monotonic() > end:
+                raise TimeoutError(f"no answer in {budget_s:.0f} s")
+        return True
 
     def _forward(self, body, count_only):
         """The request from the size guard to its answer. None once it is answered. When the
@@ -8776,10 +10142,7 @@ class H(BaseHTTPRequestHandler):
                     except Exception: pass
             log(f"upstream silent for {silent:.0f}s before its first byte, dropping the request")
             if getattr(self, "_held_sse", False):
-                if self.path.startswith("/v1/messages"):
-                    try: self._chunk(sse_error(f"upstream silent for {silent:.0f}s, request dropped"))
-                    except Exception: pass
-                self._finish()
+                self._end_silent(silent)
             else:
                 self._answer(504, {"Content-Type": "application/json"},
                              json.dumps({"error": {"type": "upstream_silent",
@@ -8790,10 +10153,11 @@ class H(BaseHTTPRequestHandler):
             _gen_discard(self)          # held, it is not in flight
             return ("unreachable", str(cerr), "refused" if engine_refused(cerr) else None)
         if herr is not None and herr.code in (502, 503, 504):
-            try: herr.read(); herr.close()
+            raw = b""
+            try: raw = herr.read(65536); herr.close()
             except Exception: pass
             _gen_discard(self)
-            return ("upstream", f"it answered HTTP {herr.code}, as it does while starting or shutting down", herr.code)
+            return ("upstream", answered_status(herr.code, raw), herr.code)
         if herr is not None: self._upstream_error(herr); return None
         self._relay(resp)
         return None
@@ -8901,12 +10265,9 @@ class H(BaseHTTPRequestHandler):
                 pass
             if herr.code in (502, 503, 504):
                 invalidate_pool()
-                self._plain(503, {**json_hdr, "Retry-After": "30"},
-                            json.dumps({"detail": {"error_type": "engine_unavailable", "message":
-                                                   f"keepalive-proxy: the engine behind {UPSTREAM} answered "
-                                                   f"HTTP {herr.code}, as it does while starting or shutting "
-                                                   f"down; this request was NOT refused for its size. Retry "
-                                                   f"it unchanged once GET {UPSTREAM}/health answers 200."}}).encode())
+                msg, retry = self._gone_words(_so_logsafe(answered_status(herr.code, raw)))
+                self._plain(503, {**json_hdr, **retry},
+                            json.dumps({"detail": {"error_type": "engine_unavailable", "message": msg}}).encode())
                 self._done(f"503 engine unreachable (upstream {herr.code})"); return
             log(f"{self._peer} systemone upstream {herr.code}")
             self._plain(herr.code, json_hdr,
@@ -8916,13 +10277,10 @@ class H(BaseHTTPRequestHandler):
             self._done(f"{herr.code} upstream"); return
         except EngineUnreachable as e:
             invalidate_pool()
-            log(f"engine unreachable: {e}")
-            self._plain(503, {**json_hdr, "Retry-After": "30"},
-                        json.dumps({"detail": {"error_type": "engine_unavailable", "message":
-                                               f"keepalive-proxy: the engine behind {UPSTREAM} is not answering "
-                                               f"({_so_logsafe(e)}). {engine_gone_reason()}; this request was "
-                                               f"NOT refused for its size. Retry it unchanged once GET "
-                                               f"{UPSTREAM}/health answers 200."}}).encode())
+            log(f"engine unreachable: {why_unreachable(e)}")
+            msg, retry = self._gone_words(_so_logsafe(why_unreachable(e)))
+            self._plain(503, {**json_hdr, **retry},
+                        json.dumps({"detail": {"error_type": "engine_unavailable", "message": msg}}).encode())
             self._done("503 engine unreachable"); return
         except SystemOneGone:
             log(f"{self._peer} systemone: the caller left before its answer")
@@ -8984,6 +10342,86 @@ class H(BaseHTTPRequestHandler):
                 _BODY_ROOM.notify_all()         # the oldest body being read may be another now
         return out.getvalue()
 
+    def _read_chunked(self, cap):
+        """A body sent in chunks (v6.63), whole, with its chunk sizes, extensions and trailers off: the
+        engine gets it with a Content-Length, and every guard the bytes a Content-Length body gives.
+        None when the bodies in flight leave it no room (as _read_body, past BODY_SMALL_BYTES), and
+        _BadBody for one framed wrong, over cap, or cut by its caller. It was never read until v6.62:
+        its Content-Length is absent, 0 was read, and the engine answered "Field required" to a client
+        that had sent its body (.NET's PostAsJsonAsync, a fetch with a stream body, a Go or Java client
+        that streams one; Node and Python measured, 2026-11-30)."""
+        out, held, me = io.BytesIO(), 0, None
+        step = max(BODY_SMALL_BYTES, 64 * 1024)
+        try:
+            while True:
+                line = self.rfile.readline(1025)
+                if not line:
+                    raise _BadBody(0, "")
+                size = line.rstrip(b"\r\n").split(b";", 1)[0].rstrip(b" \t")
+                if len(line) > 1024 or not line.endswith(b"\n") or not re.fullmatch(rb"[0-9A-Fa-f]{1,15}", size):
+                    raise _BadBody(400, "a chunk of the request body has no size this proxy can read")
+                left = int(size, 16)
+                if not left:
+                    break
+                if cap > 0 and out.tell() + left > cap:
+                    raise _BadBody(413, f"request body exceeds the {cap}b cap")
+                while left:
+                    want = min(left, 64 * 1024)
+                    if BODY_BUDGET_BYTES > 0 and out.tell() + want > max(held, BODY_SMALL_BYTES):
+                        if me is None:
+                            with _BODY_ROOM:
+                                _BODY_BUDGET["seq"] += 1
+                                me = _BODY_BUDGET["seq"]
+                                _BODY_READERS.add(me)
+                        need = max(step, out.tell() + want - held)
+                        if not self._take_room(need, me):
+                            return None
+                        held += need
+                    piece = self.rfile.read(want)
+                    out.write(piece)
+                    if len(piece) < want:
+                        raise _BadBody(0, "")
+                    left -= want
+                if self.rfile.read(2) != b"\r\n":
+                    raise _BadBody(400, "a chunk of the request body does not end where its size says")
+            trailers = 0
+            while True:                         # the trailers, read and dropped, up to the empty line
+                line = self.rfile.readline(1025)
+                trailers += len(line)
+                if line in (b"\r\n", b"\n"):
+                    return out.getvalue()
+                if not line:
+                    raise _BadBody(0, "")
+                if trailers > 8192:
+                    raise _BadBody(400, "the request body's trailers are over 8192 bytes")
+        finally:
+            if me is not None:
+                with _BODY_ROOM:
+                    _BODY_READERS.discard(me)
+                    _BODY_ROOM.notify_all()     # the oldest body being read may be another now
+
+    def _framing_refused(self):
+        """Whether a request's Transfer-Encoding is one this proxy does not read, answered here: with a
+        Content-Length beside it or on HTTP/1.0 (400: two proxies read such a request's end at two
+        places), any coding but chunked (501). The connection ends, with what it holds."""
+        te = self.headers.get_all("Transfer-Encoding")
+        if te is None:
+            return False
+        te = ",".join(te).strip().lower()           # an empty one is no coding this proxy reads either
+        if self.headers.get("Content-Length") is not None or self.request_version in ("HTTP/0.9", "HTTP/1.0"):
+            status, why = 400, ("a request body is framed by its Content-Length or by its chunks, never both, and by its "
+                                "chunks on HTTP/1.1 only")
+        elif te != "chunked":
+            status, why = 501, f"Transfer-Encoding {te[:40]!r} is not read here: send the body chunked, or with a Content-Length"
+        else:
+            return False
+        self._say_arrow(0)
+        log(f"{self._peer} REFUSED a body framed as {te[:40]!r}: {why}")
+        self._plain(status, {"Content-Type": "application/json"},
+                    json.dumps({"error": {"type": "invalid_request", "message": f"keepalive-proxy: {why}"}}).encode())
+        self._done("400 bad body framing" if status == 400 else "501 body framing")
+        return True
+
     def _take_room(self, n, me):
         """Take n more bytes of the budget for the body being read: at once when there is room
         or no other body holds any; else False, unless it is the oldest body being read, which
@@ -9030,7 +10468,7 @@ class H(BaseHTTPRequestHandler):
         finally:
             self._release_body()
             if not getattr(self, "_ended", False):
-                self._t0 = getattr(self, "_t0", time.time())
+                self._t0 = getattr(self, "_t0", time.monotonic())
                 self._peer = getattr(self, "_peer", "?")
                 try: self._done("no outcome (client vanished mid-request)")
                 except Exception: pass
@@ -9040,18 +10478,44 @@ class H(BaseHTTPRequestHandler):
     def do_PATCH(self):  self._handle(True)
     def do_DELETE(self): self._handle(True)
 
+    def do_HEAD(self):   self.do_GET()
+
+    def send_error(self, code, message=None, explain=None):
+        """What the standard parser refuses by itself, answered in JSON and said in the journal, once a
+        minute (any host on the network can send it): a method with no do_ of its own, a 405 with those
+        there are, where it was a 501 page of HTML and no line; a request line or headers it cannot read.
+        A browser's OPTIONS before a cross-origin request is one: this port opens none (v6.63)."""
+        head = {"Content-Type": "application/json"}
+        method = str(getattr(self, "command", None) or "")
+        if code == 501 and method:
+            code, message = 405, f"{method[:20]} is not a method of this port (GET, HEAD, POST, PUT, PATCH, DELETE)"
+            head["Allow"] = "GET, HEAD, POST, PUT, PATCH, DELETE"
+            if method == "OPTIONS":
+                message += (": a browser's page sends it before a request to another address (CORS), which this port "
+                            "does not open. Call it from a server or an application")
+        message = str(message or http.client.responses.get(code, "")) or "bad request"
+        self._body_read = True                  # no _linger: whatever follows on this connection is dropped with it
+        _say_once_a_minute(f"refused {code}", f"{self.client_address[0]} REFUSED ({code}): {message[:160]}")
+        if not hasattr(self, "requestline"):
+            self.requestline = ""
+        try:
+            self._plain(code, head, json.dumps({"error": {"type": "invalid_request", "message":
+                                                          f"keepalive-proxy: {message[:300]}"}}).encode())
+        except OSError:
+            pass
+
     def do_GET(self):
         try:
             self._get_inner()
         finally:
             if not getattr(self, "_ended", False):
-                self._t0 = getattr(self, "_t0", time.time())
+                self._t0 = getattr(self, "_t0", time.monotonic())
                 self._peer = getattr(self, "_peer", "?")
                 try: self._done("no outcome (client vanished mid-request)")
                 except Exception: pass
 
     def _get_inner(self):
-        self._t0 = time.time()
+        self._t0 = time.monotonic()
         self._peer = f"{self.client_address[0]}:{self.client_address[1]}"
         self._bytes = 0; self._first = None; self._last = None
         self._tool_calls = {}; self._tool_bytes = 0; self._answer_body = bytearray()   # role 8
@@ -9117,7 +10581,7 @@ class H(BaseHTTPRequestHandler):
         # The scheme in any case, as the engine and the door read it (RFC 9110, 11.1): only
         # "Bearer " was read here, so a listed key sent as "bearer <key>" got the wall's 401
         # where the engine admits it (found in a cloud review, 2026-10-18).
-        scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
+        scheme, _, token = (presented_key(self.headers) or "").strip().partition(" ")
         token = token.strip()
         self._client_label = CLIENT_KEYS.get(token) if scheme.lower() == "bearer" and token else None
         if self._client_label is not None:
@@ -9150,6 +10614,13 @@ class H(BaseHTTPRequestHandler):
         if self._client_label is not None:
             if route in CLIENT_ROUTES or route.startswith(CLIENT_ROUTE_PREFIXES):
                 return False
+            hint = base_url_hint(route, self.headers.get("Host"), bool(TLS_CERT))
+            if hint:                    # no operator route of the engine's: a client's, at the wrong place
+                log(f"{self._peer} {route}: a base URL set wrong, said to its client")
+                code, raw = self._base_url_error(hint)
+                self._plain(code, {"Content-Type": "application/json"}, raw)
+                self._done("404 base url" if code == 404 else "400 base url")
+                return True
             log(f"{self._peer} REFUSED {route}: a client key does not reach the engine's operator routes")
             self._plain(403, {"Content-Type": "application/json"},
                         json.dumps({"error": {"type": "permission_error",
@@ -9160,12 +10631,9 @@ class H(BaseHTTPRequestHandler):
             self._done("403 operator route")
             return True
         log(f"{self._peer} REFUSED unknown client key on {route}")
-        err = ({"type": "error", "error": {"type": "authentication_error",
-                       "message": "keepalive-proxy: missing or unknown client key"}}
-               if route.startswith("/v1/messages") else
-               {"error": {"type": "invalid_request",
-                         "message": "keepalive-proxy: missing or unknown client key"}})
-        self._plain(401, {"Content-Type": "application/json"}, json.dumps(err).encode())
+        self._plain(401, {"Content-Type": "application/json", "WWW-Authenticate": "Bearer"},
+                    key_error(route, "missing or unknown client key. This box knows its clients by their keys: send the "
+                                     "one its operator gave you, as Authorization: Bearer <key> or x-api-key: <key>"))
         self._done("401 unknown client key")
         return True
 
@@ -9176,7 +10644,7 @@ class H(BaseHTTPRequestHandler):
         if CLIENT_KEYS or route in ENGINE_OPEN_ROUTES or getattr(self, "_pair_box", None):
             return False                # the pair port: its certificate admitted it (_pair_port_refused)
         key = _door_key()
-        return bool(key) and not engine_admits(self.headers.get("Authorization"), key)
+        return bool(key) and not engine_admits(presented_key(self.headers), key)
 
     def _door_refused(self):
         """True when this request was answered 401 because it does not carry the key the
@@ -9193,26 +10661,22 @@ class H(BaseHTTPRequestHandler):
         return True
 
     def _door_answer(self, route):
-        """The engine's own 401, or, on the route that answers in its own envelope, the same
-        status and error_type a refused key came back with before the door."""
+        """A 401 in the route's dialect, or in its own envelope for System One, with the error_type a
+        key the engine refused came back with there before the door."""
+        why = key_refusal(self.headers, _door_key() or "")
         if self.command == "POST" and route == SYSTEMONE_PATH:
-            # This route answers in its own envelope, and a key the engine refuses came back
-            # in it before the door: same status, same error_type, an honest message.
             body = json.dumps({"detail": {"error_type": "engine_error", "message":
-                                          "keepalive-proxy: the engine's key check refuses this "
-                                          "request (HTTP 401: " + ENGINE_401_BODY.decode() + "): it "
-                                          "carries no Authorization: Bearer key the engine admits, "
-                                          "so nothing was sent to it"}}).encode()
+                                          f"keepalive-proxy: {why}. Nothing was sent to the engine (HTTP 401)"}}).encode()
         else:
-            body = ENGINE_401_BODY
-        self._plain(401, {"Content-Type": "application/json"}, body)
+            body = key_error(route, why)
+        self._plain(401, {"Content-Type": "application/json", "WWW-Authenticate": "Bearer"}, body)
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 30001
     holds = (f"holds requests up to {HOLD_MAX_S:.0f}s while {' or '.join(HOLD_UNITS)} comes back"
              if HOLD_UNITS and HOLD_MAX_S > 0 else "holds nothing")
     # one f-string: the cockpit's tests render this line from the source
-    log(f"v6.54 on {BIND}:{port} -> {UPSTREAM} (keepalive {KEEPALIVE_S:.0f}s, max silence {MAX_SILENCE_S:.0f}s, {holds})")
+    log(f"v6.70 on {BIND}:{port} -> {UPSTREAM} (keepalive {KEEPALIVE_S:.0f}s, max silence {MAX_SILENCE_S:.0f}s, {holds})")
     # v6.47: what the memory floor's refusal reads, read once here, so the journal shows it works where
     # the unit runs this proxy (its sandbox leaves /proc/meminfo readable)
     avail = mem_available_gib()

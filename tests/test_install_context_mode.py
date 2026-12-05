@@ -199,6 +199,7 @@ class TheExplicitRefusalsSurvive(unittest.TestCase):
         home = pathlib.Path(tempfile.mkdtemp(prefix="ctxmode-flash-"))
         cfg = home / ".config/qwen38"
         cfg.mkdir(parents=True)
+        (cfg / "text-lane").write_text("qwen38-flash.service\n")      # its lane has had the boot
         (cfg / "launch-flash.sh").write_text(
             "exec docker run --name qwen38-flash lmsysorg/sglang@sha256:" + "a" * 64 +
             " python3 -m sglang.launch_server --model-path RadixArk/Qwen3.8-Flash-Next-NVFP4"
@@ -233,8 +234,10 @@ class TheWiring(unittest.TestCase):
 
     def test_the_default_is_resolved_after_the_flags_are_parsed(self):
         # It depends on --no-service, so a default computed at the top of the
-        # file (where the old one lived) cannot see it.
-        self.assertLess(self.src.index('for arg in "$@"; do'),
+        # file (where the old one lived) cannot see it. The parser is a while
+        # loop since the --opencode flag took its value (the for loop let the
+        # value fall to the catch-all).
+        self.assertLess(self.src.index('while [ $# -gt 0 ]; do'),
                         self.src.index('if [ -z "$CONTEXT_MODE" ]; then\n  if [ "$LANE" = "flash" ]'))
 
     def test_the_1m_limits_are_fitted_to_the_real_pool_after_boot(self):

@@ -31,7 +31,7 @@ LINES = TEXT.splitlines()
 CONFORMITY = str(REPO / "conformity.py")
 NO_ENV = ("MODEL_CHOICE", "PORT", "HF_CACHE", "CONTEXT_MODE", "PROXY_PORT", "ENGINE_BIND", "PROXY_BIND", "PLE_DIR",
           "SPEC_TOKEN_MAP_SIZE", "FLASH_REPLAYSSM_SPEC", "DRAFT2_REPO", "DRAFT2_REV", "DRAFT2_QUANT", "DRAFT2_TOKENS",
-          "KOLIBRI_VARIANT", "IMAGE_MODEL", "VIDEO_VARIANT")
+          "KOLIBRI_VARIANT", "IMAGE_MODEL", "VIDEO_VARIANT", "FLASH_UNSLOTH_TARGET")
 
 
 def git_head():
@@ -104,7 +104,7 @@ class EveryRunThatEndsWellRecordsIt(unittest.TestCase):
 
     def test_the_paths_are_the_right_ones(self):
         for marker, how in (('if [ "$NO_SERVICE" -eq 1 ]; then\n  apply_context_configs', "no-service"),
-                            ('step "Done: the text lane is up to date; the $SERVING_LANE lane', "side-boot"),
+                            ('step "Done: the text lane is up to date; $ENDS"', "side-boot"),
                             ('if [ "$NO_START" -eq 1 ]; then\n  step "Done (service installed', "no-start"),
                             ('lane_line "Super VL   "', "full")):
             at = TEXT.index(marker)

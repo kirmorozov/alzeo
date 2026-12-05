@@ -49,11 +49,33 @@ class TheConfigAsOpencodeReadsIt(unittest.TestCase):
         out = self.cp.collect_opencode()
         return out.get("data", out)["real"]
 
+    def test_the_launcher_is_read_as_the_opencode_it_starts(self):
+        # OpenCode 2's launcher, the default since v1.56.0, lifts no cap: the page read "output cap ?" (found 2026-11-30)
+        oc = self.tmp / ".local" / "bin" / "oc"
+        oc.parent.mkdir(parents=True, exist_ok=True)
+        for text, want in (("#!/bin/bash\n# oc launcher installed by dgx-spark-qwen38: ...\n# This one starts OpenCode 2 (...)\n", (True, None, 2)),
+                           ("#!/bin/bash\n# oc launcher installed by dgx-spark-qwen38\nexport OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=200000\n", (True, 200000, 1))):
+            oc.write_text(text)
+            out = self.cp.collect_opencode()
+            got = out.get("data", out)["launcher"]
+            self.assertEqual((got["ours"], got["cap"], got["major"]), want)
+        oc.unlink()
+
     def test_comments_and_trailing_commas_are_read(self):
         real = self.collect(COMMENTED)
         self.assertNotIn("error", real)
         self.assertEqual(real["default"], "qwen38/qwen3.8-27b")
         self.assertEqual(real["limits"]["qwen38/qwen3.8-27b"], {"context": 559000, "output": 186000})
+
+    def test_the_jsonc_beside_it_wins_as_opencode_merges_them(self):
+        # opencode 2.3.2 on a home of its own (2026-11-30): the limit and the default of the .jsonc, the rest of the .json
+        beside = self.real.with_suffix(".jsonc")
+        self.addCleanup(beside.unlink, True)
+        beside.write_text('// mine\n{"provider": {"qwen38": {"models": {"qwen3.8-27b": {"limit": {"context": 111000, "output": 1111}}}}}}')
+        real = self.collect(COMMENTED)
+        self.assertEqual((real["limits"]["qwen38/qwen3.8-27b"], real["default"]), ({"context": 111000, "output": 1111}, "qwen38/qwen3.8-27b"))
+        beside.write_text('{"model": "openai/gpt-5"}')
+        self.assertEqual(self.collect(COMMENTED)["default"], "openai/gpt-5")
 
     def test_a_config_that_does_not_parse_says_so(self):
         real = self.collect('{"model": ')

@@ -1,16 +1,21 @@
 # shellcheck shell=bash
-# vllm-lane.sh: what the five vLLM lanes' installers share (install-kolibri.sh, install-nemotron.sh,
-# install-nemotron-super.sh, install-flash-local.sh, install-ornith-122b.sh). Sourced after lanes.sh, never run. Each
-# installer keeps what is its own (its pins, its image, its unit's placeholders, its words) and names itself first:
+# vllm-lane.sh: what the six vLLM lanes' installers share (install-kolibri.sh, install-nemotron.sh,
+# install-nemotron-super.sh, install-flash-local.sh, install-ornith-122b.sh, install-lfm3.sh), and through llamacpp-lane.sh and
+# sglang-lane.sh what is no vLLM's here, the llama.cpp lanes' and the SGLang lanes' (install-lfm25.sh's,
+# install-inkling.sh's). Sourced after lanes.sh, never run. Each installer keeps what is its own (its pins, its image,
+# its unit's placeholders, its words) and names itself first:
 #
-#   VLANE        the lane (kolibri, nemotron, nemotron-super, flash-local, ornith-122b): its opencode provider, the
+#   VLANE        the lane (kolibri, nemotron, nemotron-super, flash-local, ornith-122b, lfm3): its opencode provider, the
 #                record of the text lane it took the boot from (lanes.sh), its --no-<lane>, its cache folder
-#   VLANE_SHORT  the lane in a sentence (Kolibri, Nemotron, Super VL, Qwen3.8 Flash-Next FP4-Local, Ornith 1.5 122B)
+#   VLANE_SHORT  the lane in a sentence, by its official name (Kolibri-1, Nemotron 3.5 Bolt, Nemotron 3.5 Super VL,
+#                Qwen3.8 Flash-Next FP4-Local, Ornith 1.5 122B, Liquid AI LFM3)
 #   UNIT, INSTALLED, CONTAINER, CONFIG_DIR, HERE; and, for each part below, what it says it reads.
 #
 # Until v1.35 each installer carried its own copy of all of it, one renamed from the other: a fix
 # made in one was missing from the next (the shared image's builds were pruned in one of them only,
-# found in review, 2026-10-16).
+# found in review, 2026-10-16). The llama.cpp lanes' llamacpp-lane.sh sources it too (v1.48), for what
+# is no vLLM's here: the engine's cache and port, the uninstall of the unit and of the clients, the
+# preflight, the room, the putting in place of a unit, the proof.
 
 # ── The engine's cache, port and bind ─────────────────────────────────────────────────────────
 # The text lanes' cache and port: a vLLM lane is one of them for the proxy, so it answers where the
@@ -70,7 +75,7 @@ vlane_uninstall_clients(){
     qwen38-flash.service) oc_lane=flash ;;
     *) oc_lane=27b ;;
   esac
-  oc_sum_before="$({ cat "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json" 2>/dev/null || true; } | sha256sum)"
+  oc_sum_before="$({ cat "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.jsonc" 2>/dev/null || true; } | sha256sum)"
   for oc_json in "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json"; do
     [ -f "$oc_json" ] || continue
     was_default=0
@@ -97,7 +102,10 @@ PYCTX
     oc_def_keep=""
     [ -n "$oc_def_ctx" ] && oc_def_keep="$("$HERE/oc-limits.sh" --preserve "$oc_def_ctx" 2>/dev/null || true)"
     if [ -n "$oc_def_keep" ]; then
-      python3 "$HERE/oc-merge-limits.py" "$oc_json" --compaction "$oc_def_keep" \
+      # OC_MAJOR from the marker, as install.sh exports it: on a box that chose OpenCode 2
+      # the compaction block is written in the v2 shape (keep.tokens + background)
+      OC_MAJOR="$(head -1 "$CONFIG_DIR/opencode.major" 2>/dev/null || echo 1)" \
+        python3 "$HERE/oc-merge-limits.py" "$oc_json" --compaction "$oc_def_keep" \
         || echo "NOTE: could not size the compaction of $oc_json for the $oc_lane lane ($oc_def_keep tokens); set it yourself"
     fi
   done
@@ -108,7 +116,7 @@ PYCTX
   # A restart that fails (no ticket, no terminal) is said: the uninstall goes on. As this function's
   # last line it was its return code, and set -e stopped the installer half done (found in review,
   # 2026-10-16).
-  if [ "$oc_sum_before" != "$({ cat "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json" 2>/dev/null || true; } | sha256sum)" ] \
+  if [ "$oc_sum_before" != "$({ cat "$CONFIG_DIR/opencode.json" "$HOME/.config/opencode/opencode.json" "$HOME/.config/opencode/opencode.jsonc" 2>/dev/null || true; } | sha256sum)" ] \
      && systemctl is-active --quiet opencode-web.service 2>/dev/null; then
     if sudo systemctl restart opencode-web.service; then
       echo "opencode-web.service restarted so it reads the change"
@@ -130,7 +138,7 @@ vlane_uninstall_runtime(){  # $1 the image's repository, $2 the base image, $3..
   rm -rf "$CONFIG_DIR/$VLANE-cache" 2>/dev/null || sudo rm -rf --one-file-system "$CONFIG_DIR/$VLANE-cache"
   # The key's middleware is every vLLM lane's (the unit mounts it, read-only, at every start): it
   # stays while another one is installed. Removed by either, it left the other's engine without it.
-  for u in qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service; do
+  for u in qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-lfm3.service; do
     [ "$u" != "$UNIT" ] && [ -f "$LANES_UNIT_DIR/$u" ] && keep=1
   done
   if [ -n "$keep" ]; then
@@ -200,12 +208,32 @@ vlane_put_unit(){  # $1 the rendered unit, $2... what else the lane's start read
   # start at boot takes the new unit: its next Load writes what it mounts before it starts.
   if ! cmp -s "$1" "$INSTALLED" && systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
     local src missing=""
-    for src in $(grep -o 'type=bind,source=[^,]*' "$1" | cut -d= -f3); do
+    # line by line: a source with a space (a HOME with one) is one path, and a for over $(...) cut it in two,
+    # both halves read missing (fifth review of v1.52.0, 2026-11-19, GLM 5.3)
+    while IFS= read -r src; do
       [ -e "$src" ] || missing="$missing $src"
-    done
+    done < <(grep -o 'type=bind,source=[^,]*' "$1" | cut -d= -f3)
     if [ -n "$missing" ]; then
       echo "NOTE: $VLANE_SHORT starts at boot, and its new unit mounts what is not there yet:$missing. The unit it has is kept; a Load, or ./install.sh once its checkpoint is in reach, brings the new one."
-      return 0
+      # an update (PENDING_PUT=1) says so as for every unit that waits: the new unit and what it lacks wait for
+      # the lane's Load, which writes them. unit_pending_put writes the .needs from unit_needs, which already
+      # says each mount it lacks as a path line (lanes.sh), so nothing is appended here again (sixth review of
+      # v1.52.0, 2026-11-19, GLM 5.3: every file came out twice on the card). Nothing waited, a wait of an earlier
+      # run stayed, and install.sh went on to update the lane whole (Vibe's blind review of v1.52.0, Mistral Large 4).
+      # Not an update: the boot lane keeps the unit it has (the note above says why).
+      if [ "${PENDING_PUT:-0}" != 1 ]; then
+        return 0
+      fi
+      # An update: the wait is posed only when the unit in place has all it reads, the very decision
+      # lanes.sh's unit_put makes (unit_put_waits), not a second copy that diverges (seventh pass of the
+      # v1.52.0 reviews, 2026-11-19: a lane that cannot serve as it is got its new unit waiting, where
+      # unit_put puts it in place and its Load prepares it).
+      if unit_put_waits "$1" "$INSTALLED"; then
+        unit_pending_put "$1" "$INSTALLED" || return 1
+        return 0
+      fi
+      # the unit in place lacks what it reads too: it has nothing to keep, the new unit goes in place below
+      # (unit_put), and the lane's Load prepares what it reads
     fi
   fi
   local put
@@ -213,6 +241,7 @@ vlane_put_unit(){  # $1 the rendered unit, $2... what else the lane's start read
   shift
   case "$put" in
     same) echo "unit unchanged" ;;
+    pending) echo "its new unit waits for its Load, the one in place kept: it lacks $(unit_pending_says "$INSTALLED") (decision 1408)" ;;
     deps) sudo systemctl daemon-reload
           echo "unit updated: only the lines naming the other lanes changed, which the lane does not read" ;;
     *)    sudo systemctl daemon-reload
@@ -221,8 +250,10 @@ vlane_put_unit(){  # $1 the rendered unit, $2... what else the lane's start read
   LANE_FILES=("$INSTALLED" "$CONFIG_DIR/vllm-auth/vllm_engine_auth.py" "$CONFIG_DIR/engine-preflight.sh" "$CONFIG_DIR/engine-secrets.sh")
   # A unit that runs no engine-secrets.sh does not read it (the Qwen3.8 Flash-Next FP4-Local lane's), and the files a
   # lane's own start reads come before the note: added after it, a change of them alone said nothing
-  # (found in review, 2026-10-20).
+  # (found in review, 2026-10-20). One that mounts no vllm-auth does not read the key's middleware either (a
+  # llama.cpp lane's, whose server asks the key itself): a new middleware said it ran older files.
   grep -q 'engine-secrets\.sh' "$INSTALLED" 2>/dev/null || unset 'LANE_FILES[3]'
+  grep -q 'vllm-auth' "$INSTALLED" 2>/dev/null || unset 'LANE_FILES[1]'
   LANE_FILES+=("$@")
   if [ "$SMOKE" -eq 0 ] && lane_serves_older "$UNIT" "${LANE_FILES[@]}"; then
     echo "NOTE: $VLANE_SHORT runs older files than the ones installed now (its unit, its runtime or its start scripts); it runs these after: sudo systemctl restart $UNIT   (or Load it again from the cockpit)"
@@ -273,14 +304,14 @@ vlane_room(){  # $1 the base image, $2... the checkpoints' repos
   hf_dev="$(existing "$HF_CACHE")"; docker_dev="$(existing "$DOCKER_ROOT")"
   if [ "$(stat -L -c %d "$hf_dev")" = "$(stat -L -c %d "$docker_dev")" ]; then
     [ "${free_w:-0}" -ge "$((WEIGHTS_NEED + IMAGE_NEED))" ] \
-      || die "${free_w:-?} GB free on the disk of $HF_CACHE and $DOCKER_ROOT, this needs about $((WEIGHTS_NEED + IMAGE_NEED)) GB ($WEIGHTS_NEED for the $what, $IMAGE_NEED for the image). Free some space, or ./install.sh --no-$VLANE to leave this lane out."
+      || die "${free_w:-?} GiB free on the disk of $HF_CACHE and $DOCKER_ROOT, this needs about $((WEIGHTS_NEED + IMAGE_NEED)) GiB ($WEIGHTS_NEED for the $what, $IMAGE_NEED for the image). Free some space, or ./install.sh --no-$VLANE to leave this lane out."
   else
     [ "${free_w:-0}" -ge "$WEIGHTS_NEED" ] \
-      || die "${free_w:-?} GB free under HF_CACHE=$HF_CACHE, the $what need$([ "$#" -eq 1 ] && echo s) about $WEIGHTS_NEED GB more. Free some space, or ./install.sh --no-$VLANE."
+      || die "${free_w:-?} GiB free under HF_CACHE=$HF_CACHE, the $what need$([ "$#" -eq 1 ] && echo s) about $WEIGHTS_NEED GiB more. Free some space, or ./install.sh --no-$VLANE."
     [ "${free_d:-0}" -ge "$IMAGE_NEED" ] \
-      || die "${free_d:-?} GB free under $DOCKER_ROOT, the image needs about $IMAGE_NEED GB. Free some space, or ./install.sh --no-$VLANE."
+      || die "${free_d:-?} GiB free under $DOCKER_ROOT, the image needs about $IMAGE_NEED GiB. Free some space, or ./install.sh --no-$VLANE."
   fi
-  echo "OK: $(uname -m), key present, $what $([ "$MODE" = prepare ] && echo "left to the Load's switch" || { [ "$WEIGHTS_NEED" -eq 0 ] && echo 'already cached'; } || echo "$dl_gb GB to download") into $HF_CACHE, engine on $ENGINE_BIND:$PORT"
+  echo "OK: $(uname -m), key present, $what $([ "$MODE" = prepare ] && echo "left to the Load's switch" || { [ "$WEIGHTS_NEED" -eq 0 ] && echo 'already cached'; } || echo "about $dl_gb GB to download") into $HF_CACHE, engine on $ENGINE_BIND:$PORT"
 }
 
 # ── The checkpoints ──────────────────────────────────────────────────────────────────────────
@@ -291,15 +322,18 @@ vlane_room(){  # $1 the base image, $2... the checkpoints' repos
 # file only with its tree cache). The token by name: docker takes the value from its own
 # environment, so it is in no argv. The byte count when the script is there: a mount of a missing
 # file makes a root-owned directory.
-vlane_fetch(){  # $1 the repo, $2 the revision
-  local token_args=() progress_args=()
+vlane_fetch(){  # $1 the repo, $2 the revision, $3 optional: pin or fill, passed to ckpt-fetch.py's --refs-main,
+                # $4... ckpt-fetch.py's own options (--allow "..." for a part of the revision only, --sha256 PATH=SHA256)
+  local token_args=() progress_args=() refs_args=() extra=()
+  [ -n "${3:-}" ] && refs_args=(--refs-main "$3")
+  [ $# -gt 3 ] && extra=("${@:4}")
   mkdir -p "$HF_CACHE"
   [ -f "$HERE/hf-progress.py" ] && progress_args=(-v "$HERE/hf-progress.py:/opt/qwen38/hf-progress.py:ro")
   if [ -n "${HF_TOKEN:-}" ]; then export HF_TOKEN; token_args=(-e HF_TOKEN); fi
   docker run --rm --network host --user "$(id -u):$(id -g)" --entrypoint python3 \
     -e HF_HOME=/hf -e HF_HUB_DOWNLOAD_TIMEOUT=30 -e HF_HUB_DISABLE_XET=1 "${token_args[@]}" \
     -v "$HERE/ckpt-fetch.py:/opt/qwen38/ckpt-fetch.py:ro" "${progress_args[@]}" \
-    -v "$HF_CACHE":/hf "$LOCAL_IMAGE" /opt/qwen38/ckpt-fetch.py "$1" "$2" --offline-first \
+    -v "$HF_CACHE":/hf "$LOCAL_IMAGE" /opt/qwen38/ckpt-fetch.py "$1" "$2" --offline-first "${refs_args[@]}" "${extra[@]}" \
     || die "download of $1 failed. Causes: no internet, HuggingFace throttling an unauthenticated download (set HF_TOKEN=<your token>), a pinned revision removed upstream, or a permission error in $HF_CACHE. Re-running resumes."
 }
 
@@ -308,7 +342,9 @@ vlane_fetch(){  # $1 the repo, $2 the revision
 # lane's journal lines. Reads VLANE_SERVED (the model name it serves), VLANE_KWARGS (the
 # chat_template_kwargs that turn its reasoning off), VLANE_PARSERS (what to suspect when no tool call
 # comes back: "the qwen3_coder parser is"), VLANE_BOOT (its boot on the reference box, said while it
-# loads), VLANE_WAIT_MIN (how long it is given, in minutes).
+# loads), VLANE_WAIT_MIN (how long it is given, in minutes), and VLANE_REPLY_TOKENS when the first reply needs more
+# than 64 tokens (a lane whose template reasons before every answer and has no switch to turn it off: the Liquid AI
+# LFM2.5 24B-A2B lane's).
 vlane_prove(){
   local u r0 ready=0 i code journal_copy
   # The proof restarts a lane serving older files than the service step put in place (LANE_FILES):
@@ -317,7 +353,7 @@ vlane_prove(){
   { [ -n "${LANE_FILES+x}" ] && [ "${#LANE_FILES[@]}" -gt 0 ]; } \
     || die "the proof runs before the service step (repo bug: please open an issue)"
   VLANE_WAS=""
-  for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service; do
+  for u in qwen38-sglang.service qwen38-flash.service qwen38-image.service qwen38-video.service qwen38-kolibri.service qwen38-nemotron.service qwen38-nemotron-super.service qwen38-flash-local.service qwen38-ornith-122b.service qwen38-flash-unsloth.service qwen38-image-h3.service qwen38-transcribe.service qwen38-lfm25.service qwen38-lfm3.service qwen38-inkling.service qwen38-qwen4-35b.service; do
     [ "$u" = "$UNIT" ] && continue
     systemctl is-active --quiet "$u" 2>/dev/null && VLANE_WAS="$u"
   done
@@ -355,7 +391,7 @@ vlane_prove(){
   [ "$ready" -eq 1 ] || { { sudo journalctl -u "$UNIT" --since "$SINCE" --no-pager || true; } | tail -40; die "the lane did not answer /health within $VLANE_WAIT_MIN min. The journal above says why."; }
   echo "up after ~$(( (i - 1) * 8 )) s"
   OUT="$(mktemp)"
-  code="$(vlane_ask '{"model":"'"$VLANE_SERVED"'","messages":[{"role":"user","content":"Reply with exactly: READY"}],"max_tokens":64,"chat_template_kwargs":'"$VLANE_KWARGS"'}')"
+  code="$(vlane_ask '{"model":"'"$VLANE_SERVED"'","messages":[{"role":"user","content":"Reply with exactly: READY"}],"max_tokens":'"${VLANE_REPLY_TOKENS:-64}"',"chat_template_kwargs":'"$VLANE_KWARGS"'}')"
   [ "$code" = 200 ] || { echo "HTTP ${code:-000}: $(head -c 300 "$OUT")"; die "the lane came up and its first generation failed (HTTP ${code:-000})."; }
   python3 - "$OUT" <<'PY' || die "the lane answered 200 without the expected reply."
 import json, sys

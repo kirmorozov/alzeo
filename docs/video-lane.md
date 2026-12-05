@@ -27,7 +27,8 @@ where the runtime keeps its caches, summed for the parts that share a disk. Thos
 are written at the lane's first start and reused after: copies of 52 transformed DiT
 weights under `~/.cache/sglang/diffusion/host_spill` (11.2 GiB) and the video decoder's
 weights in its decode dtype under `~/.cache/sgl_diffusion/decode_dtype_store` (4.5 GiB).
-`uninstall.sh` lists both.
+`uninstall.sh --list` names both, and the cockpit's Library deletes them, with every diffusion lane
+stopped ("Diffusion caches of the first start").
 
 ## Switched to like the other lanes
 
@@ -128,7 +129,14 @@ id in a queued state, and `GET /v1/videos` says when it is completed;
 `GET /v1/videos/{id}/content` downloads the MP4. Both `task` and `target` are
 required by the lane (measured 2026-09-25: absent, each 400s), so the cockpit always
 sends them. Keyframes travel as `conditions` with keyframe roles, staged as files
-this user owns and removed with the call.
+this user owns in the lane's own folder (`frames/`, beside `outputs/`) and removed with
+the call. They were staged in `~/.config/qwen38` until v1.59.0, which the lane's unit has
+hidden from it since v1.35.1, so every keyframe call ended in the lane's 500 (issue #76).
+The view crops each picture to the video's shape around its middle first, and says what it left
+out: the runtime stretches the first keyframe to its canvas (a 720x1280 photo became 864x480).
+An empty seed box is a random seed: the cockpit rolls one, and the view says which the video
+used. Until v1.59.0 the call went without a seed, and this runtime then takes 42 at every
+call: the same video at each try (issue #77). A call of your own without a `seed` still does.
 
 One request at a time: the cookbook sizes one 480P request near what this box holds,
 and on unified memory running out hangs the machine rather than failing the request.
@@ -170,7 +178,7 @@ watcher is done: the lane reads those files when the job starts, not when the PO
 arrived (found in review, 2026-09-28). The same two hours is why an interrupted or long
 request never lets a second generation start beside the first.
 
-Licence: MiniMax-H3 ships under its own licence. Read it before commercial use.
+Its licence, the MiniMax H3 Community License, is not granted in the European Union, the United Kingdom, South Korea or the United States (its Excluded Territories: definition 5 and clause V.4 of its LICENSE).
 
 ## The Turbo switch
 
@@ -307,8 +315,8 @@ The validation of 2026-09-29, on the same box:
   0.05 since the image lane's patch went in (2026-10-06).
 - **A second request sent straight to the lane queues** and runs after the first.
 - A keyframe call removed its staged PNGs; a seed past a 64-bit integer is refused by
-  the lane itself; a stop during a generation ends it as `cancelled`. The Video view's cost table is fully measured here as of
-2026-09-25, every row from this box; the cookbook figures live on as prose reference
-where no row exists yet. The cost estimate extrapolates these two rows linearly
-in step-seconds to the view's caps (15 s, 100 steps); the 720P row is all-in, so its
-denoise/decode split is one assumed number, and 15 s runs are not yet timed here.
+  the lane itself; a stop during a generation ends it as `cancelled`. The Video view's cost table is measured here,
+every row from this box; the cookbook figures live on as prose reference where no row exists yet.
+The cost estimate extrapolates the two 4 s rows linearly in step-seconds to the view's caps (15 s,
+100 steps): at 15 s and 50 steps it says 38 min, against the 47 measured. The 720P row is all-in,
+so its denoise/decode split is one assumed number.
