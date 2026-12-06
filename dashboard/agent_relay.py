@@ -5,7 +5,9 @@
 box. This relay is the only thing that reaches it. It listens on the box's own
 loopback and on one configured address (the tailnet address by default), accepts
 a request only with a valid cockpit session
-cookie, presents the Basic credentials upstream, and streams the answer back:
+cookie (or, behind a reverse proxy that does the Basic-auth, the proxy's secret
+header: RelayConfig.magic, dashboard/proxy.md), presents the Basic credentials
+upstream, and streams the answer back:
 plain responses, server-sent events, and the WebSocket upgrade the terminal
 panel uses. The browser sees one host for the cockpit and the relay (cookies
 ignore ports), so the Agent tab frames the interface with no second login and
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import hmac
 import http.client
 import importlib.util
 import posixpath
@@ -178,14 +181,15 @@ def read_credentials(path: Path) -> tuple[str, str] | None:
 
 def forward_request_headers(items, upstream_host: str, auth: str,
                             websocket: bool = False, secret: bool = False,
-                            page: bool = False) -> list[tuple[str, str]]:
+                            page: bool = False, drop=()) -> list[tuple[str, str]]:
     """page: a GET whose Accept names text/html, the document the relay links the phone
     layer into. OpenCode 2.3.2 compresses it with Brotli when asked (measured 2026-11-22),
     and the standard library cannot read Brotli to rewrite it: a page asks for identity,
     like a credential route; scripts and API calls keep the client's compression (D6)."""
     items = list(items)
-    drop = REQUEST_DROP | ({"accept-encoding"} if secret or page else set())
-    out = [(k, v) for k, v in items if k.lower() not in drop]
+    gone = REQUEST_DROP | ({"accept-encoding"} if secret or page else set()) \
+        | {d.lower() for d in drop if d}
+    out = [(k, v) for k, v in items if k.lower() not in gone]
     out.append(("Host", upstream_host))
     if any(k.lower() == "origin" for k, _ in items):
         # The browser's origin was held to this relay's own host before anything was
@@ -231,10 +235,16 @@ def cockpit_origins(host_header: str | None, cockpit_port: int, seen_at=()) -> l
     return out
 
 
-def frame_policy(host_header: str | None, cockpit_port: int, seen_at=()) -> str:
+def frame_policy(host_header: str | None, cockpit_port: int, seen_at=(),
+                 cockpit_public: str | None = None) -> str:
     """Only the cockpit on the same host may frame the interface (clickjacking
-    guard). The upstream policy has no frame-ancestors, so this one governs."""
-    return "frame-ancestors 'self' " + " ".join(cockpit_origins(host_header, cockpit_port, seen_at))
+    guard). The upstream policy has no frame-ancestors, so this one governs. With a
+    public URL configured (dashboard/proxy.md) the cockpit's proxy host is allowed
+    too: a page served through it frames the relay through it, on another host."""
+    policy = "frame-ancestors 'self' " + " ".join(cockpit_origins(host_header, cockpit_port, seen_at))
+    if cockpit_public:
+        policy += f" {cockpit_public}"
+    return policy
 
 
 def split_upstream(url: str) -> tuple[str, int]:
@@ -353,12 +363,26 @@ class RelayConfig:
     credentials: Callable[[], tuple[str, str] | None]      # (user, password) or None
     is_authed: Callable[[str | None], bool]                # Cookie header -> valid session?
     cockpit_port: int                                      # for frame-ancestors and the sign-in hint
+    magic: tuple[str, str] | None = None                   # (header, secret) the reverse proxy injects
+    cockpit_public: str | None = None                      # the cockpit's public URL behind the proxy
     ident: str = ""                                        # this process's relay, what PROBE_PATH answers
     seen_at: Callable[[], list[str]] = list                # host:port the cockpit answered signed-in browsers at
 
     @property
     def upstream_host(self) -> str:
         return f"{self.upstream[0]}:{self.upstream[1]}"
+
+    def magic_ok(self, headers) -> bool:
+        """True when the request carries the reverse proxy's secret header (the cockpit's
+        COCKPIT_MAGIC_SECRET, dashboard/proxy.md): nginx proxy manager gates the public
+        host with Basic-auth and injects this header, and the secret never reaches the
+        browser. Constant-time compare; off when no secret is configured, which is how
+        the relay behaves on the direct LAN path."""
+        if not self.magic:
+            return False
+        name, secret = self.magic
+        got = (headers.get(name) or "").encode("utf-8", "replace")
+        return hmac.compare_digest(got, secret.encode())
 
 
 def health(cfg: RelayConfig, timeout: float = 3.0) -> dict:
@@ -530,7 +554,7 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
             public = (self.command == "GET" and self.path.split("?", 1)[0] in PUBLIC_PATHS
                       and not self.headers.get("Transfer-Encoding")
                       and (self.headers.get("Content-Length") or "0").strip() == "0")
-            if not public and not cfg.is_authed(self.headers.get("Cookie")):
+            if not public and not cfg.is_authed(self.headers.get("Cookie")) and not cfg.magic_ok(self.headers):
                 return self.refuse(401, "cockpit session required")
             asset = injected_asset(self.path) if self.command in ("GET", "HEAD") else None
             if asset:
@@ -557,12 +581,15 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
             self.close_connection = True
             wants_page = self.command == "GET" and "text/html" in (self.headers.get("Accept") or "")
             if wants_page and code == 401:
-                # where this browser was last answered by the cockpit on this name (a tunnel or a proxy shows it on another
-                # port, or over TLS), else its own port
-                name = (host_name(self.headers.get("Host")) or "127.0.0.1").lower()
-                at = next((a for a in reversed(cfg.seen_at()) if host_name(a) == name), f"{name}:{cfg.cockpit_port}")
-                tls = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
-                cockpit = f"http{'s' if tls else ''}://{at}/"
+                if cfg.cockpit_public:
+                    cockpit = cfg.cockpit_public + "/"
+                else:
+                    # where this browser was last answered by the cockpit on this name (a tunnel or a proxy shows it on another
+                    # port, or over TLS), else its own port
+                    name = (host_name(self.headers.get("Host")) or "127.0.0.1").lower()
+                    at = next((a for a in reversed(cfg.seen_at()) if host_name(a) == name), f"{name}:{cfg.cockpit_port}")
+                    tls = (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+                    cockpit = f"http{'s' if tls else ''}://{at}/"
                 payload = SIGN_IN_PAGE.format(cockpit=cockpit).encode()
                 ctype = "text/html; charset=utf-8"
             else:
@@ -621,9 +648,14 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
 
         def own_headers(self):
             self.send_header("Content-Security-Policy",
-                             frame_policy(self.headers.get("Host"), cfg.cockpit_port, cfg.seen_at()))
+                             frame_policy(self.headers.get("Host"), cfg.cockpit_port,
+                                          cfg.seen_at(), cfg.cockpit_public))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            # opencode's event streams ride this relay: an nginx proxy manager in
+            # front buffers a response it is not told not to, and the Agent tab
+            # would then see its events in batches, or never
+            self.send_header("X-Accel-Buffering", "no")
 
         # ---- plain HTTP, streamed ----
         def forward(self, auth: str, body: bytes):
@@ -637,7 +669,8 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
                 for k, v in forward_request_headers(self.headers.items(), cfg.upstream_host, auth,
                                                     secret=is_secret_path(self.path),
                                                     page=self.command == "GET"
-                                                    and "text/html" in (self.headers.get("Accept") or "")):
+                                                    and "text/html" in (self.headers.get("Accept") or ""),
+                                                    drop=(cfg.magic[0],) if cfg.magic else ()):
                     conn.putheader(k, v)
                 if body or self.command in ("POST", "PUT", "PATCH"):
                     conn.putheader("Content-Length", str(len(body)))
@@ -805,7 +838,8 @@ def make_handler(cfg: RelayConfig) -> type[http.server.BaseHTTPRequestHandler]:
                 lines = [f"{self.command} {self.path} HTTP/1.1"]
                 lines += [f"{k}: {v}" for k, v in forward_request_headers(
                     self.headers.items(), cfg.upstream_host, auth, websocket=True,
-                    secret=is_secret_path(self.path))]
+                    secret=is_secret_path(self.path),
+                    drop=(cfg.magic[0],) if cfg.magic else ())]
                 up.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
                 head = b""
                 while b"\r\n\r\n" not in head:

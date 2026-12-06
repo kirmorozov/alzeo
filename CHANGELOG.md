@@ -1,5 +1,135 @@
 # Changelog
 
+## v1.63.0 (2026-12-05): the Flash FP4-Local lane's second target, DFlash2 beside the card's MTP head, opens the image's own gate, loads its drafter through vLLM's own loader, names itself when its files are missing, and the cockpit gained an Experts view
+
+The Flash FP4-Local lane (`docs/flash-local-lane.md`) now serves its checkpoint under a second target,
+`flash-local-dflash2`: the same `nvidia/Qwen3.8-Flash-Next-FP4-Local`, the same unit (`qwen38-flash-local.service`),
+the same port and the same served name (`qwen3.8-flash-next-fp4`), drafted by `incoai/Qwen3.8-Flash-Next-DFlash2`
+instead of the checkpoint's MTP head. Three changes make that target start at all, load its drafter, and say what
+it is missing when it cannot:
+
+**The lane opens the image's own gate, because the image would not draft this target at all.** The pinned image's
+hook for the arch (`MODELS_CONFIG_MAP[Qwen4ExpForConditionalGeneration]`, in its `vllm/model_executor/models/config.py`)
+allows the speculative methods `mtp`, `ngram` and `ngram_gpu` alone, and the box's first dflash2 try died there, in
+the API server's `create_engine_config`, before the capture subclass was ever resolved (2026-11-07):
+`NotImplementedError: Qwen4Exp speculative decoding supports only its native MTP checkpoint and linear n-gram
+proposers`. The image ships the drafter's whole path beside that refusal (`DFlashModelTypes` names the method,
+`init_speculator` chooses `DFlash2Speculator` for the drafter's `DFlash2DraftModel` arch, `qwen3_dflash2` holds its
+layers), so it is the image's own policy for its MTP build, not a missing implementation, and a lane whose image is
+pinned by digest answers a policy without touching the container. `flash_local_dflash2/config.py` installs a
+subclass of the image's hook that calls the image's hook and keeps every check it makes, the hybrid-cache contract
+it delegates to Qwen3_5, `hc_count`, PLE/QSA against dual-batch overlap and microbatching, PLE against pipeline
+parallelism and the mrope strip, and steps over its method whitelist alone, for the one method `dflash` and for
+this lane's two arch names alone: every other method gets the image's answer word for word, and a refusal in other
+words, or one the image has since reworded, goes out to the operator instead of being swallowed (the way it fails
+safe). `flash_local_dflash2/plugin.py` registers it as a vLLM general plugin, the entry point its `.dist-info`
+carries, which vLLM's plugin loader runs in the API server before the config is built and in the engine core and
+every worker before a model is built, and only the dflash2 unit mounts the package read-only at `/opt/df2-plugin`
+on `PYTHONPATH`: the MTP target goes on served by the image's hook untouched, and the two targets stay switchable.
+
+**A missing drafter now names the target whose files are missing.** When the dflash2 target started without its
+drafter's snapshot or its plugin copy, the check at the head of the unit's `ExecStart` (`flash-local-files.sh`)
+said the base line and gave the remedy `./switch-model.sh flash-local`, which starts the MTP target just fine and
+buried what was actually absent, ending the dflash2 try on the reference box (2026-11-07). The line now names
+`./switch-model.sh flash-local-dflash2` when the missing files are the dflash2 unit's own, so the operator is sent
+to fetch what the refused start was really asked for.
+
+**The drafter goes through vLLM's own loader, as the other dflash lane's does.** The unit rendered no
+`draft_load_config`, which left the drafter on the target's `--load-format`, the image's b12x loader. That loader
+is built for this checkpoint's quantized shards, an O_DIRECT/GDS read into CUDA tensors with its file list taken
+from `model.safetensors.index.json` and its weight iterators raising without an active initial-load session
+(`b12x_loader.py:224` and `:280` of the pinned wheel), while the drafter is one plain BF16 `model.safetensors` of
+1.21 GB with no index of its own and no part in that session. `install-flash-local.sh` now sets
+`FLASH_LOCAL_DRAFT_LOAD_FORMAT=auto`, so the dflash2 unit renders `--speculative-config.draft_load_config.load_format
+auto` and the drafter goes through vLLM's own safetensors loader while the checkpoint keeps b12x, which is what the
+lane that already drafts with this image does for its drafter (`qwen38-nemotron.service.template:81`); naming
+`b12x` on the installer's line hands the drafter back to the target's loader should a drafter of another shape ever
+want it, and the MTP target, which loads no drafter, keeps the unit it had.
+
+**The drafter's five layers run on Triton attention, named on the unit's line.** Left to the image, the drafter's
+attention went to FlashInfer, whose kernels on this GPU take pages of 16, 32 or 64 tokens, while every attention
+layer's KV block is 3008 tokens here: the size the hybrid cache gives attention so that its page equals the mamba
+page. Holding that block as 47 kernel blocks of 64 is a view that exists only when a block is one dense page, and
+under the one layout the target's QSA layers allow (BLHNC, the five layer pages of a block side by side) it is not,
+so the boot died in `create_kv_cache_views` ("block stride 30801920 != page 6160384", 2026-11-08); the layout that
+message proposed instead, LBNHC, the QSA backend refuses ("valid layouts: ['BLHNC']", the boot after). The unit
+now renders `--speculative-config.attention_backend TRITON_ATTN`, the drafter's own backend and nobody else's (the
+image's dflash loader hands it to the drafter's config alone; the target's layers keep the backends the image picks
+for them, and the unit forces no KV layout on the container): Triton takes any block that is a multiple of 16, so
+the drafter's kernel block is its manager block and nothing is split, and it serves the fp8 KV, the sliding window
+of 2048 and the non-causal block this drafter asks for. `FLASH_LOCAL_DRAFT_ATTENTION_BACKEND` in
+`install-flash-local.sh` is the knob; empty leaves the choice to vLLM again. The capture plugin materializes each
+captured layer's completed state through the image's plain `hc_combine` op, which allocates its output, rather than
+the layer's workspace-bound method, so the pending triple the next layer reads is never written under it.
+
+**The drafter's layers each get their own KV cache group, so the pool's block is one drafter page, not five.** With
+Triton the boot of 2026-11-08 cleared every earlier gate and died at vLLM's last check: one request at the
+262,144-token window would need 35.77 GiB of KV cache, with 18.75 GiB available, where the MTP target's pool holds
+3.57 such requests. The cause is neither the drafter's weights nor FP8 against FP4. vLLM's hybrid cache draws every
+group's blocks from one pool and makes each block as large as the widest group needs, the pages of its layers
+summed. The image keeps each of the target's 49 layers in a group of its own (pages of 3,272,704 bytes at the
+3008-token block) and the drafter's five sliding-window layers together in one group; with 8 KV heads of 128
+against the target's 2 of 256 a drafter page is 6,160,384 bytes, so five of them made every block of the pool
+30,801,920 bytes (the stride of the first boot's message), and each target group held 3.27 MB of state in a block
+nine times that size. The plugin's `kvgroups` module wraps `get_kv_cache_groups` in `vllm.v1.core.kv_cache_utils`
+and splits any group made only of drafter layers (the image's own partition names them) one layer per group, which
+the image's DFlash speculator supports by design (one block table per draft group, each layer reading its own).
+A block is then one drafter page, and the same request would cost about 7 GiB. The same hook also shrinks the
+drafter's block to the largest divisor of the target's block, a multiple of 16, whose page fits under the target's
+page: 1504 tokens, a page of 3,080,192 bytes, so a block of the pool is the target's 3,272,704 bytes again and
+the pool holds for this target what it holds for MTP. vLLM allows a block size per group (the scheduler aligns to
+the groups' least common multiple, 3008, prefix hashing to their greatest common divisor, 1504, and the worker
+builds each layer's attention from its group's spec; Triton takes any kernel block that is a multiple of 16),
+and both changes were run against the image's own spec classes on the box before the boot. `DF2_DRAFT_BLOCK_SIZE`
+in the engine's environment is the kill switch for the block (`off` keeps the image's, a number forces one that
+must divide the target's block); the split has none. Nothing changes for the MTP target or for any method but
+`dflash`, and a vLLM without the names the hook needs is logged and left alone.
+**The engine's share of the GPU's memory is the box's to choose.** `FLASH_LOCAL_MEMORY_SHARE=0.85 ./switch-model.sh
+flash-local` (or `flash-local-dflash2`) renders that share into the unit's `--gpu-memory-utilization`, where the
+card's 0.8 stood fixed; a plain switch after keeps it, and a value outside 0.5 to 0.92 is refused by name before
+anything is fetched or rendered. What the share adds past the weights is KV cache, about 53K tokens of the 262K
+window per GiB and 1.2 GiB per 0.01 of share on a 128 GB box, which is more sessions' prefixes kept between their
+turns and so less prefill; what it takes is the memory the box keeps, 13 GB at 0.8, for its own processes and the
+engine's host side (the PLE table is read from the disk over io_uring, not through the page cache: 0.03 GiB of the
+checkpoint resident while serving). Measured on the reference box, 2026-11-10: 0.8 left 17.7 GiB for 941,957
+tokens. The allocator's collection line (`garbage_collection_threshold`, the unit says why it is set) follows the share, 0.04 of
+the GPU under it: left at the card's 0.8 with the share at 0.85 or 0.87, the engine held more than the line, PyTorch
+collected inside a CUDA graph capture, which CUDA refuses, and the boot died after its memory check had passed
+(2026-11-11, both shares; at 0.85 the check had given 24.18 GiB, 1,286,592 tokens).
+
+**And the cockpit gained the Experts view: the routing of Qwen Next's experts as it happens.**
+
+**A heatmap over the model's stack.** The flash-local lane's engine now carries a small vLLM plugin of this repo,
+`flash-local-experts/`, mounted read-only at `/opt/experts-plugin` by its unit. It counts, per MoE layer, how many of
+the step's routed tokens went to each of the 512 experts, and writes the matrix twice a second to
+`/dev/shm/qwen38-experts.bin`, which the host reads in place since the unit runs with `--ipc=host`: no port, no
+request to the engine. The cockpit's new Experts view, in the rail between Traffic and Machine, draws it: a tile per
+layer, the layer's 512 experts as 16 rows of 32 cells with expert 0 at the top left, so an expert sits in the same
+place in every tile and one cell lit down the stack is one expert the whole model leans on; bright at four times an
+even share and dim below it, laid out as the engine's config describes the stack (eight tiles to a row, the QSA layers
+in two columns of their own, the PLE layer marked, the embedding and the four residual streams above, the heads below,
+the MTP head's own experts as a tile of their own, and the draft the unit runs with). Before any engine writes the
+counter the view draws the same tiles unlit, from the checkpoint's config and the unit's flags, and lights them when
+the counts come. Four readouts above it:
+tokens through the experts a second, the share of experts used in the last second, what the busiest tenth of experts
+carries, and the hottest expert against an even share; a table of the eight hottest cells below; a tooltip per cell;
+and a switch between the last second and the whole run since the engine started. The view polls the file once a
+second while it is open, and the stream carries only the file's header, so no other tab pays for the 98 KB a second.
+The rail entry is there for a Qwen Next model, or for an engine that writes the counter, and for nothing else.
+
+**What it costs the engine.** The count hooks the capture slot vLLM's MoE router already has for its own
+routed-experts feature: one `index_add_` of a preallocated ones slice into a preallocated int32 matrix per MoE layer
+per step, and one asynchronous copy of the matrix to pinned host memory per step, no allocation and no host sync on
+the hot path. The MoE runs inside the `moe_forward` custom op, which `torch.compile` leaves opaque, so the compiled
+graph and the lane's cached AOT artifact are unchanged. The writer is a daemon thread that touches CPU memory and
+the file alone. Measured against the pinned image's own torch on the reference box's CPU: 3 us a call. The kill
+switch is `QWEN38_EXPERTS=0`: `QWEN38_EXPERTS=0 ./switch-model.sh flash-local` renders it into the unit, a plain
+switch after keeps it, and `QWEN38_EXPERTS=1` takes it out.
+
+**What changed on disk.** `install-flash-local.sh` copies the plugin folder to `~/.config/qwen38/flash-local-experts`
+at an install and at a switch, and lists its files among what the engine reads at its start, so a copy changed under
+a serving lane is a restart owed like the unit's own changes. A lane installed before this release serves on without
+the mount until its next Load from this checkout and a restart.
 ## v1.62.1 (2026-12-04): the cockpit says the Qwen4 lane's whole window, 1,048,576 tokens, where it said 262,144
 
 - **The window of a lane whose unit sets none.** On the reference box updated to v1.62.0, the Now view said "One prompt,
@@ -2415,6 +2545,28 @@ installed. On the 27B the production checks passed, and so did the eight real cl
 pi, the OpenAI and Anthropic SDKs, fetch under Node and under Bun, and LiteLLM. The cockpit showed no banner on any of
 its views, and no JavaScript error. Nothing that serves changed, so the client matrix was not run again.
 
+## v1.46.3 (2026-11-10): the cockpit's notes can be hidden, the Traffic view shows the speed of the engine, and its list of connections comes last on a phone
+
+**Hide on a note.** An informational or orange note in the strip at the top of the cockpit ("The clone moved on since the
+last install: ...") has a Hide button. What it hides is kept as a hash of the note's words, title and sentence, in this
+browser's localStorage (every read and write guarded: with the storage blocked, the note stays hidden for the page view
+and comes back at the next load). A note whose words change, a new commit or a new version, has another hash and shows
+again; a countdown in a sentence ("answers again in 2 min") is no part of the hash. "N hidden" at the end of the strip
+brings them back and clears what was kept. Errors, warnings, and the banner of the installer running have no Hide: they
+are about now.
+
+**Speed tiles.** The Traffic view has three tiles beside the running-connections counter, each with its own sparkline:
+prefill (prompt tokens per second), decode (generated tokens per second) and the prompt tokens served from the cache (their share of the prompt tokens first, then the count per second). The server computes
+them at the 1 s tier from the engine's own token counters (`vllm:prompt_tokens_total`, `vllm:generation_tokens_total`,
+the SGLang names beside them) as a difference over a sliding window of 10 s (`engine_metrics.Rate`), so a 100K prompt
+that lands in chunks of 4096 tokens shows its mean and not each chunk. Idle reads 0; with no text engine, or no read of
+its counters, a dash. Counters that went back, or another engine, start the window again.
+
+**Two lines on each chart.** Prefill and decode draw the current speed and, in another color, the highest seen since the page opened (the current one is scaled to it); the cache chart draws its count and its share in plain percent.
+
+**The list of connections last on a narrow screen.** Under 980 px the Traffic view reads: the counters, the speed
+tiles, the last 5 minutes, the abandoned requests, and the list of relayed requests at the end. The wide layout is as it
+was (the order is CSS, not markup).
 ## v1.46.1 (2026-11-10): the cockpit and the lane installers name each lane by its official name, a size is one figure in its unit, and a 64 GB box with no cockpit keeps opencode's limits fitted
 
 **Each lane by its official name, in the cockpit too.** The cockpit said `the Nemotron lane` for Nemotron 3.5 Bolt and
@@ -2693,6 +2845,7 @@ is 03:38:34 in the snapshots taken before and after the update, and its journal 
 production checks passed, and so did the eight real clients: Claude Code, opencode, Hermes, pi, the OpenAI and
 Anthropic SDKs, fetch under Node and under Bun, and LiteLLM. The cockpit showed no banner on any of its views, and no
 JavaScript error. No lane, proxy, engine or unit file changed, so the client matrix was not run again.
+
 
 ## v1.45.3 (2026-11-09): the documentation says what the code does, and the site lives at alzeo.ai
 

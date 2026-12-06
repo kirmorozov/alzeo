@@ -284,6 +284,9 @@ class AWholeCheckpointIsReadWholeEverywhere(unittest.TestCase):
                    # the FP4-Local lane's MTP head: one file of diffbot's repository, pinned by its sha256 and served over the
                    # checkpoint's own shard (2026-12-02)
                    "diffbot/Qwen3.8-Flash-Next-FP4-Local-DGX-Spark",
+                   # the FP4-Local lane's DFlash2 drafter: one plain BF16 safetensors and its config, no index, its
+                   # files named by the unit's check
+                   "incoai/Qwen3.8-Flash-Next-DFlash2",
                    # the OCR lane's (v1.62): one safetensors and no index, every file pinned by its sha in install-ocr.sh
                    # (OCR_FILES_PINNED) and named by its unit's preflight, as the embeddings lanes' are (2026-12-04)
                    "ATH-MaaS/OvisOCR3"}

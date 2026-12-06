@@ -50,7 +50,8 @@ TARGETS = {"stock": "27b", "uncensored": "27b", "fp8": "27b", "uncensored-fp8": 
            "flash": "flash", "flash-nvda": "flash", "flash-uncensored": "flash",
            "image": "image", "image-turbo": "image", "video": "video",
            "kolibri": "kolibri", "kolibri-nvfp4": "kolibri", "nemotron": "nemotron",
-           "nemotron-super": "nemotron-super", "flash-local": "flash-local", "ornith-122b": "ornith-122b",
+           "nemotron-super": "nemotron-super", "flash-local": "flash-local",
+           "flash-local-dflash2": "flash-local", "ornith-122b": "ornith-122b",
            "flash-unsloth": "flash-unsloth", "flash-unsloth-iq3": "flash-unsloth",
            "image-h3": "image-h3", "transcribe": "transcribe",
            "lfm25": "lfm25", "lfm3": "lfm3", "inkling": "inkling", "qwen4-35b": "qwen4-35b"}

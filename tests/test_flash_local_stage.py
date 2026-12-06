@@ -31,6 +31,11 @@ MTP_BLOB = PINS["FLASH_LOCAL_MTP_BLOB"]
 # different bytes
 MTP_BODY = b"diffbot" * 64
 MTP_SHA = hashlib.sha256(MTP_BODY).hexdigest()
+# the installer's lines from the choice to the render read the lane's second target too (flash-local-dflash2): the
+# drafter's pins and flags, and the unit installed, which here is none, so the slice resolves the mtp target
+LANE_PINS = [f'{k}="{PINS[k]}"' for k in ("FLASH_LOCAL_IMAGE", "FLASH_LOCAL_DRAFT_REPO", "FLASH_LOCAL_DRAFT_REV",
+                                           "FLASH_LOCAL_DRAFT_LOAD_FORMAT", "FLASH_LOCAL_DRAFT_ATTENTION_BACKEND")]
+LANE_PINS.append('INSTALLED="$CONFIG_DIR/none.service"')
 
 
 class Box:
@@ -76,8 +81,10 @@ class Box:
         self.out = self.t / "stage.service"
 
     def stage(self, cwd=None, **env):
+        # the lane needs a 128 GB box, and the unit it renders is the same wherever the test runs:
+        # the class forced, as boxmem.py says the tests do, so that a 64 GB box runs this too
         e = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "HF_CACHE": str(self.hf),
-             "LANES_UNIT_DIR": str(self.units), **env}
+             "LANES_UNIT_DIR": str(self.units), "QWEN38_MEMORY_CLASS": "128", **env}
         r = subprocess.run(["bash", str(REPO / "install-flash-local.sh"), "--stage", str(self.out)],
                            capture_output=True, text=True, env=e, timeout=120, cwd=cwd)
         return r.returncode, r.stdout + r.stderr
@@ -258,6 +265,22 @@ class TheStagedUnit(unittest.TestCase):
         self.assertIn(str(copy), flags.get("lacks", ""))
         self.assertNotIn("cannot", flags)
 
+    def test_a_dflash2_start_missing_its_drafter_names_its_own_target(self):
+        # Only the dflash2 unit ever asks for the drafter's snapshot and the plugin's copy.
+        # Its line said ./switch-model.sh flash-local whatever the target, so the operator
+        # was sent to the MTP target, which starts fine and buried what was missing (found
+        # on the reference box, 2026-11-07, where it ended the dflash2 try).
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_VARIANT="dflash2")
+        self.assertEqual(rc, 0, out)
+        unit = self.box.out.read_text()
+        self.assertIn("--speculative-config.method dflash", exec_command(unit))
+        r = subprocess.run(self.guard(unit), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 78, r.stderr)
+        self.assertIn("models--incoai--Qwen3.8-Flash-Next-DFlash2", r.stderr)
+        self.assertIn("its DFlash2 drafter's snapshot, or its capture plugin", r.stderr)
+        self.assertIn("run ./switch-model.sh flash-local-dflash2", r.stderr)
+        self.assertNotIn("run ./switch-model.sh flash-local\n", r.stderr)
+
     def test_its_check_gone_the_start_stops_with_its_line(self):
         # a configuration restored from before the check: bash exited 127, which systemd started
         # again every 15 s, on a line the cockpit does not read (found in review, 2026-10-20)
@@ -359,13 +382,15 @@ class TheStagedUnit(unittest.TestCase):
     def test_its_room_is_checked_before_the_switch_and_the_install_fetch(self):
         r = subprocess.run(["bash", str(REPO / "install-flash-local.sh"), "--room"], capture_output=True, text=True,
                            timeout=120, env={"PATH": "/usr/bin:/bin", "HOME": str(self.box.home), "HF_CACHE": str(self.box.hf),
-                                             "LANES_UNIT_DIR": str(self.box.units), "FLASH_LOCAL_PLE_DIR": str(self.box.t / "c")})
+                                             "LANES_UNIT_DIR": str(self.box.units), "FLASH_LOCAL_PLE_DIR": str(self.box.t / "c"),
+                                             "QWEN38_MEMORY_CLASS": "128"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("room for the table's copies under", r.stdout)
         installer = (REPO / "install-flash-local.sh").read_text()
         self.assertLess(installer.rindex("\nlane_table_room\n"), installer.index('vlane_fetch "$MODEL" "$MODEL_REV"'))
         switch = (REPO / "switch-model.sh").read_text()
-        block = switch[switch.index('if [ "$CHOICE" = "flash-local" ]; then'):]
+        # the lane's branch of the switch serves both of its targets (flash-local-dflash2 too)
+        block = switch[switch.index('if [ "$CHOICE" = "flash-local" ] || [ "$CHOICE" = "flash-local-dflash2" ]; then'):]
         self.assertLess(block.index("install-flash-local.sh\" --room"), block.index("/opt/qwen38/ckpt-fetch.py"))
 
     def test_a_folder_refused_is_not_kept(self):
@@ -400,6 +425,58 @@ class TheStagedUnit(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertFalse(self.box.out.exists() and self.box.out.read_text().strip(), "a unit staged with no checkpoint")
 
+
+
+class TheMemoryShare(unittest.TestCase):
+    """FLASH_LOCAL_MEMORY_SHARE: the engine's share of the GPU's memory, the card's 0.8 unless the box
+    chooses one, kept across a plain switch like the target, refused outside 0.5 to 0.92."""
+
+    def setUp(self):
+        self.box = Box()
+
+    def tearDown(self):
+        shutil.rmtree(self.box.t, ignore_errors=True)
+
+    def share(self):
+        m = re.search(r"--gpu-memory-utilization (\S+)", self.box.out.read_text())
+        return m.group(1) if m else None
+
+    def line(self):
+        """The allocator's collection line as the unit renders it: (ceiling, threshold)."""
+        m = re.search(r"-e PYTORCH_CUDA_ALLOC_CONF=per_process_memory_fraction:(\S+),garbage_collection_threshold:(\S+) ",
+                      exec_command(self.box.out.read_text()))
+        return (float(m.group(1)), float(m.group(2))) if m else None
+
+    def test_the_cards_share_unless_the_box_chooses_one_which_a_plain_switch_keeps(self):
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none")
+        self.assertEqual((rc, self.share()), (0, "0.8"), out)
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE="0.85")
+        self.assertEqual((rc, self.share()), (0, "0.85"), out)
+        self.assertEqual(self.line(), (0.95, 0.85), "the allocator's collection line follows the share")
+        (self.box.units / "qwen38-flash-local.service").write_text(self.box.out.read_text())   # installed at 0.85
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none")
+        self.assertEqual((rc, self.share()), (0, "0.85"), "a plain switch keeps the box's share")
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE="0.8")
+        self.assertEqual((rc, self.share()), (0, "0.8"), "named again, the card's")
+        self.assertEqual(self.line(), (0.95, 0.8), "and so does the line, back to the card's")
+
+    def test_the_allocators_collection_line_stays_under_the_share_at_every_share(self):
+        # the engine holds about the share less the memory outside PyTorch's allocator; the line has to
+        # sit under the share and within 0.05 of it, else the allocator collects inside a CUDA graph
+        # capture and the boot dies (0.85 and 0.87 with the line left at 0.8, reference box, 2026-11-11)
+        for share in ("0.5", "0.6", "0.75", "0.87", "0.88", "0.9", "0.92"):
+            rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE=share)
+            self.assertEqual((rc, self.share()), (0, share), out)
+            ceiling, threshold = self.line()
+            self.assertTrue(float(share) < ceiling < 1.0 and threshold < 1.0, (share, ceiling, threshold))
+            self.assertTrue(float(share) - 0.05 <= ceiling * threshold < float(share), (share, ceiling, threshold))
+
+    def test_a_share_outside_the_box_is_refused_by_name(self):
+        for bad in ("0.95", "0.4", "85", "abc", "0.855"):
+            rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE=bad)
+            self.assertNotEqual(rc, 0, bad)
+            self.assertIn("FLASH_LOCAL_MEMORY_SHARE takes a share", out, bad)
+            self.assertFalse(self.box.out.exists(), f"nothing rendered for {bad}")
 
 
 class TheMillionTokenWindow(unittest.TestCase):
@@ -496,7 +573,7 @@ class TheMillionTokenWindow(unittest.TestCase):
                     text.index("# Step 4, the one part that needs root")]
         unit = self.box.t / "units-only.service"
         script = "\n".join(["set -euo pipefail", 'die(){ echo "die: $*"; exit 1; }', f'HERE="{REPO}"',
-                            "UNIT=qwen38-flash-local.service", f'CONFIG_DIR="{self.cfg}"', f'HF_CACHE="{self.box.hf}"',
+                            "UNIT=qwen38-flash-local.service", f'CONFIG_DIR="{self.cfg}"', f'HF_CACHE="{self.box.hf}"', *LANE_PINS,
                             f'MODEL="{PINS["FLASH_LOCAL_REPO"]}"', f'MODEL_REV="{PINS["FLASH_LOCAL_REV"]}"', "MODE=units",
                             f"LOCAL_IMAGE=img GMU=0.8 SEQS={PINS['FLASH_LOCAL_SEQS']} ENGINE_BIND=127.0.0.1 PORT=30000",
                             f'FLASH_LOCAL_MTP_BLOB="{PINS["FLASH_LOCAL_MTP_BLOB"]}" FLASH_LOCAL_MTP_REPO="{PINS["FLASH_LOCAL_MTP_REPO"]}" '
@@ -560,7 +637,7 @@ class TheMillionTokenWindow(unittest.TestCase):
         part = text[text.index('CONTEXT_CHOICE="$CONFIG_DIR/flash-local-context"'):
                     text.index("# Step 4, the one part that needs root")]
         script = "\n".join(["set -euo pipefail", 'die(){ echo "die: $*"; exit 1; }', "step(){ :; }", f'HERE="{REPO}"',
-                            "UNIT=qwen38-flash-local.service", f'CONFIG_DIR="{self.cfg}"', f'HF_CACHE="{self.box.hf}"',
+                            "UNIT=qwen38-flash-local.service", f'CONFIG_DIR="{self.cfg}"', f'HF_CACHE="{self.box.hf}"', *LANE_PINS,
                             f'MODEL="{PINS["FLASH_LOCAL_REPO"]}"', f'MODEL_REV="{PINS["FLASH_LOCAL_REV"]}"', f"MODE={mode}",
                             f"LOCAL_IMAGE=img GMU=0.8 SEQS={PINS['FLASH_LOCAL_SEQS']} ENGINE_BIND=127.0.0.1 PORT=30000",
                             f'FLASH_LOCAL_MTP_BLOB="{PINS["FLASH_LOCAL_MTP_BLOB"]}" FLASH_LOCAL_MTP_REPO="{PINS["FLASH_LOCAL_MTP_REPO"]}" '
@@ -709,6 +786,13 @@ class TheEffortARequestThatNamesNoneGets(unittest.TestCase):
                             f'FLASH_LOCAL_MTP_BLOB="{PINS["FLASH_LOCAL_MTP_BLOB"]}" FLASH_LOCAL_MTP_REPO="{PINS["FLASH_LOCAL_MTP_REPO"]}" '
                             f'FLASH_LOCAL_MTP_REV="{PINS["FLASH_LOCAL_MTP_REV"]}" FLASH_LOCAL_MTP_FILE="{PINS["FLASH_LOCAL_MTP_FILE"]}" '
                             f'FLASH_LOCAL_MTP_SHA256="{PINS["FLASH_LOCAL_MTP_SHA256"]}" FLASH_LOCAL_MTP_GB="{PINS["FLASH_LOCAL_MTP_GB"]}"',
+                            # the lane's second target, flash-local-dflash2: the drafter's pins and flags, read by the
+                            # choice and the render, and the installed unit the choice reads (whose name says the target)
+                            f'FLASH_LOCAL_IMAGE="{PINS["FLASH_LOCAL_IMAGE"]}" FLASH_LOCAL_DRAFT_REPO="{PINS["FLASH_LOCAL_DRAFT_REPO"]}" '
+                            f'FLASH_LOCAL_DRAFT_REV="{PINS["FLASH_LOCAL_DRAFT_REV"]}" '
+                            f'FLASH_LOCAL_DRAFT_LOAD_FORMAT="{PINS["FLASH_LOCAL_DRAFT_LOAD_FORMAT"]}" '
+                            f'FLASH_LOCAL_DRAFT_ATTENTION_BACKEND="{PINS["FLASH_LOCAL_DRAFT_ATTENTION_BACKEND"]}"',
+                            ': "${INSTALLED:=/etc/systemd/system/$UNIT}"',
                             part, tail])
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
                            env={"PATH": "/usr/bin:/bin", "HOME": str(self.box.home), **env})

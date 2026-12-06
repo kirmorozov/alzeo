@@ -22,7 +22,7 @@ class TheLanesItKnows(unittest.TestCase):
     def test_every_text_lane_with_how_its_installer_serves_its_template(self):
         specs = {name: env for name, _, _, env in ltc.lane_specs()}
         self.assertEqual(sorted(specs), sorted(["stock", "uncensored", "fp8", "uncensored-fp8", "arete", "daisyrose", "flash", "flash-nvda",
-                                                "flash-uncensored", "flash-local", "ornith-122b", "kolibri",
+                                                "flash-uncensored", "flash-local", "flash-local-dflash2", "ornith-122b", "kolibri",
                                                 "kolibri-nvfp4", "nemotron", "nemotron-super", "flash-unsloth",
                                                 "flash-unsloth-iq3", "lfm25", "lfm3", "inkling", "qwen4-35b"]))
         # the Liquid AI LFM3 lane's, on vLLM's nightly: its checkpoint's own, as published
@@ -41,6 +41,10 @@ class TheLanesItKnows(unittest.TestCase):
         self.assertEqual(specs["flash-unsloth-iq3"],
                          {"LEAN_DEFAULT": "1", "gguf": "UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00004.gguf"})
         self.assertEqual(specs["ornith-122b"], {"patches": "system-reminder,tool-reference"})
+        # the Flash FP4-Local lane's two targets serve one checkpoint, one template, patched the same
+        self.assertEqual(specs["flash-local-dflash2"], specs["flash-local"])
+        repos = {name: (repo, rev) for name, repo, rev, _ in ltc.lane_specs()}
+        self.assertEqual(repos["flash-local-dflash2"], repos["flash-local"])
         self.assertEqual(specs["stock"], {})
         self.assertIsNone(specs["kolibri"])
         # the Qwen3.8 Flash-Next FP4-Local lane at its default, lean (v1.46.4), given as such: left unset, the patcher

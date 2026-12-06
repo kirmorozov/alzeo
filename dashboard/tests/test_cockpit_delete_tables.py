@@ -324,8 +324,14 @@ class WhatIsListedWithNoDelete(Box):
         # a lane added with a cache of its own is listed, its unit beside it
         mounted = {}
         for f in sorted(REPO.glob("qwen38-*.service.template")):
-            for name in re.findall(r"-v __HOME__/\.config/qwen38/([a-z0-9-]+-cache)(?=[/:])", f.read_text()):
+            text = f.read_text()
+            for name in re.findall(r"-v __HOME__/\.config/qwen38/([a-z0-9-]+-cache)(?=[/:])", text):
                 mounted.setdefault(name, re.sub(r"-(1m|64)\.service", ".service", f.name[:-len(".template")]))
+            # the FP4-Local lane renders its cache folder (the second target's carries its name):
+            # the placeholder beside the unit says which lane's cache this is
+            if re.search(r"-v __CACHE_DIR__/[a-z]", text):
+                unit = re.sub(r"-(1m|64)\.service", ".service", f.name[:-len(".template")])
+                mounted.setdefault(unit[len("qwen38-"):-len(".service")] + "-cache", unit)
         self.assertGreaterEqual(len(mounted), 9, mounted)
         self.assertEqual(self.cp.COMPILE_CACHES, mounted)
 

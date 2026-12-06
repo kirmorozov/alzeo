@@ -35,8 +35,11 @@ const agentReady = () => !!(F.agent && F.agent.enabled && F.agent.relay && F.age
 const agentPage = () => Number(location.port) || (location.protocol === 'https:' ? 443 : 80);
 // Where this page may look for the relay, as its policy allows (cockpit.py, relay_sources): on the host name it was
 // opened by, which the session is kept for, the relay's own port, then the port after the page's when a tunnel or a
-// proxy shows the cockpit on another than its own.
+// proxy shows the cockpit on another than its own. Behind a reverse proxy (proxy.md) the page is https and the relay
+// lives on its own public host: its local port would not answer there.
 function agentUrls(){
+  const r = F.agent && F.agent.relay;
+  if (r && r.public_url && location.protocol === 'https:') return [r.public_url + '/'];
   const d = F.agent, own = (d.cockpit || {}).port, page = agentPage(), ports = [d.relay.port];
   if (own && page !== own && page < 65535 && page + 1 !== d.relay.port) ports.push(page + 1);
   return ports.map(p => `${location.protocol}//${location.hostname}:${p}/`);

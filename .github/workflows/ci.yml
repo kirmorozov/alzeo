@@ -485,7 +485,8 @@ jobs:
           # --with-image installs, `video`, installed by --with-video, `kolibri`
           # and `kolibri-nvfp4`, the Kolibri lane's two checkpoints (--with-kolibri),
           # `nemotron`, the Nemotron lane's (--with-nemotron), `nemotron-super`, the
-          # Nemotron Super lane's (--with-nemotron-super), `flash-local`, the Flash
+          # Nemotron Super lane's (--with-nemotron-super), `flash-local` and its second
+          # target `flash-local-dflash2`, the Flash FP4-Local lane's two (--with-flash-local),
           # FP4-Local lane's (--with-flash-local), `ornith-122b`, the Ornith lane's
           # (--with-ornith-122b), and `flash-unsloth` and `flash-unsloth-iq3`, the Qwen3.8
           # Flash-Next Unsloth GGUF lane's two quantizations (--with-flash-unsloth), and the MiniMax-H3-Image
@@ -505,8 +506,8 @@ jobs:
           # lane's (v1.62, on the GPU with a share of its own) are the same kind.
           PREPARE_ONLY = ["embeddings", "clipstral", "ocr"]
           FLAG_LANES = ["image", "image-turbo", "video", "kolibri", "kolibri-nvfp4", "nemotron", "nemotron-super", "flash-local",
-                        "ornith-122b", "flash-unsloth", "flash-unsloth-iq3", "image-h3", "transcribe", "lfm25", "lfm3",
-                        "inkling", "qwen4-35b"]
+                        "flash-local-dflash2", "ornith-122b", "flash-unsloth", "flash-unsloth-iq3", "image-h3", "transcribe",
+                        "lfm25", "lfm3", "inkling", "qwen4-35b"]
           ref = choices
           switch_ref = sorted(ref + FLAG_LANES)
           prepare_ref = sorted(switch_ref + PREPARE_ONLY)

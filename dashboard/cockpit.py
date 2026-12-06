@@ -46,6 +46,7 @@ import agent_relay as ar
 import ocr_view
 import engine_metrics as em
 import engines as en
+import experts as ex
 import lifecycle as lc
 import registry as rg
 import recipes as rp
@@ -62,6 +63,8 @@ SYSTEMD_DIR = Path(os.environ.get("COCKPIT_SYSTEMD_DIR", "/etc/systemd/system"))
 # the address the cockpit answers on for the network; the box's own loopback beside it (ar.listen_on)
 BIND = os.environ.get("COCKPIT_BIND", "127.0.0.1") or "0.0.0.0"
 PORT = int(os.environ.get("COCKPIT_PORT", "30090"))
+# The per-expert routing counter the flash-local lane's engine writes (dashboard/experts.py says how)
+EXPERTS_FILE = os.environ.get("COCKPIT_EXPERTS_FILE", "/dev/shm/qwen38-experts.bin")
 
 
 def proxy_unit_bases() -> tuple:
@@ -98,6 +101,35 @@ AGENT_BIND = os.environ.get("COCKPIT_AGENT_BIND", "tailscale")
 AGENT_UPSTREAM = os.environ.get("COCKPIT_AGENT_UPSTREAM", "http://127.0.0.1:4096")
 AGENT_UNIT = "opencode-web.service"
 STATIC_DIR = HERE / "static"
+# The dedicated proxy-facing listener (dashboard/proxy.md): the same page and the
+# same action surface, but it opens only to requests carrying the secret header the
+# reverse proxy injects after its Basic-auth. Point nginx proxy manager at this port;
+# the main one keeps the cookie/API-key path for the LAN. 0 = off. (The proxy's own
+# port, read off its unit, is the PROXY_PORT above: DASH_PROXY_PORT is this listener's.)
+DASH_PROXY_PORT = int(os.environ.get("COCKPIT_PROXY_PORT", "0") or 0)
+# Temporary escape for wiring the proxy up: the listener answers without the header.
+# Only ever set on purpose (the unit renders it from DASH_PROXY_OPEN), it is loudly
+# logged at start, and closing it again takes DASH_PROXY_OPEN=0 and a re-run: the
+# installed unit's value is kept otherwise.
+PROXY_OPEN = (os.environ.get("COCKPIT_PROXY_OPEN", "") or "").strip() == "1"
+# Remote access behind a reverse proxy (dashboard/proxy.md): nginx proxy manager does
+# the Basic-auth and injects a header carrying this secret; a request whose header
+# matches is treated as signed in, so the page opens through the proxy without a
+# second login. Empty = off, which is the default and the direct-LAN path. A custom
+# header is not something a cross-origin page can set (its preflight would need a CORS
+# answer this server never gives), so possession of it proves the proxy let you through
+# Basic-auth, which is what the session cookie proves on the direct path.
+MAGIC_SECRET = os.environ.get("COCKPIT_MAGIC_SECRET", "").strip()
+_MAGIC_DEFAULT = "X-Alzeo-Auth"
+# RFC 7230 token: anything else could not be sent as one header, so fall back and say so
+MAGIC_HEADER = os.environ.get("COCKPIT_MAGIC_HEADER", _MAGIC_DEFAULT).strip()
+if MAGIC_HEADER and not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", MAGIC_HEADER):
+    print(f"cockpit: ignoring invalid COCKPIT_MAGIC_HEADER {MAGIC_HEADER!r}, using {_MAGIC_DEFAULT!r}")
+    MAGIC_HEADER = _MAGIC_DEFAULT
+# Where the proxy serves the cockpit and the relay publicly (https://dash.example.com,
+# https://agent.example.com): CSP only, so a proxied page may frame the proxied relay.
+PUBLIC_URL = os.environ.get("COCKPIT_PUBLIC_URL", "").strip().rstrip("/")
+AGENT_PUBLIC_URL = os.environ.get("COCKPIT_AGENT_PUBLIC_URL", "").strip().rstrip("/")
 try:
     BOX_USER = getpass.getuser()      # whose login an ssh command to this box names
 except (KeyError, OSError):           # a user id with no name
@@ -356,7 +388,7 @@ def job_phrase(action: str, params: dict) -> str:
 # found on disk rather than listed, so a script added later is watched too. Each module of its own
 # this file imports is in it: engine_metrics.py was not, and a change to it alone left the old code
 # running unsaid (found adding engines.py, 2026-11-08).
-CODE_FILES = ("cockpit.py", "recipes.py", "lifecycle.py", "registry.py",
+CODE_FILES = ("cockpit.py", "recipes.py", "lifecycle.py", "registry.py", "experts.py",
               "agent_relay.py", "engine_metrics.py", "engines.py", "ocr_view.py", "static/index.html") + tuple(
     "static/js/" + p.name for p in sorted((HERE / "static" / "js").glob("*.js")))
 
@@ -2038,9 +2070,28 @@ def collect_engine_fast():
         canary_inflight = METRICS.inflight is not None and now - METRICS.inflight < 60
     return {"node_id": "local", "load": load, "healthy": healthy, "canary_inflight": canary_inflight,
             "prompt": lc.prompt_progress(PROMPT_STATE, now),
+            "speed": engine_speed(load, now),
             "mem_floor": {"gib": MEM_FLOOR_GIB, "avail_gib": avail, "aborts": MEM_FLOOR["aborts"],
                           "last_abort": MEM_FLOOR["last_abort"], "via": MEM_FLOOR["last_via"],
                           "said": MEM_FLOOR["last_said"]}}
+
+
+# Tokens per second the Traffic view's speed tiles show (engine_metrics.Rate): read at the 1 s tier,
+# smoothed over a 10 s window, None while no text engine serves
+SPEED = em.Rate(10.0)
+SPEED_LOCK = threading.Lock()
+
+
+def engine_speed(load, now: float):
+    """{"prefill", "decode", "cached"} tokens per second of the serving text engine, or None when
+    none serves or its counters could not be read."""
+    key = serving_text_key(lc.TEXT_UNITS + VLLM_UNITS) if load is not None else None
+    read = engine_metrics_read(timeout=2.0) if key else None
+    with SPEED_LOCK:
+        if read is None:
+            SPEED.clear()
+            return None
+        return SPEED.add(now, key, read[0]["prompt"], read[0]["generated"], read[0]["cached"])
 
 
 KERNEL_LAST = {"count": None}
@@ -2185,16 +2236,26 @@ def nemotron_engine_info(models: list | None = None):
     version = (http_json(ENGINE_BASE + "/version", timeout=5) or {}).get("version")
     root = models[0].get("root") or ""
     target = TABLE_LANES[unit][1] if unit and root else None
+    speculative = B12X_SPEC.get(unit)
+    draft_tokens_re = r"--speculative-config\.num_speculative_tokens (\d+)"
+    if unit == FLASH_LOCAL_UNIT and target:
+        # the lane's second target names its DFlash2 drafter in the unit's speculative config,
+        # in the same dotted flags the first gives the card's MTP head: the target's name and
+        # its drafter's method read off the unit, the draft length off the one flag both use
+        ft = unit_target(unit).get("target")
+        if ft == "flash-local-dflash2":
+            target, speculative = ft, "DFlash2"
+        elif ft:
+            target = ft
     slim = {"model_path": models[0].get("root"), "served_model_name": models[0].get("id"),
             "context_length": models[0].get("max_model_len"),
             "max_total_num_tokens": facts["pool"] or None,
             "kv_cache_dtype": labels.get("cache_dtype"),
             "mem_fraction_static": float(labels["gpu_memory_utilization"]) if labels.get("gpu_memory_utilization") else None,
             "quantization": TABLE_LANES[unit][3] if target else None,
-            "speculative_algorithm": B12X_SPEC.get(unit) if target else None,
+            "speculative_algorithm": speculative if target else None,
             # its draft length, from the unit that started it (the engine does not publish it)
-            "speculative_num_draft_tokens": _unit_int(nemotron_unit_path(unit),
-                                                      r"--speculative-config\.num_speculative_tokens (\d+)") if target else None,
+            "speculative_num_draft_tokens": _unit_int(nemotron_unit_path(unit), draft_tokens_re) if target else None,
             "version": f"vLLM {version}" if version else None}
     # the one-prompt ceiling the proxy applies to it, read as for the SGLang lanes: the Flash
     # FP4-Local lane gets the flash lane's (proxy v6.43), and 0 read there instead said that no
@@ -2521,6 +2582,47 @@ def collect_decode_telemetry():
     return {"node_id": "local", "lane": active, "decode": last,
             "usage": {"tokens": LAST_USAGE["value"], "mamba": LAST_USAGE["mamba"],
                       "age": round(time.time() - LAST_USAGE["ts"], 1) if LAST_USAGE["ts"] else None}}
+
+
+@guard
+def collect_experts():
+    """The routing counter's header, for the Experts view's rail entry, caption and readouts: whether
+    the serving engine writes one, how old its last write is, and the model's shape. The counts
+    themselves go to the view alone, by its own poll of /api/experts while it is open: 98 KB a
+    second for 48 layers x 512 experts, which the stream must not carry to every tab."""
+    out = ex.read_header(EXPERTS_FILE)
+    # a counter whose writer is gone (the engine stopped, the file stays in /dev/shm) is not live
+    out["live"] = bool(out.get("present")) and out.get("age", 1e9) < 5.0
+    if not out.get("present"):
+        # no counter yet: the view draws the layers as the checkpoint describes them, unlit
+        out["shape"] = flash_local_shape()
+    return out
+
+
+_SHAPE_CACHE: dict = {}
+
+
+def flash_local_shape():
+    """The flash-local checkpoint's shape for the Experts view before any counter writes (experts.shape):
+    the model the lane's unit serves, its config.json in the cache the unit mounts, and the drafter
+    the unit's flags name. Read once per config file and unit text; None without the unit or the
+    checkpoint on this box."""
+    try:
+        text = FLASH_LOCAL_UNIT_PATH.read_text(errors="replace")
+        m = re.search(r"vllm serve (\S+)", text)
+        if not m:
+            return None
+        snap = served_snapshot(text, m.group(1))[1]
+        if snap is None:
+            return None
+        cfg_path = snap / "config.json"
+        key = (str(cfg_path), cfg_path.stat().st_mtime, hash(text))
+        if _SHAPE_CACHE.get("key") != key:
+            _SHAPE_CACHE["shape"] = ex.shape(json.loads(cfg_path.read_text()), text)
+            _SHAPE_CACHE["key"] = key
+        return _SHAPE_CACHE["shape"]
+    except (OSError, ValueError):
+        return None
 
 
 FEED_CARRY: list[dict] = []        # requests in flight at the last read, for the next one
@@ -2904,6 +3006,16 @@ def cookie_authed(cookie_header: str | None) -> bool:
     return any(check_token(v, "sess") for v in ar.cookie_values(cookie_header, "cockpit"))
 
 
+def magic_authed(headers) -> bool:
+    """True when the request carries the reverse proxy's secret header (proxy.md).
+    Off unless COCKPIT_MAGIC_SECRET is set; constant-time compare; a missing header
+    compares against the secret rather than short-circuiting on it being absent."""
+    if not MAGIC_SECRET:
+        return False
+    got = (headers.get(MAGIC_HEADER) or "").encode("utf-8", "replace")
+    return hmac.compare_digest(got, MAGIC_SECRET.encode())
+
+
 # Where browsers reached this cockpit, as they named it (Host), from requests whose session was valid and no other: a
 # tunnel or a proxy can show it on another port, and the relay lets the cockpit's own pages alone frame it and ask who
 # it is. A page another program serves on the same host name is never answered from here, so its port never gets in.
@@ -2932,7 +3044,10 @@ def seen_at() -> list[str]:
 def agent_config() -> "ar.RelayConfig":
     return ar.RelayConfig(upstream=ar.split_upstream(AGENT_UPSTREAM),
                           credentials=lambda: ar.read_credentials(AGENT_ENV_FILE),
-                          is_authed=cookie_authed, cockpit_port=PORT, ident=RELAY_ID, seen_at=seen_at)
+                          is_authed=cookie_authed, cockpit_port=PORT,
+                          magic=(MAGIC_HEADER, MAGIC_SECRET) if MAGIC_SECRET else None,
+                          cockpit_public=PUBLIC_URL or None,
+                          ident=RELAY_ID, seen_at=seen_at)
 
 
 def relay_state() -> dict:
@@ -2941,6 +3056,7 @@ def relay_state() -> dict:
     rows = [dict(ln.state) for ln in AGENT_LISTENERS]
     up = [r["addr"] for r in rows if r["listening"]]
     return {"id": RELAY_ID, "port": AGENT_PORT, "listeners": rows, "listening": bool(up),
+            "public_url": AGENT_PUBLIC_URL or None,
             "bind": up[-1] if up else None, "error": next((r["error"] for r in reversed(rows) if r["error"]), None)}
 
 
@@ -3200,6 +3316,14 @@ def stale_engines() -> dict:
         if unit == "qwen38-keepalive.service" or not path.is_file():
             continue
         extra = [str(CONFIG_DIR / f) for f in VLLM_LANE_FILES] if unit in VLLM_UNITS else []
+        # The Flash FP4-Local lane's DFlash2 capture plugin, which its unit mounts read-only at
+        # /opt/df2-plugin and puts on the engine's PYTHONPATH when it serves the lane's
+        # flash-local-dflash2 target: the engine reads it at its start, so a change of any file
+        # of its copy owes a restart, counted the way the lane's key middleware is (no copy where
+        # the target has not been installed, and nothing to count then).
+        if unit == "qwen38-flash-local.service":
+            plugin = CONFIG_DIR / "flash-local-dflash2"
+            extra += sorted(str(f) for f in plugin.rglob("*") if f.is_file() and "__pycache__" not in f.parts)
         try:
             reason = _owed_reason(unit, ei.running(str(path), str(CONFIG_DIR), hf, [],
                                                    extra=extra, timeout=ENGINE_INPUTS_TIMEOUT_S))
@@ -3413,6 +3537,18 @@ def unit_target(unit: str) -> dict:
         m = re.search(r"(\S+) --revision [0-9a-f]{40}", text)
         model = m.group(1) if m else None
         target = ("kolibri-nvfp4" if model and "NVFP4" in model.upper() else "kolibri") if model else None
+        return {"model": model, "target": target}
+    if unit == FLASH_LOCAL_UNIT:
+        # two targets of one lane: the flash-local-dflash2 one names the DFlash2 drafter in its
+        # speculative config, the checkpoint in its vllm serve line, as the other b12x lanes
+        try:
+            text = FLASH_LOCAL_UNIT_PATH.read_text(errors="replace")
+        except OSError:
+            return {"model": None, "target": None}
+        m = re.search(r"vllm serve (\S+) --revision [0-9a-f]{40}", text)
+        model = m.group(1) if m else None
+        dflash = re.search(r"--speculative-config\.method dflash\b", text)
+        target = ("flash-local-dflash2" if dflash else "flash-local") if model else None
         return {"model": model, "target": target}
     if unit in TABLE_LANES:
         # one checkpoint for each lane, named in its unit as <repo> --revision <sha>
@@ -4964,7 +5100,7 @@ TIERS = [
     (1.0, {"machine": collect_machine, "engine_fast": collect_engine_fast, "job": collect_jobs}),
     (2.0, {"lifecycle": collect_lifecycle}),
     (90.0, {"canary": collect_canary}),
-    (3.0, {"gpu": collect_gpu, "decode": collect_decode_telemetry}),
+    (3.0, {"gpu": collect_gpu, "decode": collect_decode_telemetry, "experts": collect_experts}),
     (5.0, {"units": collect_units, "containers": collect_containers,
            "feed": collect_feed, "agent": collect_agent, "speech": collect_speech}),
     # its own thread: a /metrics read can wait its whole 4 s on an engine slow to answer,
@@ -5138,7 +5274,8 @@ ACTIONS = {
     "switch": {
         "danger": "medium",
         "params": {"target": ["stock", "uncensored", "fp8", "uncensored-fp8", "arete", "daisyrose",
-                              "flash", "flash-nvda", "flash-uncensored", "flash-local", "image", "image-turbo",
+                              "flash", "flash-nvda", "flash-uncensored", "flash-local", "flash-local-dflash2",
+                              "image", "image-turbo",
                               "video", "kolibri", "kolibri-nvfp4", "nemotron", "nemotron-super", "ornith-122b",
                               "flash-unsloth", "flash-unsloth-iq3", "image-h3", "transcribe", "lfm25", "lfm3",
                               "inkling", "qwen4-35b"]},
@@ -5259,6 +5396,8 @@ def target_lane(target: str) -> str:
     if target.startswith("nemotron"):
         return "nemotron"
     # a lane of its own, before the flash lane's prefix takes it for one of its targets
+    if target == "flash-local-dflash2":
+        return "flash-local"
     if target == "flash-local":
         return "flash-local"
     if target == "ornith-122b":
@@ -5289,7 +5428,8 @@ TARGET_PIN = {"stock": "STOCK_REV", "uncensored": "UNC_REV", "fp8": "FP8_REV", "
               "image": "IMAGE_MODEL_PIN_REV", "image-turbo": "IMAGE_TURBO_PIN_REV",
               "video": "VIDEO_MODEL_PIN_REV", "kolibri": "KOLIBRI_FP8_REV", "kolibri-nvfp4": "KOLIBRI_NVFP4_REV",
               "nemotron": "NEMOTRON_BOLT_REV", "nemotron-super": "NEMOTRON_SUPER_REV",
-              "flash-local": "FLASH_LOCAL_REV", "ornith-122b": "ORNITH_122B_REV", "flash-unsloth": "FLASH_UNSLOTH_REV",
+              "flash-local": "FLASH_LOCAL_REV", "flash-local-dflash2": "FLASH_LOCAL_REV", "ornith-122b": "ORNITH_122B_REV",
+              "flash-unsloth": "FLASH_UNSLOTH_REV",
               # the Unsloth GGUF lane's two targets, two folders of one repository at one revision
               "flash-unsloth-iq3": "FLASH_UNSLOTH_REV",
               "image-h3": "IMAGE_H3_MODEL_PIN_REV", "transcribe": "TRANSCRIBE_REV", "lfm25": "LFM25_REV",
@@ -5297,8 +5437,12 @@ TARGET_PIN = {"stock": "STOCK_REV", "uncensored": "UNC_REV", "fp8": "FP8_REV", "
 # The Nemotron lanes load a drafter with the checkpoint, and their Download (the switch's --fetch)
 # fetches both: Library's state of such a target counts its drafter too. Bolt's read whole with its
 # drafter missing, which its Load then fetched (found on the reference box, 2026-10-15). The 27B's
-# DFlash2 draft belongs to its lane's preparation instead (lane_prepared), not to a target.
+# DFlash2 draft belongs to its lane's preparation instead (lane_prepared), not to a target. The
+# Flash FP4-Local lane's second target, flash-local-dflash2, loads its DFlash2 drafter the same
+# way: its state is whole with its drafter whole, begun with either begun, absent with none.
 TARGET_DRAFT_PIN = {"nemotron": "NEMOTRON_BOLT_DRAFT_REV", "nemotron-super": "NEMOTRON_SUPER_DRAFT_REV",
+                    # the Flash FP4-Local lane's second target, with its DFlash2 drafter
+                    "flash-local-dflash2": "FLASH_LOCAL_DRAFT_REV",
                     # the Unsloth GGUF lane's DFlash2 draft, which its Download fetches with its parts
                     "flash-unsloth": "FLASH_UNSLOTH_DRAFT_REV", "flash-unsloth-iq3": "FLASH_UNSLOTH_DRAFT_REV",
                     # MiniMax-H3-Image's text encoder, MiniMax-H3's text_encoder/ folder, which its Download fetches with it
@@ -5415,7 +5559,7 @@ def target_unit(target: str) -> Path:
         return NEMOTRON_SUPER_UNIT_PATH
     if target.startswith("nemotron"):
         return NEMOTRON_UNIT_PATH
-    if target == "flash-local":
+    if target in ("flash-local", "flash-local-dflash2"):
         return FLASH_LOCAL_UNIT_PATH
     if target == "ornith-122b":
         return ORNITH_122B_UNIT_PATH
@@ -9117,6 +9261,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # which the relay accepts the session), and the one other origin it may ask
         # is that relay, who it is before the frame is made.
         relay = relay_sources(self.headers.get("Host")) if AGENT_PORT > 0 else []
+        if AGENT_PUBLIC_URL and AGENT_PUBLIC_URL not in relay:
+            # the proxied page frames the proxied relay (proxy.md)
+            relay = [*relay, AGENT_PUBLIC_URL]
         connect, frames = " ".join(["'self'", *relay]), " ".join(relay) or "'none'"
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; img-src 'self' data:; "
@@ -9182,7 +9329,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def authed(self) -> bool:
-        ok = cookie_authed(self.headers.get("Cookie"))
+        ok = cookie_authed(self.headers.get("Cookie")) or magic_authed(self.headers)
         if ok:
             saw_at(self.headers.get("Host"))
         return ok
@@ -9377,6 +9524,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json(systemone_available(max_age=0.0 if fresh else 60.0))
         if path == "/api/image":
             return self.send_json(image_status())
+        if path == "/api/experts":
+            # the counter's whole file, as the plugin wrote it (dashboard/experts.py): the view parses
+            # it in the browser, so nothing here re-encodes 98 KB a second
+            data, age = ex.read_frame(EXPERTS_FILE)
+            if data is None:
+                return self.send_json({"error": "no routing counter: the serving engine writes none"}, 404)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Experts-Age", f"{age:.1f}")
+            self.security_headers()
+            self.end_headers()
+            return self.wfile.write(data)
         if path == "/api/video":
             return self.send_json(video_status())
         if path == "/api/transcribe":
@@ -9513,7 +9674,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_json({"error": "bad json"}, 400)
         if not isinstance(payload, dict):
             return self.send_json({"error": "bad json"}, 400)
-        if not check_token(payload.get("csrf", ""), "csrf", max_age=3600):
+        # CSRF: any mutating POST must echo the token bound to the session. A request
+        # let in by the proxy's secret is exempt: the token exists because a cookie is
+        # sent by a browser to any page on the host, while a custom header is set only
+        # by script on a page the server's own CORS answers allow, and this server
+        # allows no other origin. Possession of the secret is its own unforgeable proof.
+        if not magic_authed(self.headers) and not check_token(payload.get("csrf", ""), "csrf", max_age=3600):
             return self.send_json({"error": "csrf"}, 403)
         if path == "/api/logout":
             # The cookie is the session: expire it on the browser, and the next visit to /
@@ -9603,6 +9769,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "keep-alive")
+        # an nginx proxy manager in front buffers a response it is not told not to,
+        # and the live view would then watch events arrive in batches, or never
+        self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         sent: dict = {}
         try:
@@ -9619,6 +9788,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # gone, reset, or no longer reading (the write timed out): nothing to answer
             self.close_connection = True
             return
+
+
+class ProxyHandler(Handler):
+    """The proxy-facing listener (COCKPIT_PROXY_PORT, dashboard/proxy.md): the same
+    page and action surface as the main one, but it opens only to requests carrying
+    the secret header nginx proxy manager injects after its Basic-auth. There is no
+    cookie path and no login here, by design: the edge holds the credentials, and a
+    session cookie minted on the LAN port is worth nothing on this one. With no
+    secret configured every request answers 401, so a proxy port enabled without
+    COCKPIT_MAGIC_SECRET is dead, never open. /api/health stays public for the
+    proxy's own health checks. COCKPIT_PROXY_OPEN=1 opens it without the header for
+    the moment of wiring the proxy up; nothing else about it changes."""
+
+    def authed(self) -> bool:
+        return PROXY_OPEN or magic_authed(self.headers)
+
+    def do_GET(self):
+        if not (PROXY_OPEN or magic_authed(self.headers)) and self.path.split("?", 1)[0] != "/api/health":
+            return self.send_json({"error": "auth"}, 401)
+        return Handler.do_GET(self)
+
+    def do_POST(self):
+        if not (PROXY_OPEN or magic_authed(self.headers)):
+            # as on the main port: refuse before the body is read, linger for what
+            # the client is still sending so it reads the 401 and not a reset
+            self.close_connection = True
+            self.send_json({"error": "auth"}, 401)
+            return self._linger()
+        return Handler.do_POST(self)
 
 
 class Server(ar.BoundedThreadingMixIn, http.server.HTTPServer):
@@ -9696,6 +9894,20 @@ def main():
     start_samplers()
     if AGENT_PORT > 0:
         threading.Thread(target=agent_relay_thread, daemon=True).start()
+    if DASH_PROXY_PORT > 0:
+        if DASH_PROXY_PORT == PORT:
+            raise SystemExit(f"COCKPIT_PROXY_PORT cannot share the cockpit port {PORT}")
+        if DASH_PROXY_PORT == AGENT_PORT:
+            raise SystemExit(f"COCKPIT_PROXY_PORT cannot share the agent relay port {AGENT_PORT}")
+        # bound like the main server: nginx proxy manager reaches it on the same
+        # address it reaches the page on; the secret header is what opens it
+        psrv = Server((BIND, DASH_PROXY_PORT), ProxyHandler)
+        threading.Thread(target=psrv.serve_forever, daemon=True).start()
+        print(f"proxy listener on http://{BIND}:{DASH_PROXY_PORT} "
+              + ("(COCKPIT_PROXY_OPEN=1: NO SECRET REQUIRED, every page on this port "
+                 "is open to the network \u2014 close it with DASH_PROXY_OPEN=0)" if PROXY_OPEN else
+                 ("(secret header required)" if MAGIC_SECRET else
+                  "(NO COCKPIT_MAGIC_SECRET: this port answers 401 to everything)")))
     COCKPIT_LISTENERS[:] = cockpit_listeners()
     said: dict = {}
     ar.sync_all(COCKPIT_LISTENERS, said, say=lambda line: None)

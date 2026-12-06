@@ -456,6 +456,8 @@ img,svg,video,canvas{display:block; max-width:100%}
 /* lines a banner shows one under the other (the clone's commits), between its title and its sentence */
 .banner .blist{margin:var(--s-1) 0 var(--s-2); padding-left:var(--s-4)}
 .banner .blist li{overflow-wrap:anywhere}
+.banner:has(> .btn){grid-template-columns:auto 1fr auto}   /* a note that can be hidden: its Hide at the end */
+.banner-hidden{display:flex; align-items:center; gap:var(--s-3); justify-content:flex-end; color:var(--fg-3); font-size:var(--t-13)}
 .banner .bacts{margin-top:var(--s-2)}
 .start-facts{margin:0}
 .lane-panel .grid > .facts{align-content:start}
@@ -1304,6 +1306,10 @@ body.agentmax .view{animation:none}
   .minipool, .minipool.minigpu{display:none}
   .g2{grid-template-columns:minmax(0,1fr)}
   .span2{grid-column:auto}
+  /* Traffic on a narrow screen: the counters and the speed tiles, then the verdicts, and the list of
+     connections last, however long it is (the grid is one column from 1100 px, the list its first
+     child on a wide screen: order moves it, the markup and the wide layout stay) */
+  #tr-grid > #tr-feed{order:2}
   #lanes-jump{flex:1 1 100%; margin-left:0; padding:0; justify-content:flex-start}
 }
 @media (max-width:720px){
@@ -1469,6 +1475,13 @@ body.agentmax .view{animation:none}
   .serving .what b{font-size:var(--t-13)}
 }
 
+/* ── Experts: the routing heatmap over the model's stack ─────────────────────── */
+.ex-wrap{position:relative}
+.heat{display:block; width:100%; height:auto; border-radius:var(--r-ctl); touch-action:none}
+.ex-tip{position:absolute; pointer-events:none; z-index:3; padding:6px 9px; border-radius:var(--r-ctl); font:500 var(--t-12)/1.35 var(--f-code);
+  color:var(--fg-1); background:var(--raised-hi); border:1px solid var(--rule-2); box-shadow:var(--shadow-1); white-space:nowrap}
+.panel header .seg{margin-left:auto}
+.panel header .seg + .aside{margin-left:var(--s-3)}
 /* ── OCR: the documents of the session, a page and what was read on it ── */
 .ocr-docs{list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:var(--s-2)}
 .ocr-doc{display:flex; align-items:center; gap:var(--s-2); border:1px solid var(--rule-1); border-radius:var(--r-ctl); background:var(--tint-1)}

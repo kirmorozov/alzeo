@@ -547,11 +547,11 @@ class AnIndeterminateBarDoesNotReadFullWithoutMotion(unittest.TestCase):
 
 class TheRailsButtonsHaveNames(unittest.TestCase):
     """U29: collapsed, the rail's labels are display:none, which takes them out of the
-    buttons' accessible names: eleven unnamed buttons."""
+    buttons' accessible names: twelve unnamed buttons."""
 
     def test_every_nav_button_is_labelled(self):
         navs = re.findall(r'<button class="nav" ([^>]*)>.*?<span class="lab">([^<]+)</span>', PAGE)
-        self.assertEqual(len(navs), 13)   # the OCR view's since v1.62.0
+        self.assertEqual(len(navs), 14)   # the Experts view's, and the Transcribe and OCR views' since v1.62.0
         for attrs, lab in navs:
             with self.subTest(lab=lab):
                 self.assertIn(f'aria-label="{lab}"', attrs)

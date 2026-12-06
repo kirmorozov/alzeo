@@ -386,7 +386,7 @@ class TheCockpitFollowsTheReleaseItNames(unittest.TestCase):
         for f in ("systemctl", "sudo"):
             (bin_ / f).chmod(0o755)
         script = (f'set -euo pipefail\nUNIT=qwen38-dashboard.service; DASH_CHANGED=0\n'
-                  f'HERE="{here}"; REPO_DIR="{repo}"\n' + self.FUNC + "\n" + self.GUARD)
+                  f'HERE="{here}"; REPO_DIR="{repo}"; DASH_ENV_FILE="{t}/dashboard.env"\n' + self.FUNC + "\n" + self.GUARD)
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
                            env={"PATH": f"{bin_}:/usr/bin:/bin"})
         self.assertEqual(r.returncode, 0, r.stderr)

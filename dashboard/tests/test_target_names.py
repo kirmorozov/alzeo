@@ -16,6 +16,7 @@ PINS = {"stock": ("install.sh", "STOCK_REPO"), "uncensored": ("install.sh", "UNC
         "daisyrose": ("install.sh", "DAISYROSE_REPO"),
         "flash": ("install.sh", "FLASH_REPO"), "flash-uncensored": ("install.sh", "FLASH_UNC_REPO"),
         "flash-nvda": ("install.sh", "FLASH_NVDA_REPO"), "flash-local": ("install-flash-local.sh", "FLASH_LOCAL_REPO"),
+        "flash-local-dflash2": ("install-flash-local.sh", "FLASH_LOCAL_REPO"),
         "kolibri": ("install-kolibri.sh", "KOLIBRI_FP8_REPO"), "kolibri-nvfp4": ("install-kolibri.sh", "KOLIBRI_NVFP4_REPO"),
         "nemotron": ("install-nemotron.sh", "NEMOTRON_BOLT_REPO"),
         "nemotron-super": ("install-nemotron-super.sh", "NEMOTRON_SUPER_REPO"),
@@ -35,11 +36,13 @@ PUBLISHER = {"RadixArk": "RadixArk", "edp1096": "edp1096", "Qwen": "Qwen", "nvid
              "unsloth": "Unsloth", "atakans": "atakans", "mradermacher": "mradermacher", "LiquidAI": "Liquid AI",
              "thinkingmachines": "Thinking Machines", "perplexity-ai": "Perplexity",
              "mistralai": "Mistral AI", "ATH-MaaS": "ATH-MaaS"}
-# a precision the repository's name does not say: Aleph Alpha's own release of Kolibri-1 is its FP8 build, and
+# a precision the repository's name does not say: Aleph Alpha's own release of Kolibri-1 is its FP8 build; the
+# drafter the FP4-Local lane's second target loads beside the checkpoint (FLASH_LOCAL_DRAFT_REPO of its installer); and
 # Unsloth's GGUF repository holds every quantization of the model, the lane serving its UD-Q4_K_XL folder or its
 # UD-IQ3_XXS one, each read off the folder of the part its installer pins first (PRECISION below); mradermacher's GGUF
 # repository of NVIDIA's speech recognizer holds every quantization too, the lane serving its Q8_0 (v1.51)
-UNSAID = {"kolibri": {"fp8"}, "flash-unsloth": {"ud", "q4", "k", "xl"}, "flash-unsloth-iq3": {"ud", "iq3", "xxs"},
+UNSAID = {"kolibri": {"fp8"}, "flash-local-dflash2": {"dflash2"},
+          "flash-unsloth": {"ud", "q4", "k", "xl"}, "flash-unsloth-iq3": {"ud", "iq3", "xxs"},
           "transcribe": {"q8", "0"}}
 PRECISION = {"flash-unsloth": "FLASH_UNSLOTH_PART1", "flash-unsloth-iq3": "FLASH_UNSLOTH_IQ3_PART1"}
 

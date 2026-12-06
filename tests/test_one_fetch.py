@@ -62,8 +62,11 @@ CALLS = {
         ("switch-model.sh", '"$NEM_IMAGE" /opt/qwen38/ckpt-fetch.py "$NEM_R" "$NEM_V" --offline-first \\\n'
                             '      --need-gb "$NEM_ASK" --free-gb "$(dl_free_gb "$NEM_HF")"'),
     "switch-model.sh, the Qwen3.8 Flash-Next FP4-Local lane":
-        ("switch-model.sh", '"$FLASH_LOCAL_IMAGE" /opt/qwen38/ckpt-fetch.py "$FLASH_LOCAL_REPO" "$FLASH_LOCAL_REV" --offline-first \\\n'
+        ("switch-model.sh", '"$FLL_IMAGE" /opt/qwen38/ckpt-fetch.py "$FLASH_LOCAL_REPO" "$FLASH_LOCAL_REV" --offline-first \\\n'
                             '      --need-gb "$FLASH_LOCAL_GB" --free-gb "$(dl_free_gb "$FLL_HF")"'),
+    "switch-model.sh, the Flash FP4-Local lane's DFlash2 drafter":
+        ("switch-model.sh", '"$FLL_IMAGE" /opt/qwen38/ckpt-fetch.py "$FLASH_LOCAL_DRAFT_REPO" "$FLASH_LOCAL_DRAFT_REV" --offline-first \\\n'
+                            '        --need-gb "$FLASH_LOCAL_DRAFT_GB" --free-gb "$(dl_free_gb "$FLL_HF")"'),
     "switch-model.sh, the Ornith lane":
         ("switch-model.sh", '"$FLASH_LOCAL_IMAGE" /opt/qwen38/ckpt-fetch.py "$ORNITH_122B_REPO" "$ORNITH_122B_REV" --offline-first \\\n'
                             '    --need-gb "$ORNITH_122B_GB" --free-gb "$(dl_free_gb "$ORN_HF")"'),
@@ -83,8 +86,9 @@ class EveryLaneFetchesThroughIt(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(text(script).count(call), 1, f"{script} no longer runs it this way")
         self.assertEqual(text("switch-model.sh").count("ckpt-fetch.py\" \"$") + text("switch-model.sh").count(
-            "/opt/qwen38/ckpt-fetch.py \"$"), 13,
-            "switch-model.sh fetches for twelve lanes, each through it (the MiniMax-H3-Image lane twice: its checkpoint "
+            "/opt/qwen38/ckpt-fetch.py \"$"), 14,
+            "switch-model.sh fetches for twelve lanes, each through it (the Flash FP4-Local lane's DFlash2 drafter beside "
+            "its checkpoint; the MiniMax-H3-Image lane twice: its checkpoint "
             "and its text encoder; the Liquid AI LFM2.5 24B-A2B lane's checkpoint and draft in one loop; the Inkling 2 "
             "Mini lane's checkpoint, its DSpark draft inside it; the Qwen4 35B-A3B lane's checkpoint and its DFlash2 draft "
             "in one loop, Qwen's tokenizer inside the checkpoint)")

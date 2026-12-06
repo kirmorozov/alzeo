@@ -261,7 +261,7 @@ case "$CHOICE" in
     #     990,000 - 20,000 + 43,863 + 32,000 = 1,045,863  <=  1,048,576
     CTX=990000; OUT=32000; LABEL="local, 1M"
     ;;
-  flash-local)
+  flash-local|flash-local-dflash2)
     # Its context mode (native | 1m, FLASH_LOCAL_CONTEXT of install-flash-local.sh), or, with --from, its unit's
     # --max-model-len: the switch reads the unit it has just staged.
     MODE="$SELECTOR"

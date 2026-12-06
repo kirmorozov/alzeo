@@ -187,10 +187,10 @@ const READY_DEFAULT = {[U27]: 540, [UFLASH]: 780, [FLASH_LOCAL_UNIT]: 1020, [KOL
 const TARGET_UNIT = t => t === 'image' || t === 'image-turbo' ? IMAGE_UNIT : t === 'image-h3' ? IMAGE_H3_UNIT : t === 'video' ? VIDEO_UNIT
   : t === 'transcribe' ? TRANSCRIBE_UNIT : t === 'lfm25' ? LFM25_UNIT : t === 'lfm3' ? LFM3_UNIT : t === 'inkling' ? INKLING_UNIT : t === 'qwen4-35b' ? QWEN4_35B_UNIT
   : String(t).startsWith('kolibri') ? KOLIBRI_UNIT : t === 'nemotron-super' ? NEMOTRON_SUPER_UNIT : String(t).startsWith('nemotron') ? NEMOTRON_UNIT
-  : t === 'flash-local' ? FLASH_LOCAL_UNIT : t === 'ornith-122b' ? ORNITH_UNIT : String(t).startsWith('flash-unsloth') ? FLASH_UNSLOTH_UNIT
+  : t === 'flash-local' || t === 'flash-local-dflash2' ? FLASH_LOCAL_UNIT : t === 'ornith-122b' ? ORNITH_UNIT : String(t).startsWith('flash-unsloth') ? FLASH_UNSLOTH_UNIT
   : t === 'embeddings' ? EMBED_UNIT : t === 'clipstral' ? CLIPSTRAL_UNIT : t === 'ocr' ? OCR_UNIT : String(t).startsWith('flash') ? UFLASH : U27;
 const LANE_TARGETS = {[U27]: ['stock', 'uncensored', 'fp8', 'uncensored-fp8', 'arete', 'daisyrose'], [UFLASH]: ['flash', 'flash-uncensored', 'flash-nvda'],
-                      [FLASH_LOCAL_UNIT]: ['flash-local'],
+                      [FLASH_LOCAL_UNIT]: ['flash-local', 'flash-local-dflash2'],
                       [KOLIBRI_UNIT]: ['kolibri', 'kolibri-nvfp4'], [NEMOTRON_UNIT]: ['nemotron'], [NEMOTRON_SUPER_UNIT]: ['nemotron-super'],
                       [ORNITH_UNIT]: ['ornith-122b'], [FLASH_UNSLOTH_UNIT]: ['flash-unsloth-iq3', 'flash-unsloth'], [IMAGE_UNIT]: ['image', 'image-turbo'],
                       [IMAGE_H3_UNIT]: ['image-h3'], [VIDEO_UNIT]: ['video'], [TRANSCRIBE_UNIT]: ['transcribe'], [LFM25_UNIT]: ['lfm25'],
@@ -206,6 +206,7 @@ const TARGET_NAME = {stock: 'Qwen3.8 27B NVFP4 · RadixArk', uncensored: 'Qwen3.
                      daisyrose: 'DaisyRose 27B NVFP4 · RadixArk',
                      flash: 'Qwen3.8 Flash-Next NVFP4 · RadixArk', 'flash-uncensored': 'Qwen3.8 Flash-Next abliterated NVFP4 · dealignai',
                      'flash-nvda': 'Qwen3.8 Flash-Next NVFP4 · NVIDIA', 'flash-local': 'Qwen3.8 Flash-Next FP4-Local · NVIDIA',
+                     'flash-local-dflash2': 'Qwen3.8 Flash-Next FP4-Local DFlash2 · NVIDIA',
                      image: 'Qwen-Image 2.1 · Qwen', 'image-turbo': 'Qwen-Image 2.1 Turbo · Qwen', video: 'MiniMax-H3 · MiniMax',
                      kolibri: 'Kolibri-1 FP8 · Aleph Alpha', 'kolibri-nvfp4': 'Kolibri-1 NVFP4 · Quantinine',
                      nemotron: 'Nemotron 3.5 Bolt 24GB · NVIDIA', 'nemotron-super': 'Nemotron 3.5 Super VL NVFP4 · NVIDIA',
@@ -222,6 +223,7 @@ const TARGET_SHORT_NAME = {stock: 'NVFP4 · RadixArk', uncensored: 'Abliterated 
   'uncensored-fp8': 'Abliterated FP8 · edp1096', arete: 'Arete NVFP4 · atakans', daisyrose: 'DaisyRose NVFP4 · RadixArk', flash: 'NVFP4 · RadixArk', 'flash-uncensored': 'Abliterated NVFP4 · dealignai',
   'flash-nvda': 'NVFP4 · NVIDIA', image: 'Base', 'image-turbo': 'Turbo', video: 'H3', kolibri: 'FP8 · Aleph Alpha',
   'kolibri-nvfp4': 'NVFP4 · Quantinine', nemotron: 'Bolt', 'nemotron-super': 'Super VL', 'flash-local': 'FP4-Local',
+  'flash-local-dflash2': 'FP4-Local + DFlash2',
   'ornith-122b': '122B', 'flash-unsloth': 'UD-Q4_K_XL · Unsloth', 'flash-unsloth-iq3': 'UD-IQ3_XXS · Unsloth',
   'image-h3': 'H3-Image', transcribe: 'Q8_0', lfm25: 'FP8 · Liquid AI', lfm3: 'NVFP4 · Liquid AI',
   inkling: 'NVFP4 and MXFP8 · Thinking Machines', 'qwen4-35b': 'NVFP4 · RadixArk', embeddings: 'pplx-embed', clipstral: 'Clipstral', ocr: 'OvisOCR3'};
@@ -235,7 +237,8 @@ const TARGET_LINE = {
   kolibri: "Aleph Alpha's own weights: the reference", 'kolibri-nvfp4': '4-bit experts: faster under load, French a little weaker',
   nemotron: 'The one version: 2-bit experts and their drafter',
   'nemotron-super': 'The one version: NVFP4 and its drafter, a 1M window',
-  'flash-local': 'The one version: NVIDIA’s FP4 build and its MTP head',
+  'flash-local': "The lane's default: NVIDIA's FP4 build and its MTP head",
+  'flash-local-dflash2': "The same build, drafted by incoai's DFlash2 drafter: an experiment",
   'ornith-122b': 'The one version: its authors’ NVFP4 build and its MTP head',
   'flash-unsloth': 'Unsloth’s dynamic 4-bit GGUF, with an n-gram lookup and a DFlash2 draft: two requests at once',
   'flash-unsloth-iq3': 'The default: its experts in 3-bit, faster, four requests at once',
@@ -269,6 +272,7 @@ const TARGET_NOTE = {
   nemotron: 'NVIDIA’s Nemotron 3.5 Bolt, its experts in 2 bits, served as its model card says: vLLM nightly with b12x, its LiLiCorr drafter, 262,144 tokens of context, temperature 1.0, top_p 0.95, reasoning on (off, efficient or full per request). It reads images and video. Measured on this box: 140 tokens/s alone on code, 50 on prose, 201 in all at 16 requests, 24 requests at the full window. The first switch downloads about 26 GB.',
   'nemotron-super': 'NVIDIA’s Nemotron 3.5 Super VL in NVFP4, served as its model card says for a DGX Spark: its LiLiCorr drafter, a window of 1,048,576 tokens, the Mamba state in float16 with stochastic rounding, temperature 1.0, top_p 0.95, reasoning on (off, efficient or full per request), in the Nemotron 3.5 Bolt lane’s vLLM image. It reads images and video. Measured on this box: 70 tokens/s alone on code, 31 on prose, its whole window 1.1 to 1.3 times over in its cache. The first switch downloads about 77 GB.',
   'flash-local': 'NVIDIA’s own FP4 build of the flash model, served as its model card says for a DGX Spark: vLLM with b12x, its experts and its n-gram table in NVFP4 after a quantization-aware distillation from the full precision (GPQA Diamond 91.5 % against 92.2 % on NVIDIA’s card), an MTP head drafting 4 tokens, 262,144 tokens of context and a KV cache of about 920,000 tokens, reasoning on at lean as on the other Qwen lanes unless a request asks for another level (xhigh by default with FLASH_LOCAL_EFFORT=xhigh). Its table is read at every token: with the HF cache on another disk, its first Load copies the table’s files (32 GB) beside your home directory. The first boot tunes b12x’s kernels for this GPU, about 17 min; the next ones take about 6. The first switch downloads about 102 GB.',
+  'flash-local-dflash2': 'The same FP4 build and the same serving command, drafted by incoai’s DFlash2 drafter for this model (about 1.2 GB, fetched with the checkpoint on the first switch) instead of its own MTP head: the drafter’s capture plugin is mounted read-only at /opt/df2-plugin beside the key middleware, and the target builds into its own caches, flash-local-cache-dflash2/, because the compiled drafter and the kernel choices of one drafter’s run are not the other’s. The box serves it under the same name, qwen3.8-flash-next-fp4, with the output head in BF16 instead of MXFP8, which the drafter shares. The first switch downloads about 103 GB.',
   'ornith-122b': 'Ornith AI’s Ornith 1.5 122B (MIT) in its authors’ NVFP4 build, served by vLLM with b12x in the Qwen3.8 Flash-Next FP4-Local lane’s image: its experts and output head in NVFP4, its projections in FP8, an MTP head drafting 2 tokens, 1,048,576 tokens of context (its own 262,144 stretched four times with YaRN), temperature 0.6, top_p 0.95, top_k 20, reasoning on (off with effort none or minimal). It reads images and video. The first switch downloads about 78 GB.',
   'flash-unsloth': 'Unsloth’s dynamic GGUF of the flash model (UD-Q4_K_XL, 76.9 GiB of weights), served by llama.cpp’s own server with its n-gram lookup and ggml-org’s DFlash2 draft (Q8_0), its weights copied into the GPU’s memory and its n-gram (PLE) table (26.8 GiB) read from the disk as the tokens need it: 262,144 tokens of context for each of two requests at once (1,048,576 for one request at a time with FLASH_UNSLOTH_CONTEXT=1m given to its installer), the model card’s sampling (temperature 1.0, top_p 0.95, top_k 20), reasoning on at lean as on the other Qwen lanes unless a request asks for another level. Measured on this box at that sampling, one request, on its image (llama.cpp b12316, 2026-11-12, each text’s first pass): 51.8 tokens/s on code, 56.9 in reasoning, 31.5 on prose and 123.7 on a rewrite of code (27.9, 27.7, 27.3 and 27.4 without the lookup and the draft, on the image before it); two requests at once, 63.2 tokens/s in all. The first switch downloads about 112 GB.',
   'flash-unsloth-iq3': 'Unsloth’s UD-IQ3_XXS GGUF of the same model, served the same way (llama.cpp’s own server, its n-gram lookup and ggml-org’s DFlash2 draft, the same chat template and sampling): its experts in 3-bit, 51.1 GiB of weights where UD-Q4_K_XL has 76.9, and the same n-gram (PLE) table, read from the disk. The room it leaves goes to more requests at once: 262,144 tokens of context for each of four, the KV cache in q8_0 (1,048,576 for one request at a time with FLASH_UNSLOTH_CONTEXT=1m given to its installer). Measured on this box, one request at temperature 0 on its image (llama.cpp b12316, 2026-11-14, each text’s first pass, two windows of 262,144 for both quantizations, the GPU capped at 2,400 MHz): 69.4 tokens/s on code, 76.4 in reasoning, 37.7 on prose and 171.7 on a rewrite of code, where UD-Q4_K_XL gave 55.6, 60.5, 32.0 and 129.8; with its four windows, 66.2 tokens/s for one request and 71.5 in all with four (the GPU capped at 2,000 MHz). At the medium effort and temperature 0, four requests at once (llama.cpp b12291 built on this box, 2026-11-14): GSM8K 98.8 % (250 questions; 98.4 % for UD-Q4_K_XL on the same bench) and HumanEval 98.2 % (164 problems; 99.4 %), the box keeping 28.7 GiB available at the lowest. The lane’s default since v1.49.0. The first switch downloads about 85 GB, 55 when UD-Q4_K_XL is there (the n-gram table is one file for the two).',
@@ -372,7 +376,7 @@ function startLeft(unit, e){
   return left > 0 ? `about ${fmtDur(left)} left (${startFrom(u)})` : `at its usual time, ${fmtDur(u.s)} (${startFrom(u)})`;
 }
 const fmtGB = b => (b / 1e9).toFixed(1) + ' GB';
-const fmtRate = b => (b >= 1e7 ? Math.round(b / 1e6) : (b / 1e6).toFixed(1)) + ' MB/s';
+const fmtMBs = b => (b >= 1e7 ? Math.round(b / 1e6) : (b / 1e6).toFixed(1)) + ' MB/s';
 // what it has done so far, in facts the cockpit read: [name, words] each
 function startFacts(e){
   const w = e.watch, out = [];
@@ -380,8 +384,8 @@ function startFacts(e){
   const weights = e.state === 'loading-weights' || e.state === 'loading-draft';
   const gbOf = w.size && w.read <= w.size ? ` of ${fmtGB(w.size)}` : '';
   if (weights && w.read != null) out.push(['Disk', w.read < 5e7 ? `nothing read${gbOf && ` of its ${fmtGB(w.size)} checkpoint`}`
-    : `${gbOf ? (w.read / 1e9).toFixed(1) : fmtGB(w.read)}${gbOf} read` + (w.read_rate != null ? `, ${fmtRate(w.read_rate)}` : '')]);
-  const grows = !weights || w.mem_rate == null ? '' : w.mem_rate >= 1e6 ? `+${fmtRate(w.mem_rate)}` : 'still';
+    : `${gbOf ? (w.read / 1e9).toFixed(1) : fmtGB(w.read)}${gbOf} read` + (w.read_rate != null ? `, ${fmtMBs(w.read_rate)}` : '')]);
+  const grows = !weights || w.mem_rate == null ? '' : w.mem_rate >= 1e6 ? `+${fmtMBs(w.mem_rate)}` : 'still';
   const taken = w.taken == null ? '' : `${fmtGiB(Math.max(0, w.taken))} taken${w.took > 0 ? ` (${fmtGiB(w.took)} last time, once ready)` : ''}`;
   if (taken || grows) out.push(['Memory', [taken, grows].filter(Boolean).join(', ')]);
   if (w.gpu_w != null || w.gpu_use != null) out.push(['GPU', [w.gpu_use != null ? `${w.gpu_use} %` : null, w.gpu_w != null ? `${w.gpu_w.toFixed(0)} W` : null].filter(Boolean).join(', ')]);
@@ -537,9 +541,11 @@ function connect(){
   // the first frame has every collector, the next ones those read since: with their data, or their time alone when it is the same
   const src = new EventSource('/api/stream?changes=1'), whole = {};
   es = src;
+  src.lastAt = Date.now();
   src.onopen = () => { if (es !== src) return; sseUp = true; setConn(true, 'live'); if (pollTimer){ clearInterval(pollTimer); pollTimer = null; } };
   src.onmessage = ev => {
     if (es !== src) return;
+    src.lastAt = Date.now();
     try {
       for (const [name, w] of Object.entries(JSON.parse(ev.data))) whole[name] = 'data' in w ? w : {...whole[name], ts: w.ts};
       apply({...whole}); setConn(true, 'live');
@@ -549,6 +555,19 @@ function connect(){
     if (es !== src){ try { src.close(); } catch { /* gone */ } return; }
     sseUp = false; setConn(false, 'reconnecting'); src.close(); startPolling(); setTimeout(connect, 3000);
   };
+  // A corporate proxy (SSL-inspecting egress) can hold an SSE answer in its own buffer
+  // and never deliver it, with the connection left OPEN: EventSource sees no error and
+  // would sit there forever while the page rots. The cockpit writes every 2 s, so a
+  // stream silent for 10 s is a stream the network is eating: treat it as dead, poll
+  // to stay live, and keep climbing back (the stall re-arms through connect()).
+  (function stall(){
+    if (es !== src) return;
+    if (Date.now() - src.lastAt > 10000){
+      src.close(); sseUp = false; setConn(false, 'stream held by proxy'); startPolling(); connect();
+      return;
+    }
+    setTimeout(stall, 2000);
+  })();
 }
 function startTransport(){
   fetch('/api/state').then(r => { if (r.status === 401){ login(); return null; } return r.json(); })
@@ -579,7 +598,7 @@ async function postJSON(path, body){
 }
 
 // ── router: views, the rail, the phone menu ───────────────────────────────────
-const VIEWS = ['now', 'lanes', 'traffic', 'machine', 'agent', 'decide', 'image', 'video', 'transcribe', 'ocr', 'library', 'logs', 'settings'];
+const VIEWS = ['now', 'lanes', 'traffic', 'experts', 'machine', 'agent', 'decide', 'image', 'video', 'transcribe', 'ocr', 'library', 'logs', 'settings'];
 // the old tab names still land: links in the docs and bookmarks say #agent, #engines
 const ALIAS = {overview: 'now', engines: 'lanes', requests: 'traffic', systemone: 'decide', models: 'library', setup: 'settings'};
 const ON_SHOW = {};
@@ -1612,14 +1631,32 @@ function wedgeNext(){
   if (c.autoheal) return 'The autoheal belt restarts it' + (c.autoheal_grace_s ? ` after its ${fmtDur(c.autoheal_grace_s)} grace period` : '');
   return 'Nothing restarts it by itself (the autoheal belt is off; COCKPIT_AUTOHEAL=1 arms it): stop it and start it again from Lanes';
 }
+// Hide on a note (2026-11-10): the hash of its words (title and sentence) is kept in this browser's
+// localStorage, and a note whose words changed (a new commit, a new version) has another hash, so it shows
+// again. Only the notes that inform (info, orange) can be hidden: an error, a warning, or the installer
+// running (pin) is about now. Every read and write of the storage is guarded, and the page works with it blocked.
+const HIDDEN_KEY = 'cockpit.hidden-notes', HIDEABLE = new Set(['info', 'orange']), HIDDEN_MAX = 100;
+// durations a note counts down ("answers again in 2 min") are no part of what it says
+const msgHash = (strong, text) => {
+  const s = strong + '\n' + String(text).replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|min|m|h)\b/g, '#');
+  let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+};
+const hiddenGet = () => { try { const a = JSON.parse(localStorage.getItem(HIDDEN_KEY)); return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []; } catch { return []; } };
+const hiddenSet = a => { try { if (a.length) localStorage.setItem(HIDDEN_KEY, JSON.stringify(a.slice(-HIDDEN_MAX))); else localStorage.removeItem(HIDDEN_KEY); } catch { /* storage may be unavailable: hidden for this page view only */ } };
+let hiddenMem = null;       // the same list kept in memory too, for a browser that refuses the storage
+const hiddenList = () => hiddenMem || (hiddenMem = hiddenGet());
+function hideNote(h){ hiddenMem = hiddenList().filter(x => x !== h).concat(h).slice(-HIDDEN_MAX); hiddenSet(hiddenMem); if (lastState) renderBanners(lastState, lastErrors); }
+function showHiddenNotes(){ hiddenMem = []; hiddenSet([]); if (lastState) renderBanners(lastState, lastErrors); }
 function renderBanners(state, errors){
   const box = $('banners'); if (!box) return;
-  const want = [];
+  let want = [];
   // cmd: a command the banner asks to run, shown apart with its copy icon (Hasan, 2026-10-21:
   // selecting it by hand out of a sentence was the only way)
   // list: lines a banner shows one under the other, between its title and its sentence (the commits of the clone)
   // acts: what can be done about it from here, a button each ([words, what it does])
-  const add = (kind, strong, text, cmd, list, acts) => want.push([kind, strong, text, cmd, list, acts]);
+  const add = (kind, strong, text, cmd, list, acts, pin) => want.push([kind, strong, text, cmd, list, acts,
+    !pin && HIDEABLE.has(kind) ? msgHash(strong, text) : null]);
   // another lane of the GPU up, whose Load is the way out a banner below names: a lane beside every lane is none
   const otherUp = n => Object.entries(engines()).some(([m, x]) => m !== n && !BESIDE_UNITS.has(m) && (!UNIT_DOWN.has(x.state) || x.restarting));
   if (offline) add('err', 'Connection lost.', `No data from the cockpit for ${fmtDur((Date.now() - lastMsgAt) / 1000)}: what is on screen is frozen and actions wait.`);
@@ -1710,7 +1747,7 @@ function renderBanners(state, errors){
   // that asks to restart this cockpit, which the update restarts
   const run = upd.install_running;
   if (run) add('info', run.to ? `Installing ${run.to}.` : 'The installer is running.',
-    `It started ${fmtMin(Math.max(0, Date.now() / 1000 - run.started))} ago. There is nothing to run meanwhile: this page says what is left to do once it ends.`);
+    `It started ${fmtMin(Math.max(0, Date.now() / 1000 - run.started))} ago. There is nothing to run meanwhile: this page says what is left to do once it ends.`, null, null, null, true);
   if (upd.behind && !run) add('info', `Version ${upd.latest} is out; this box runs ${upd.installed}.`, 'The update keeps your choices, and moves a default an older release left to today\'s: it lists both before its first step. Update with:', updateCmd(F.config));
   // The services behind their own clone (v1.36.0): installed.json names the release and the
   // commit the last run that ended well installed. A git pull with no ./install.sh moves the
@@ -1786,10 +1823,12 @@ function renderBanners(state, errors){
     `The container ${o.container} serves, but its unit is not running, so no other engine may start and a reboot will not bring it back. Start it from Lanes to replace it, or remove it:`, `docker rm -f ${o.container}`));
   if (errors.lifecycle) add('warn', 'Engine state unknown.', 'The lifecycle collector failed: ' + String(errors.lifecycle).slice(0, 120));
   // drawn only when it changed: a live region re-read twice a second is noise
+  const hid = new Set(hiddenList()), hiddenN = want.filter(w => w[6] && hid.has(w[6])).length;
+  want = want.filter(w => !(w[6] && hid.has(w[6])));
   // (and of a list, how many: its words hold watts and MHz, and a button drawn again at each reading is one nobody presses)
-  const sig = JSON.stringify(want.map(w => [w[0], w[1], !!w[3], (w[4] || []).length, (w[5] || []).map(a => a[0])]));
+  const sig = JSON.stringify([hiddenN, want.map(w => [w[0], w[1], !!w[3], (w[4] || []).length, (w[5] || []).map(a => a[0]), w[6] || null])]);
   if (box.dataset.sig === sig){
-    [...box.children].forEach((b, i) => {
+    [...box.children].slice(0, want.length).forEach((b, i) => {
       const t = b.querySelector('.t'); if (t) setText(t, want[i][2]);
       const c = b.querySelector('.bcmd .cmd'); if (c) setText(c, want[i][3]);
       b.querySelectorAll('.blist li').forEach((li, k) => setText(li, want[i][4][k]));
@@ -1797,7 +1836,7 @@ function renderBanners(state, errors){
     return;
   }
   box.dataset.sig = sig; clear(box);
-  want.forEach(([kind, strong, text, cmd, list, acts]) => {
+  want.forEach(([kind, strong, text, cmd, list, acts, hash]) => {
     const b = el('div', 'banner ' + kind);
     b.append(el('span', 'lamp ' + (kind === 'err' ? 'err' : kind === 'warn' ? 'warn' : kind === 'orange' ? 'orange' : '')));
     const p = el('div'); p.append(el('b', null, strong + ' '));
@@ -1813,8 +1852,18 @@ function renderBanners(state, errors){
       acts.forEach(([words, run]) => { const x = el('button', 'btn sm', words); x.type = 'button'; x.addEventListener('click', run); row.append(x); });
       p.append(row);
     }
-    b.append(p); box.append(b);
+    b.append(p);
+    if (hash){
+      const x = el('button', 'btn sm ghost nhide', 'Hide'); x.type = 'button'; x.title = 'Hide this note until its words change';
+      x.addEventListener('click', () => hideNote(hash)); b.append(x);
+    }
+    box.append(b);
   });
+  if (hiddenN){
+    const row = el('div', 'banner-hidden'), btn = el('button', 'btn sm ghost nshow', 'Show again');
+    btn.type = 'button'; btn.addEventListener('click', showHiddenNotes);
+    row.append(el('span', 'hn', `${hiddenN} hidden`), btn); box.append(row);
+  }
 }
 afterApply(renderBanners);
 
@@ -1867,6 +1916,13 @@ function drawSpark(canvas, name, color, yMax, opts = {}){
   c.strokeStyle = color; c.lineWidth = 2; c.lineJoin = 'round'; c.stroke();
   const [lx, ly] = at(data[data.length - 1], data.length - 1);
   c.fillStyle = color; c.beginPath(); c.arc(lx - 2, ly, 3, 0, 6.284); c.fill();
+  // more lines on the same chart (opts.lines: {name, color, yMax}), each on its own scale, a line and no fill
+  (opts.lines || []).forEach(l => {
+    const d2 = SERIES[l.name] || []; if (d2.length < 2) return;
+    const m2 = l.yMax || Math.max(...d2, 1e-9);
+    c.beginPath(); d2.forEach((v, i) => { const x = i * (w / (d2.length - 1)), y = h - Math.min(v / m2, 1) * (h - 8) - 4; i ? c.lineTo(x, y) : c.moveTo(x, y); });
+    c.strokeStyle = l.color; c.lineWidth = 1.5; c.lineJoin = 'round'; c.stroke();
+  });
 }
 
 // ── collectors every view shares ───────────────────────────────────────────────

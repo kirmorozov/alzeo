@@ -334,10 +334,11 @@ class EveryFetchCountsItsBytes(unittest.TestCase):
     def test_bars_go_only_without_a_terminal(self):
         self.assertIn('DL_NO_BARS=""; [ -t 1 ] || DL_NO_BARS=1', SWITCH)
         # the text lanes', the image lane's, the video lane's, the Kolibri lane's, the Nemotron lane's,
-        # the Qwen3.8 Flash-Next FP4-Local lane's, the Ornith lane's, the MiniMax-H3-Image lane's two (its checkpoint
+        # the Qwen3.8 Flash-Next FP4-Local lane's two (its checkpoint and, on its DFlash2 target, its drafter),
+        # the Ornith lane's, the MiniMax-H3-Image lane's two (its checkpoint
         # and its text encoder), the Liquid AI LFM2.5 24B-A2B lane's (its checkpoint and its draft, in one loop), the
         # Liquid AI LFM3 lane's, the Inkling 2 Mini lane's and the Qwen4 35B-A3B lane's
-        self.assertEqual(SWITCH.count('HF_HUB_DISABLE_PROGRESS_BARS="$DL_NO_BARS"'), 13, "all thirteen fetches")
+        self.assertEqual(SWITCH.count('HF_HUB_DISABLE_PROGRESS_BARS="$DL_NO_BARS"'), 14, "all fourteen fetches")
 
 
 @contextlib.contextmanager
