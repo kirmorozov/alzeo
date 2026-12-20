@@ -211,6 +211,24 @@ refused. So the setting ends the dip, not the refusals, which do not come from t
 memory. Their cause is not known yet. Each of those boots came up and served, and the cockpit's
 Machine view counts the refusals of the last hour.
 
+The share itself is the card's 0.8, and this run's when its shell names one: `FLASH_LOCAL_MEMORY_SHARE`
+moves it between 0.5 and 0.92, to four decimals, and the unit's threshold follows it, `(share − 0.04)` over
+the ceiling of 0.95, so the collection stays above what the engine holds in service at that share — kept at
+0.8 with the share at 0.85 or 0.87, the allocator collected inside a CUDA graph capture, which CUDA refuses,
+and the boot died after its memory check had passed (the reference box, 2026-11-11, both shares). Past the
+weights a share is KV cache: 1.2 GiB, some 53,000 tokens of the 262,144 window, per 0.01 of it, so the last
+of the four decimals is worth 120 MiB, about 6,000 tokens, and a run measured to fit at 0.8642 is not made
+to run at 0.86. What the engine does not take the box keeps, its own processes and the engine's host side,
+which is why 0.92 is the ceiling and 0.5 the floor, both refused by name before the checkpoint is fetched
+and before the unit is rendered. A Load from the cockpit, which carries none of your environment, takes the
+share the installed unit already names, so a Load never hands the box's memory back; a share given by the
+run that asks is above the box's.
+
+```bash
+cd ~/dgx-spark-qwen38 && FLASH_LOCAL_MEMORY_SHARE=0.86 ./lanes/install-flash-local.sh --units-only   # then Load the lane
+cd ~/dgx-spark-qwen38 && FLASH_LOCAL_MEMORY_SHARE=0.8  ./lanes/install-flash-local.sh --units-only   # back to the card's
+```
+
 ## What it does not have
 
 - The SGLang lanes' routes: no `/flush_cache`, no route that aborts every generation, no

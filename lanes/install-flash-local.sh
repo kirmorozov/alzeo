@@ -405,6 +405,34 @@ lane_table(){  # $1 copy: make the copies whole first; mounts: only name the cop
   esac
 }
 
+# The share of the GPU's memory the engine takes (--gpu-memory-utilization): FLASH_LOCAL_MEMORY_SHARE when
+# this run's shell gives one, else the one the installed unit already names (a share the box chose, read back
+# like the window below), else the card's 0.8. What the share adds past the weights is KV cache, about 53K
+# tokens of the 262,144 window per GiB, 0.01 of share being 1.2 GiB (this box, 2026-11-10: 0.8 left 17.7 GiB
+# for 941,957 tokens and 13 GB to the box). The GPU's memory is the machine's: the box keeps what the engine
+# does not take, its own processes and the engine's host side, so 0.92 is the ceiling and 0.5 the floor, both
+# refused by name before anything is fetched or rendered. Four decimals are taken, since the last of them is
+# worth 120 MiB of KV cache, about 6K tokens of the window: a run measured to fit at 0.8642 is not made to
+# run at 0.86, and the box's free memory is read to that fineness anyway.
+INSTALLED_SHARE="$( { grep -o -- '--gpu-memory-utilization [0-9.]*' "${INSTALLED:-/nonexistent}" 2>/dev/null || true; } | head -1 | awk '{print $2}' )"
+case "${FLASH_LOCAL_MEMORY_SHARE:-}" in
+  "") GMU="${INSTALLED_SHARE:-$GMU}" ;;
+  *) case "$FLASH_LOCAL_MEMORY_SHARE" in
+       0.[0-9]|0.[0-9][0-9]|0.[0-9][0-9][0-9]|0.[0-9][0-9][0-9][0-9]) ;;
+       *) die "FLASH_LOCAL_MEMORY_SHARE takes a share of the GPU's memory from 0.5 to 0.92 with one to four decimals (the card's is 0.8), got: $FLASH_LOCAL_MEMORY_SHARE" ;;
+     esac
+     awk -v x="$FLASH_LOCAL_MEMORY_SHARE" 'BEGIN { exit !(x + 0 >= 0.5 && x + 0 <= 0.92) }' \
+       || die "FLASH_LOCAL_MEMORY_SHARE takes a share of the GPU's memory from 0.5 to 0.92 with one to four decimals (the card's is 0.8), got: $FLASH_LOCAL_MEMORY_SHARE"
+     GMU="$FLASH_LOCAL_MEMORY_SHARE" ;;
+esac
+# PyTorch's allocator collects its cached blocks past garbage_collection_threshold of its ceiling (the unit
+# says why it is set): the line has to stay above what the engine holds in service, which grows with the
+# share, so it follows the share, 0.04 of the GPU under it, over the ceiling of 0.95 (0.8 at the card's 0.8,
+# as the card's unit had it). Left at 0.8 with the share at 0.85 or 0.87, the engine held more than the line,
+# the allocator collected inside a CUDA graph capture, which CUDA refuses, and the boot died after its
+# memory check had passed (reference box, 2026-11-11, both shares).
+GC_THRESHOLD="$(awk -v s="$GMU" 'BEGIN { printf "%.4f", (s - 0.04) / 0.95 }' | sed -E -e 's/0+$//' -e 's/\.$//')"
+
 # The unit, rendered for this box: written to $1. Its start checks what the engine reads before it runs: the
 # checkpoint's index at the pinned revision, and each copy of the table its mounts name.
 refuse_window(){
@@ -434,7 +462,8 @@ render_unit(){
   sed -e "s|__CHECKPOINT_INDEX__|$index|g" -e "s|__TABLE_SOURCES__|${sources% }|g" \
       -e "s|__USER__|$(id -un)|g" -e "s|__GROUP__|$(id -gn "$(id -un)")|g" -e "s|__HOME__|$HOME|g" \
       -e "s|__IMAGE__|$LOCAL_IMAGE|g" -e "s|__MODEL__|$MODEL|g" -e "s|__REV__|$MODEL_REV|g" \
-      -e "s|__GMU__|$GMU|g" -e "s|__SEQS__|$SEQS|g" -e "s|__HF_CACHE__|$HF_CACHE|g" \
+      -e "s|__GMU__|$GMU|g" -e "s|__GC_THRESHOLD__|$GC_THRESHOLD|g" \
+      -e "s|__SEQS__|$SEQS|g" -e "s|__HF_CACHE__|$HF_CACHE|g" \
       -e "s|__MAXLEN__|$maxlen|g" -e "s|__YARN__|$yarn|g" \
       -e "s|__ENGINE_BIND__|$ENGINE_BIND|g" -e "s|__PORT__|$PORT|g" \
       -e "s|__TABLE_MOUNTS__|$TABLE_MOUNTS|g" -e '/^ *\\$/d' \

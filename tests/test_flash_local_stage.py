@@ -144,6 +144,46 @@ class TheStagedUnit(unittest.TestCase):
         self.assertTrue(share < ceiling < 1.0, (share, ceiling))
         self.assertTrue(share - 0.05 <= ceiling * threshold < share, (ceiling, threshold, share))
 
+    def test_the_share_is_the_runs_and_the_allocator_follows_it(self):
+        # The share is the card's 0.8 unless this run's shell names one, and what it adds past the
+        # weights is KV cache: 1.2 GiB, some 53K tokens of the window, per 0.01 of it, so a box with
+        # more memory free is asked to take it. Four decimals are taken: the last is worth 120 MiB,
+        # about 6K tokens, and a run measured to fit at 0.8642 is not made to run at 0.86.
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE="0.8642")
+        self.assertEqual(rc, 0, out)
+        cmd = exec_command(self.box.out.read_text())
+        self.assertIn("--gpu-memory-utilization 0.8642", cmd)
+        conf = dict(kv.split(":", 1) for kv in re.search(r"-e PYTORCH_CUDA_ALLOC_CONF=(\S+)", cmd).group(1).split(","))
+        # the collection follows the share, 0.04 of the GPU under it over the ceiling of 0.95: kept at the
+        # card's 0.8 with the share at 0.85 or 0.87, the engine held more than the line, the allocator
+        # collected inside a CUDA graph capture, which CUDA refuses, and the boot died after its memory
+        # check had passed (the reference box, 2026-11-11, both shares)
+        self.assertEqual(float(conf["per_process_memory_fraction"]), 0.95)
+        self.assertAlmostEqual(float(conf["garbage_collection_threshold"]), (0.8642 - 0.04) / 0.95, places=4)
+
+    def test_a_share_the_installed_unit_names_is_kept_and_an_impossible_one_refused(self):
+        # A Load from the cockpit stages the unit with none of the user's environment: the share the box
+        # already runs with is read back off the installed unit, like its window, so a Load does not
+        # quietly take the box's memory back to the card's 0.8.
+        (self.box.units).mkdir(parents=True, exist_ok=True)
+        (self.box.units / "qwen38-flash-local.service").write_text("    --gpu-memory-utilization 0.8642 \\\n")
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--gpu-memory-utilization 0.8642", exec_command(self.box.out.read_text()))
+        # and this run's word is above the box's: the installed share gives it way
+        rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE="0.6")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--gpu-memory-utilization 0.6", exec_command(self.box.out.read_text()))
+        # refused by name, before the fetch and before the unit is rendered: the GPU's memory is the
+        # machine's, so the floor and the ceiling are what leaves the box its own processes
+        for share in ("0.4", "0.95", "0.87123", "1", "half"):
+            self.box.out.unlink(missing_ok=True)          # a refusal renders nothing, not even the unit before it
+            rc, out = self.box.stage(FLASH_LOCAL_PLE_DIR="none", FLASH_LOCAL_MEMORY_SHARE=share)
+            self.assertNotEqual(rc, 0, f"a share of {share} was taken")
+            self.assertIn("FLASH_LOCAL_MEMORY_SHARE", out)
+            self.assertIn("0.5 to 0.92", out)
+            self.assertFalse(self.box.out.exists(), f"the unit was rendered for the refused share {share}")
+
     def guard(self, unit: str, tries: int = 0) -> list:
         """The check at the head of the unit's ExecStart, as bash runs it, with its tries of 3 s set."""
         cmd = exec_command(unit)
