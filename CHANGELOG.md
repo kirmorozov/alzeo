@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased: the share of the GPU's memory the Qwen3.8 Flash-Next FP4-Local lane takes is this run's, to four decimals
+
+The lane's `--gpu-memory-utilization` was the card's 0.8 and nothing else: a box with memory to spare had it
+hand to hand, and the unit's PyTorch threshold, `garbage_collection_threshold`, was written beside it as a
+second 0.8 that knew nothing of the first.
+
+- **`FLASH_LOCAL_MEMORY_SHARE`**, from 0.5 to 0.92, refused by name before the checkpoint is fetched and
+  before the unit is rendered. Past the weights a share is KV cache — 1.2 GiB, some 53,000 tokens of the
+  262,144 window, per 0.01 — so the last of the four decimals it takes is worth 120 MiB, about 6,000 tokens:
+  a run measured to fit at 0.8642 is not made to run at 0.86 (`lanes/install-flash-local.sh`).
+- **The threshold follows the share**, `(share − 0.04)` over the ceiling of 0.95, rendered as
+  `__GC_THRESHOLD__` instead of the written 0.8. The two had already parted on the reference box on
+  2026-11-11: at a share of 0.85 or 0.87 with the threshold kept at 0.8, the allocator collected inside a
+  CUDA graph capture, which CUDA refuses, and the boot died after its memory check had passed.
+- **A Load keeps the share the box runs with.** A Load from the cockpit carries none of the user's
+  environment, so the installer reads the share back off the installed unit, as it reads the window; the
+  run that asks still has the last word. Three tests hold the three: the share and the threshold that
+  follows it, the read-back, and the refusals (`tests/test_flash_local_stage.py`).
+
 ## v1.69.0 (2026-12-17): BETA, the DeepSeek V4.1 Flash 1214 lane: DeepSeek's mixture of experts on one DGX Spark, images and 524,288 tokens
 
 A lane of its own, in beta, never a box's default: DeepSeek's DeepSeek-V4.1-Flash-1214 (MIT) in Baekpica's hVQ pack for
